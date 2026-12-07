@@ -1,0 +1,35 @@
+# Glossary
+
+- **Migration**: the long-lived container for one source: its batches, objective versions, spec versions, approvals log and LLM call log. Not a "project" or a "run".
+- **Run**: one immutable execution of one spec version on one batch. Status `published`, `partially_published` or `failed`.
+- **Batch**: one or more input files with one `record_format`, identified by `batch_id` (the hash of its manifest).
+- **Manifest**: the list of a batch's files with sizes, content hashes and record format.
+- **Landing**: the Parquet output of the record reader for a batch: one row per record with position, ids, raw text and parse error.
+- **Source contract**: the Spark schema and schema fingerprint inferred from a batch's parseable records. A spec version is pinned to one contract.
+- **Schema fingerprint**: the hash of the sorted set of (path, type), including array element paths. Used only for drift.
+- **Parse schema**: the schema silver uses for `from_json` in a run. It's the contract schema, except in drift runs, where widened types from the new batch are applied.
+- **Path**: a list of segments from the record root. `x[]` is an array element; `@elem` is the element of an entity's own explode.
+- **Bronze / silver / gold**: raw records plus metadata / typed, cleaned entity tables / aggregates answering objective questions.
+- **Entity**: a silver table with a row source (`root` or `explode`), grain, primary key and optional dedup policy.
+- **Spec (MigrationSpec)**: the versioned, immutable JSON document holding the design, mappings, rules and source dispositions.
+- **Design (TargetDesign)**: silver entities and gold tables, frozen per `design_version`.
+- **Mapping**: source paths plus an operator chain that fills one target column. Identified by `mapping_id`.
+- **Operator**: a registered transform. Its type rules live in the app registry; its implementation is one function in `ops.py`.
+- **Step column**: a generated intermediate column holding the output of one operator in a mapping chain.
+- **Intentional-null operator**: an operator whose null outputs are not failures (`null_if`, `map_values` with a null default).
+- **Source disposition**: the status of a source path not mapped into silver: `unmapped`, `excluded` or `unsupported`, with a reason.
+- **Quarantine**: per-entity table of rows diverted by `parse_error`, `transform_failed` or quarantine-severity rules, with all failed rule ids.
+- **Disposition ledger**: one row per (run, ingest id, silver table) with expected, loaded, quarantined, deduplicated and excluded counts.
+- **Published / failed / blocked (table)**: wrote successfully and passed its checks / tripped its own fail rule or an invariant / not run because of drift or an unpublished dependency.
+- **Evidence score**: a 0–100 interpretable heuristic from five signals. Not a probability.
+- **Evidence coverage**: the number of signals assessed out of five.
+- **Mandatory review**: conditions that force `needs_review` whatever the score.
+- **Provisionally accepted**: an assisted-mode status for high-score, non-mandatory mappings. Still needs final spec approval.
+- **Final approval**: the single spec-level approval that execution requires.
+- **Drift report**: a batch artifact classifying path changes against the approved contract, with a verdict and the blocked tables.
+- **Rename candidate**: a removed and an added path with compatible types and similar profiles. Reported, not remapped, in P0-core.
+- **Live / replayed**: whether an LLM output came from a provider call or from the cache.
+- **Cassette**: committed cache entries used to replay LLM stages in tests and the demo.
+- **Design sample / validation sample**: 2,000 seeded records for profiling and LLM context / the design sample plus selected edge cases for sample execution.
+- **Reference suite**: hand-written labels frozen before prompt tuning: reference design, reference mappings, golden records, faults, drift scenarios.
+- **Golden record**: a source record with hand-written expected silver rows, scored cell by cell.
