@@ -26,8 +26,8 @@ workspace/
 
 - `uv` + `uv.lock`, Python 3.11, `ruff` (pinned exactly), `pytest`, Typer CLI (`dma`), Streamlit (pinned to a version with `st.fragment(run_every=…)`).
 - One config file: `dma.yaml`, holding the workspace path, `data_dir`, per-stage LLM settings, the price table, sample sizes, `table_format: delta|parquet`, `review_mode`, cache mode, `max_parallel_calls` and scoring thresholds. Secrets come from `.env` only.
-- `src/dma/`: `cli.py`, `config.py`, `workspace.py` (the only file-I/O module), `service/`, `spec/` (Pydantic models and operator registry), `ingest/`, `profile/`, `llm/`, `agent/` (+ `prompts/`), `runtime/`, `codegen/`, `jobs/`, `executor.py`, `eval/`, `ui/app.py`.
-- `dma.runtime` gets vendored into every generated package and imports only `pyspark` and the standard library: `ops.py`, `reader.py`, `rules.py`, `session.py`, `ledger.py`, `io.py`.
+- `src/dma/`: `cli.py`, `config.py`, `workspace.py` (the only file-I/O module), `service/`, `spec/` (Pydantic models and operator registry), `ingest/`, `profile/`, `llm/`, `agent/` (+ `prompts/`), `runtime/`, `codegen/`, `jobs/`, `executor.py`, `eval/`, `ui/app.py`, plus `doctor.py` and `smoke.py` for the environment commands, which bypass `service/` (ADR-0002 amendment).
+- `dma.runtime` gets vendored into every generated package and imports only `pyspark`, delta-spark's `delta` helper (for `configure_spark_with_delta_pip`) and the standard library: `ops.py`, `reader.py`, `rules.py`, `session.py`, `ledger.py`, `io.py`.
 - Also at the top level: `examples/` (synthetic fixtures, hand-written dev spec), `eval/` (committed reference suite), `scripts/`, `tests/`.
 
 ## 3. Where Spark runs (ADR-0003)

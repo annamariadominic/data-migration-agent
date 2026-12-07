@@ -8,7 +8,7 @@ import pytest
 
 RUNTIME = Path(__file__).resolve().parents[1] / "src" / "dma" / "runtime"
 
-# The runtime is vendored into generated packages, which ship only pyspark and delta-spark.
+# The runtime is vendored into generated packages, which ship pyspark and delta-spark (ADR-0002).
 # `delta` is delta-spark's Python helper (configure_spark_with_delta_pip, ADR-0003).
 _ALLOWED_THIRD_PARTY = {"pyspark", "delta"}
 
