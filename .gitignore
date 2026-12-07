@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Secrets: API keys live only in .env
+.env
+
+# Local workspace and data (never committed)
+workspace/
+data/
