@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from importlib import metadata
 from pathlib import Path
+from typing import Annotated
 
 import typer
 
@@ -28,8 +29,10 @@ def version() -> None:
 
 @app.command()
 def doctor(
-    config: Path = typer.Option(Path("dma.yaml"), help="Path to dma.yaml."),
-    env_file: str = typer.Option(".env", help="Secrets file; empty for environment only."),
+    config: Annotated[Path, typer.Option(help="Path to dma.yaml.")] = Path("dma.yaml"),
+    env_file: Annotated[
+        str, typer.Option(help="Secrets file; empty for environment only.")
+    ] = ".env",
 ) -> None:
     """Check Python, Java, Spark, Delta, config and API keys."""
     from dma.doctor import run_checks
@@ -43,11 +46,14 @@ def doctor(
 
 @app.command()
 def smoke(
-    out: Path | None = typer.Option(None, help="Where to build the package (default: temp dir)."),
-    table_format: str = typer.Option("delta", help="delta or parquet."),
-    launcher: list[str] = typer.Option(
-        ["python", "spark-submit"], help="python (run_pipeline.py) and/or spark-submit (run.sh)."
-    ),
+    out: Annotated[
+        Path | None, typer.Option(help="Where to build the package (default: temp dir).")
+    ] = None,
+    table_format: Annotated[str, typer.Option(help="delta or parquet.")] = "delta",
+    launcher: Annotated[
+        list[str] | None,
+        typer.Option(help="python (run_pipeline.py) and/or spark-submit (run.sh); default both."),
+    ] = None,
 ) -> None:
     """Build the smoke package and run it through each launcher."""
     import tempfile
@@ -58,7 +64,7 @@ def smoke(
     package = build_smoke_package(target, table_format=table_format)
     typer.echo(f"smoke package: {package}")
     failed = False
-    for name in launcher:
+    for name in launcher or ["python", "spark-submit"]:
         outcome = run_smoke_package(package, launcher=name)
         if outcome.ok and outcome.result is not None:
             rows = outcome.result["rows_read_back"]
