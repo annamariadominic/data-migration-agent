@@ -45,11 +45,22 @@ def test_relative_paths_resolve_against_the_config_folder(tmp_path):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("key", ["anthropic_api_key", "openai-key", "auth_token", "db_password"])
+@pytest.mark.parametrize(
+    "key", ["anthropic_api_key", "OPENAI_APIKEY", "auth_token", "db_password", "client_secret"]
+)
 def test_a_secret_in_dma_yaml_is_refused(tmp_path, key):
     path = _write_config(tmp_path, extra=f"\n{key}: sk-123\n")
 
     with pytest.raises(ValueError, match="put secrets in .env"):
+        load_config(path, env_file=None)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("key", ["key_columns", "primary_key", "max_tokens", "auth_mode"])
+def test_ordinary_settings_are_not_mistaken_for_secrets(tmp_path, key):
+    path = _write_config(tmp_path, extra=f"\n{key}: 1\n")
+
+    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
         load_config(path, env_file=None)
 
 

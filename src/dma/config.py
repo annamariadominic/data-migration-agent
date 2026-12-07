@@ -17,8 +17,9 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 
 Stage = Literal["L1", "L2", "L3", "L4", "L5"]
 
-_SECRET_SUBSTRINGS = ("api_key", "apikey", "secret", "password")
-_SECRET_SEGMENTS = ("key", "token", "auth")
+# Deliberately narrow, so ordinary settings such as `key_columns` or `max_tokens` pass.
+_SECRET_SUBSTRINGS = ("api_key", "apikey", "secret", "password", "private_key")
+_SECRET_SEGMENTS = ("token",)
 
 
 class _Strict(BaseModel):
