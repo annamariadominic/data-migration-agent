@@ -8,6 +8,8 @@ from pathlib import Path
 
 from pyspark.sql import SparkSession
 
+from .io import require_known_format
+
 _DELTA_CONF = {
     "spark.sql.extensions": "io.delta.sql.DeltaSparkSessionExtension",
     "spark.sql.catalog.spark_catalog": "org.apache.spark.sql.delta.catalog.DeltaCatalog",
@@ -30,14 +32,13 @@ def build_session(
         .config("spark.sql.caseSensitive", "true")
         .config("spark.sql.ansi.enabled", "true")
     )
+    require_known_format(table_format)
     if table_format == "delta":
         from delta import configure_spark_with_delta_pip
 
         for key, value in _DELTA_CONF.items():
             builder = builder.config(key, value)
         builder = configure_spark_with_delta_pip(builder)
-    elif table_format != "parquet":
-        raise ValueError(f"table_format must be 'delta' or 'parquet', not {table_format!r}")
 
     spark = builder.getOrCreate()
     spark.sparkContext.setLogLevel("WARN")

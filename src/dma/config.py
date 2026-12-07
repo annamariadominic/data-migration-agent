@@ -15,6 +15,8 @@ import yaml
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, SecretStr
 
+from dma.runtime.io import TableFormat
+
 Stage = Literal["L1", "L2", "L3", "L4", "L5"]
 
 # Deliberately narrow, so ordinary settings such as `key_columns` or `max_tokens` pass.
@@ -112,7 +114,7 @@ class DesignChecks(_Strict):
 class Config(_Strict):
     workspace: Path
     data_dir: Path
-    table_format: Literal["delta", "parquet"] = "delta"
+    table_format: TableFormat = "delta"
     review_mode: Literal["assisted", "strict"] = "assisted"
     cache_mode: Literal["live", "prefer_cache", "replay_only"] = "prefer_cache"
     max_parallel_calls: int = 4
