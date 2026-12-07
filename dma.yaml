@@ -1,0 +1,59 @@
+# dma configuration. Secrets (API keys) never go here: put them in .env (see .env.example).
+# Relative paths are resolved against this file's folder.
+
+workspace: workspace          # gitignored; migrations, runs and the LLM cache
+data_dir: data                # datasets, samples, Yelp cassettes and golden records; never committed
+
+table_format: delta           # delta | parquet (fallback if Delta blocks progress)
+review_mode: assisted         # assisted | strict
+cache_mode: prefer_cache      # live | prefer_cache | replay_only
+max_parallel_calls: 4         # per-entity L4/L5 calls; results kept in entity order
+
+# One entry per agent stage. Any stage can switch provider here without code changes.
+# temperature / max_tokens: null means the provider default.
+llm:
+  L1: {provider: anthropic, model: claude-sonnet-5-5, temperature: null, max_tokens: 8000}
+  L2: {provider: anthropic, model: claude-sonnet-5-5, temperature: null, max_tokens: 16000}  # claude-opus-5-5 if design quality is weak
+  L3: {provider: anthropic, model: claude-sonnet-5-5, temperature: null, max_tokens: 8000}
+  L4: {provider: anthropic, model: claude-sonnet-5-5, temperature: null, max_tokens: 16000}
+  L5: {provider: openai, model: gpt-6.2-sol, temperature: null, max_tokens: 8000}         # fallback: anthropic claude-sonnet-5-5, or gpt-6.1-terra
+
+# USD per million tokens, used to turn observed token counts into cost.
+# null = not filled in yet: cost is then reported as unknown, never estimated.
+# Fill in from each provider's current pricing page.
+prices:
+  claude-sonnet-5-5: {input_per_mtok: null, output_per_mtok: null}
+  claude-opus-5-5: {input_per_mtok: null, output_per_mtok: null}
+  gpt-6.2-sol: {input_per_mtok: null, output_per_mtok: null}
+  gpt-6.1-terra: {input_per_mtok: null, output_per_mtok: null}
+
+sampling:
+  design_sample_size: 2000    # seeded design sample for profiling and LLM context
+  seed: 42
+  top_k: 5                    # top values per path in the profile summary
+
+# Every value below is a starting prior (ADR-0018), to be checked against labelled results.
+scoring:
+  points:
+    verifier: {agree: 40, uncertain: 15, disagree: 0}
+    signature: {consistent: 20, partly: 10, contradicts: 0}
+    competitors: {none: 15, one: 5, several: 0}
+    proposer: {high: 15, medium: 8, low: 0}
+    transform: {strong: 10, partial: 5, poor: 0}
+  provisional_accept_min_score: 75
+  signature_min_outputs: 30
+  signature_consistent_min: 0.98
+  signature_contradicts_below: 0.80
+  competitor_cap: 30
+  transform_strong_min: 0.98
+  transform_partial_min: 0.90
+  lossy_nulls_introduced_max: 0.05
+  l5_pairs_per_mapping: 20
+  l5_max_failure_pairs: 5
+  l5_max_edge_pairs: 5
+
+# Design data checks on the validation sample (ADR-0020); also starting priors.
+design_checks:
+  pk_unique_min_with_dedup: 0.99
+  fk_containment_min: 0.99
+  type_contradiction_max: 0.5

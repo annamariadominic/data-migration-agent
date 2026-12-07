@@ -1,0 +1,181 @@
+"""Load `dma.yaml` (all settings) and `.env` (secrets only).
+
+Relative paths in `dma.yaml` are resolved against the folder holding it. A secret-looking
+key in `dma.yaml` is refused: API keys live only in `.env`.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from dotenv import dotenv_values
+from pydantic import BaseModel, ConfigDict, SecretStr
+
+Stage = Literal["L1", "L2", "L3", "L4", "L5"]
+
+_SECRET_SUBSTRINGS = ("api_key", "apikey", "secret", "password")
+_SECRET_SEGMENTS = ("key", "token", "auth")
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class StageLLM(_Strict):
+    provider: Literal["anthropic", "openai"]
+    model: str
+    temperature: float | None = None
+    max_tokens: int | None = None
+
+
+class Price(_Strict):
+    """USD per million tokens; None means not filled in, so cost is unknown."""
+
+    input_per_mtok: float | None = None
+    output_per_mtok: float | None = None
+
+
+class Sampling(_Strict):
+    design_sample_size: int = 2000
+    seed: int = 42
+    top_k: int = 5
+
+
+class VerifierPoints(_Strict):
+    agree: int
+    uncertain: int
+    disagree: int
+
+
+class SignaturePoints(_Strict):
+    consistent: int
+    partly: int
+    contradicts: int
+
+
+class CompetitorPoints(_Strict):
+    none: int
+    one: int
+    several: int
+
+
+class ProposerPoints(_Strict):
+    high: int
+    medium: int
+    low: int
+
+
+class TransformPoints(_Strict):
+    strong: int
+    partial: int
+    poor: int
+
+
+class SignalPoints(_Strict):
+    verifier: VerifierPoints
+    signature: SignaturePoints
+    competitors: CompetitorPoints
+    proposer: ProposerPoints
+    transform: TransformPoints
+
+
+class Scoring(_Strict):
+    """Starting priors (ADR-0018), to be checked against labelled results."""
+
+    points: SignalPoints
+    provisional_accept_min_score: int
+    signature_min_outputs: int
+    signature_consistent_min: float
+    signature_contradicts_below: float
+    competitor_cap: int
+    transform_strong_min: float
+    transform_partial_min: float
+    lossy_nulls_introduced_max: float
+    l5_pairs_per_mapping: int
+    l5_max_failure_pairs: int
+    l5_max_edge_pairs: int
+
+
+class DesignChecks(_Strict):
+    """Design data-check thresholds (ADR-0020); starting priors."""
+
+    pk_unique_min_with_dedup: float
+    fk_containment_min: float
+    type_contradiction_max: float
+
+
+class Config(_Strict):
+    workspace: Path
+    data_dir: Path
+    table_format: Literal["delta", "parquet"] = "delta"
+    review_mode: Literal["assisted", "strict"] = "assisted"
+    cache_mode: Literal["live", "prefer_cache", "replay_only"] = "prefer_cache"
+    max_parallel_calls: int = 4
+    llm: dict[Stage, StageLLM]
+    prices: dict[str, Price] = {}
+    sampling: Sampling = Sampling()
+    scoring: Scoring
+    design_checks: DesignChecks
+
+
+class Secrets(_Strict):
+    anthropic_api_key: SecretStr | None = None
+    openai_api_key: SecretStr | None = None
+
+
+@dataclass(frozen=True)
+class Settings:
+    config: Config
+    secrets: Secrets
+
+
+def load_config(path: Path | str = "dma.yaml", env_file: Path | str | None = ".env") -> Settings:
+    """Read settings from `path` and secrets from `env_file` (then the process environment).
+
+    `env_file=None` skips the file and reads secrets from the environment only.
+    """
+    path = Path(path)
+    raw = yaml.safe_load(path.read_text()) or {}
+    _refuse_secrets(raw, where=str(path))
+    config = Config.model_validate(raw)
+    base = path.resolve().parent
+    config = config.model_copy(
+        update={"workspace": base / config.workspace, "data_dir": base / config.data_dir}
+    )
+    return Settings(config=config, secrets=_load_secrets(env_file))
+
+
+def _refuse_secrets(node: Any, where: str, trail: str = "") -> None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            name = f"{trail}.{key}" if trail else str(key)
+            if _looks_secret(str(key)):
+                raise ValueError(f"{where}: '{name}' looks like a secret; put secrets in .env")
+            _refuse_secrets(value, where, name)
+
+
+def _looks_secret(key: str) -> bool:
+    lowered = key.lower().replace("-", "_")
+    segments = lowered.split("_")
+    return any(s in lowered for s in _SECRET_SUBSTRINGS) or any(
+        s in segments for s in _SECRET_SEGMENTS
+    )
+
+
+def _load_secrets(env_file: Path | str | None) -> Secrets:
+    values: dict[str, str | None] = {}
+    if env_file is not None and Path(env_file).exists():
+        values.update(dotenv_values(env_file))
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        if os.environ.get(name):
+            values[name] = os.environ[name]
+    return Secrets.model_validate(
+        {
+            "anthropic_api_key": values.get("ANTHROPIC_API_KEY") or None,
+            "openai_api_key": values.get("OPENAI_API_KEY") or None,
+        }
+    )
