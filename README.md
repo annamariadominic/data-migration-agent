@@ -1,0 +1,37 @@
+# dma: data migration agent
+
+Turns raw nested JSON into a bronze / silver / gold lakehouse. An LLM drafts the design and mappings, every mapping carries evidence, and a human reviews before anything runs. The plan is in `docs/PLAN.md`, the decisions in `docs/adr/`, and the vocabulary in `GLOSSARY.md`.
+
+## Setup
+
+Requirements: Python 3.11, Java 17 and [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv sync
+cp .env.example .env    # then add your API keys
+make hooks              # installs the pre-push hook
+```
+
+Spark needs Java 17. If `java -version` doesn't report 17, set `JAVA_HOME`, for example with Homebrew:
+
+```bash
+export JAVA_HOME="$(brew --prefix openjdk@17)"
+```
+
+The Makefile tries `/usr/libexec/java_home -v 17` and then Homebrew's `openjdk@17` when `JAVA_HOME` is unset.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `uv run dma version` | Package and runtime versions |
+| `uv run dma doctor` | Checks Python, Java, Spark, Delta, config and API keys |
+| `uv run dma smoke` | Builds the smoke package and runs it through `python run_pipeline.py` and `run.sh` |
+| `make test` | Unit and Spark tests |
+| `make e2e` | Subprocess tests of runnable packages |
+| `make live` | Real API calls (costs money) |
+| `make check` | ruff lint and format check, pyright on `dma.spec` |
+
+## Configuration
+
+`dma.yaml` holds every setting: workspace and data paths, per-stage LLM settings, prices, sample sizes, `table_format` (`delta` or `parquet`), review and cache modes, parallelism and scoring thresholds. API keys live only in `.env`, which is gitignored. A secret-looking key in `dma.yaml` is rejected.

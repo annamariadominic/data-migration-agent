@@ -1,0 +1,5 @@
+#!/bin/sh
+# Local gate before pushing (there is no hosted CI): lint, types, unit and Spark tests.
+set -e
+make check
+make test
