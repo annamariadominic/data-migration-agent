@@ -41,7 +41,8 @@ class RunSummary(_Model):
     started_at: datetime | None = None
     finished_at: datetime | None = None
     duration_seconds: float | None = None
-    error: str | None = None  # the pipeline's stderr tail when it failed without a report
+    error: str | None = None  # why a run failed outside its report: no or untrusted report,
+    # a timeout, or a package that could not be generated
 
 
 class TableReport(_Model):

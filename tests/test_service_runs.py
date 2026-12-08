@@ -48,7 +48,6 @@ def _execute(service, fake):
 
 def _finished(exit_code: int, tables: dict):
     def fake(package):
-        config = (package / "config.yaml").read_text()
         run_dir = package.parent
         report = {
             "run_id": run_dir.name,
@@ -62,7 +61,6 @@ def _finished(exit_code: int, tables: dict):
             },
         }
         (run_dir / "report.json").write_text(json.dumps(report))
-        assert "run_dir:" in config
         return subprocess.CompletedProcess([], exit_code, "out\n", "err\n")
 
     return fake
@@ -96,6 +94,8 @@ def test_a_run_is_recorded_with_its_exit_code_timings_and_package(service):
     silver = service.read_generated_file(m.migration_id, run.run_id, "silver.py")
     assert "def build_business(" in silver
     run_dir = service.workspace.run_dir(m.migration_id, run.run_id)
+    config = service.read_generated_file(m.migration_id, run.run_id, "config.yaml")
+    assert f"run_dir: {run_dir}" in config
     assert json.loads((run_dir / "spec.json").read_text())["spec_version"] == 1
     assert (run_dir / "pipeline.log").read_text() == "out\nerr\n"
 
@@ -150,3 +150,37 @@ def test_a_pipeline_that_hangs_is_stopped_and_recorded_as_failed(service):
     _, run = _execute(service, hang)
 
     assert run.status == "failed" and "did not finish" in (run.error or "")
+
+
+def test_a_timeout_stops_the_whole_process_group_and_keeps_its_output(tmp_path, monkeypatch):
+    """The runner and anything it started (Spark's JVM) stop together on a timeout."""
+    import os
+    import time
+
+    pid_file = tmp_path / "child.pid"
+    (tmp_path / "run_pipeline.py").write_text(
+        "import subprocess, sys, time\n"
+        f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "print('started', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    monkeypatch.setattr(runs_module, "TIMEOUT_SECONDS", 2)
+
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        runs_module._run_package(tmp_path)
+
+    assert "started" in caught.value.output
+    child = int(pid_file.read_text())
+    time.sleep(0.5)
+    with pytest.raises(ProcessLookupError):
+        os.kill(child, 0)
+
+
+def test_a_malformed_report_reads_as_no_report(service):
+    tables = {"bronze": {"layer": "bronze", "status": "published"}}
+    m, run = _execute(service, _finished(0, tables))
+    run_dir = service.workspace.run_dir(m.migration_id, run.run_id)
+    (run_dir / "report.json").write_text('{"run_id": ')
+
+    assert service.get_report(m.migration_id, run.run_id) is None

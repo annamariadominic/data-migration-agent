@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import signal
 import subprocess
 import sys
 import time
@@ -69,8 +70,8 @@ def execute(
         (run_dir / "spec.json").write_text(spec.to_json(), encoding="utf-8")
         clock = time.monotonic()
         proc = _run_package(package)
-    except subprocess.TimeoutExpired:
-        proc = subprocess.CompletedProcess([], 1, "", "")
+    except subprocess.TimeoutExpired as exc:
+        proc = subprocess.CompletedProcess([], 1, _text(exc.output), _text(exc.stderr))
         failure = f"the pipeline did not finish within {TIMEOUT_SECONDS} s and was stopped"
     except Exception as exc:  # recorded, not raised: the run folder always gets its run.json
         proc = subprocess.CompletedProcess([], 1, "", "")
@@ -133,9 +134,32 @@ def _run_package(package: Path) -> subprocess.CompletedProcess[str]:
     """
     env = {**os.environ, "PYSPARK_PYTHON": sys.executable, "PYTHONPATH": ""}
     command = [sys.executable, "run_pipeline.py", "--config", "config.yaml"]
-    return subprocess.run(
-        command, cwd=package, env=env, capture_output=True, text=True, timeout=TIMEOUT_SECONDS
+    # its own process group, so a timeout stops the Spark JVM along with the Python runner
+    proc = subprocess.Popen(
+        command,
+        cwd=package,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
     )
+    try:
+        out, err = proc.communicate(timeout=TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+        out, err = proc.communicate()
+        raise subprocess.TimeoutExpired(command, TIMEOUT_SECONDS, output=out, stderr=err) from None
+    return subprocess.CompletedProcess(command, proc.returncode, out, err)
+
+
+def _text(stream: str | bytes | None) -> str:
+    if isinstance(stream, bytes):
+        return stream.decode("utf-8", errors="replace")
+    return stream or ""
 
 
 def _report(run_dir: Path) -> RunReport | None:

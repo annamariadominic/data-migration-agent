@@ -114,6 +114,12 @@ class Service:
         ]
         return sorted(summaries, key=lambda m: m.created_at, reverse=True)
 
+    def list_migration_names(self) -> dict[str, str]:
+        """Migration id -> name, newest first; reads only each migration.json."""
+        migrations = [self.get_migration(mid) for mid in self.workspace.list_migration_ids()]
+        migrations.sort(key=lambda m: m.created_at, reverse=True)
+        return {m.migration_id: m.name for m in migrations}
+
     def list_runs(self, migration_id: str) -> list[RunSummary]:
         """The migration's runs, newest first (run ids start with a UTC timestamp)."""
         self._require(migration_id)
@@ -242,13 +248,14 @@ class Service:
         """Generate the spec version's package (latest by default), run it on the batch in a
         subprocess and record the run. Raises SpecNotReady, listing every reason, when the spec
         cannot run on the batch; a run that starts and fails is recorded with status failed."""
-        findings = self.check_readiness(migration_id, batch_id, spec_version)
+        spec = self.get_spec(migration_id, spec_version)  # resolved once: gate and run agree
+        findings = self.check_readiness(migration_id, batch_id, spec.spec_version)
         if findings:
             raise SpecNotReady(findings)
         return runs.execute(
             self.workspace,
             self.get_migration(migration_id),
-            self.get_spec(migration_id, spec_version),
+            spec,
             batches.load(self.workspace, migration_id, batch_id),
             batches.load_contract(self.workspace, migration_id, batch_id),
             self.settings.config.table_format,
@@ -263,8 +270,11 @@ class Service:
     def get_report(self, migration_id: str, run_id: str) -> RunReport | None:
         """The run's report.json, or None when the pipeline failed before writing one."""
         self._require_run(migration_id, run_id)
-        report = self.workspace.read_run_file(migration_id, run_id, "report.json")
-        return None if report is None else RunReport.model_validate(report)
+        try:
+            report = self.workspace.read_run_file(migration_id, run_id, "report.json")
+            return None if report is None else RunReport.model_validate(report)
+        except ValueError:  # truncated or malformed: the run's own record says what happened
+            return None
 
     def list_generated_files(self, migration_id: str, run_id: str) -> list[str]:
         """Paths of the run's generated package, `config.yaml` included."""
