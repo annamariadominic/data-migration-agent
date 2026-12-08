@@ -96,11 +96,12 @@ def build_table(plan: GoldPlan, silver: DataFrame, run_id: str) -> GoldResult:
             filtered.groupBy(*groups).agg(*measures) if groups else filtered.agg(*measures)
         ).withColumn("_run_id", F.lit(run_id))
         input_rows, filtered_rows = silver.count(), filtered.count()
+        table = table.cache()
+        gold_rows = table.count()  # materialized while the filtered rows are still cached
     finally:
         filtered.unpersist()
-    table = table.cache()
     judged = judge(plan, table, filtered_rows)
-    counts = {"input": input_rows, "filtered": filtered_rows, "loaded": table.count()}
+    counts = {"input": input_rows, "filtered": filtered_rows, "loaded": gold_rows}
     return GoldResult(table, counts, judged.rules, judged.failures)
 
 
