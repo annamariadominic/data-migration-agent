@@ -1,0 +1,197 @@
+{
+  "cost_usd": null,
+  "format": 1,
+  "identity": {
+    "input_artifact_ids": [
+      "196ea19bb37d6836",
+      "a2db50650cbb2c14"
+    ],
+    "model": "gpt-6.2-sol",
+    "output": {
+      "name": "ObjectiveCandidates",
+      "schema_sha256": "36c0924dc53ed1827da9dd026b62ef02238942b154a1b22cc1518d620d64ec5e",
+      "version": 1
+    },
+    "prompt": {
+      "name": "objective_candidates",
+      "version": 1
+    },
+    "provider": "openai",
+    "rendered_prompt_sha256": "1c6826bf796c7f031b0b9e47adb2bb42e77af669d1b4498895046343097776a4",
+    "settings": {
+      "max_tokens": 8000,
+      "temperature": null
+    }
+  },
+  "input_tokens": 2633,
+  "key": "8e894220b39cf3a61bbcf7e7bc33f69d2fa58b5bce8b5aa15f21b16386b3bd10",
+  "latency_ms": 36193.64973899792,
+  "output": {
+    "candidates": [
+      {
+        "assumptions": [
+          "Stars are on a five-point scale, and review counts are cumulative as of the source snapshot.",
+          "A business can contribute to multiple category groups but only once within each group. Conflicting duplicate IDs and missing IDs must be resolved or excluded before publishing business-level comparisons.",
+          "The four-star and 100-review cutoffs are screening thresholds, not a statistical confidence measure."
+        ],
+        "critical_fields": [
+          {
+            "path": "business_id",
+            "reason": "Distinguishes businesses in rankings and supports counting each business once."
+          },
+          {
+            "path": "name",
+            "reason": "Provides a readable label for ranked businesses."
+          },
+          {
+            "path": "city",
+            "reason": "Groups businesses by market."
+          },
+          {
+            "path": "state",
+            "reason": "Disambiguates cities with the same name."
+          },
+          {
+            "path": "categories",
+            "reason": "Assigns businesses to comparison groups after splitting and decoding category labels."
+          },
+          {
+            "path": "is_open",
+            "reason": "Restricts the benchmark to businesses marked open."
+          },
+          {
+            "path": "stars",
+            "reason": "Supplies the rating for medians, thresholds, and rankings."
+          },
+          {
+            "path": "review_count",
+            "reason": "Supplies review volume after parsing plain and comma-formatted counts as integers."
+          }
+        ],
+        "key_questions": [
+          "What are the median star rating and median review count for businesses marked open in each city and category?",
+          "What share of businesses marked open in each city and category have at least 4 stars and at least 100 reviews?",
+          "Which businesses marked open have the most reviews within each city and category, and what are their star ratings?"
+        ],
+        "statement": "Build a market benchmarking dashboard that compares business ratings and review volume by city and category. Use it to identify well-reviewed businesses and distinguish ratings backed by many reviews from those backed by few.",
+        "use_cases": [
+          "Market analysts compare ratings across cities and categories.",
+          "Partnership teams shortlist well-reviewed businesses for outreach."
+        ]
+      },
+      {
+        "assumptions": [
+          "The reporting unit is the source listing, not a deduplicated business. A listing marked open is not necessarily open at the time of viewing.",
+          "Hours are recurring local times. Missing or unparseable intervals are unknown, not evidence that a listing is closed; published schedules do not account for holiday exceptions."
+        ],
+        "critical_fields": [
+          {
+            "path": "city",
+            "reason": "Groups schedule coverage and availability by market."
+          },
+          {
+            "path": "state",
+            "reason": "Disambiguates cities with the same name."
+          },
+          {
+            "path": "is_open",
+            "reason": "Defines the set of listings to include in the schedule audit."
+          },
+          {
+            "path": "hours.`Monday`",
+            "reason": "Supplies Monday schedule coverage and duration."
+          },
+          {
+            "path": "hours.`Tuesday`",
+            "reason": "Supplies Tuesday schedule coverage and duration."
+          },
+          {
+            "path": "hours.`Wednesday`",
+            "reason": "Supplies Wednesday schedule coverage and duration."
+          },
+          {
+            "path": "hours.`Thursday`",
+            "reason": "Supplies Thursday schedule coverage and duration."
+          },
+          {
+            "path": "hours.`Friday`",
+            "reason": "Supplies Friday schedule coverage, duration, and evening availability."
+          },
+          {
+            "path": "hours.`Saturday`",
+            "reason": "Supplies Saturday schedule coverage and evening availability."
+          },
+          {
+            "path": "hours.`Sunday`",
+            "reason": "Supplies Sunday schedule coverage and evening availability."
+          }
+        ],
+        "key_questions": [
+          "For each city and day of the week, what share of listings marked open have a valid published time interval?",
+          "How many listings marked open in each city have published hours covering 7 p.m. on Friday, Saturday, or Sunday, reported separately by day?",
+          "Among listings marked open with valid hours on each weekday, what is the median published daily duration by city and weekday?"
+        ],
+        "statement": "Build a weekly schedule coverage report for directory operations. Use it to distinguish gaps in published schedules from limited availability among businesses with recorded hours.",
+        "use_cases": [
+          "Directory operators prioritize outreach for missing or unparseable hours.",
+          "Local content teams assess whether the directory has enough listed options for weekend and evening guides."
+        ]
+      },
+      {
+        "assumptions": [
+          "The reporting unit is the source listing. A restaurant listing must contain the exact normalized Restaurants category token; related categories are not included automatically.",
+          "Nulls, literal None values, and unparseable attributes are reported as unknown rather than interpreted as no.",
+          "Price tiers 1 through 4 are ordered labels, not currency amounts."
+        ],
+        "critical_fields": [
+          {
+            "path": "city",
+            "reason": "Groups filter coverage and matching listings by market."
+          },
+          {
+            "path": "state",
+            "reason": "Disambiguates cities with the same name."
+          },
+          {
+            "path": "categories",
+            "reason": "Identifies listings tagged Restaurants after splitting and decoding category labels."
+          },
+          {
+            "path": "is_open",
+            "reason": "Limits the analysis to listings marked open."
+          },
+          {
+            "path": "attributes.`RestaurantsTakeOut`",
+            "reason": "Provides explicit yes, explicit no, or unknown takeout status."
+          },
+          {
+            "path": "attributes.`WiFi`",
+            "reason": "Identifies free Wi-Fi after normalizing quoted values."
+          },
+          {
+            "path": "attributes.`BusinessParking`",
+            "reason": "Provides garage and lot flags after parsing the embedded dictionary."
+          },
+          {
+            "path": "attributes.`RestaurantsPriceRange2`",
+            "reason": "Provides an ordinal price tier and indicates whether a valid tier is available."
+          }
+        ],
+        "key_questions": [
+          "By city, what share of restaurant listings marked open explicitly offer takeout, explicitly do not offer it, or have unknown takeout status?",
+          "By city, how many restaurant listings marked open are recorded as offering free Wi-Fi, and how many of those also explicitly report either garage or lot parking?",
+          "By city, what share of restaurant listings marked open have a valid price tier, and how are the known tiers distributed from 1 through 4?"
+        ],
+        "statement": "Build an amenity and price coverage report to decide which restaurant search filters are useful in each market. Measure both the options customers could find and the attribute gaps that would hide relevant listings.",
+        "use_cases": [
+          "Search product managers decide where to launch takeout, Wi-Fi, parking, and price filters.",
+          "Catalog teams identify which missing attributes to collect first."
+        ]
+      }
+    ]
+  },
+  "output_tokens": 1413,
+  "prompt_sha256": "927a1cbe408dafd029a979bd7e424eb88a222c10054ca44619c4398db5cc5450",
+  "recorded_at": "2026-12-08T19:27:18+00:00",
+  "resolved_model": "gpt-6.2-sol"
+}

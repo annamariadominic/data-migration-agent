@@ -8,6 +8,7 @@ to parse or breaks a rule goes back to L1 with the findings, at most `MAX_REPAIR
 
 from __future__ import annotations
 
+import html
 from collections.abc import Iterable, Sequence
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -64,8 +65,8 @@ def frame_objective(
     findings: list[str] = []
     for attempt in range(MAX_REPAIRS + 1):
         variables = {
-            "profile_summary": profile_summary,
-            "objective_text": text,
+            "profile_summary": _escaped(profile_summary),
+            "objective_text": _escaped(text) if text else None,
             "findings": findings,
             "attempt": attempt,
             "max_repairs": MAX_REPAIRS,
@@ -100,6 +101,12 @@ def frame_objective(
         f"L1 objective framing failed after {MAX_REPAIRS} repairs:\n"
         + "\n".join(f"  - {f}" for f in findings)
     )
+
+
+def _escaped(text: str) -> str:
+    """Source values and user text go inside tags in the prompt; escaping `<`, `>` and `&`
+    keeps them from closing their tag and passing as instructions."""
+    return html.escape(text, quote=False)
 
 
 def check_proposals(
