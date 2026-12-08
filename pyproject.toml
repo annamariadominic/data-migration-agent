@@ -52,5 +52,13 @@ target-version = "py311"
 select = ["E", "F", "I", "B", "UP"]
 
 [tool.pyright]
-include = ["src/dma/spec", "src/dma/config.py"]
+include = [
+    "src/dma/spec",
+    "src/dma/config.py",
+    "src/dma/service",
+    "src/dma/workspace.py",
+    "src/dma/runtime/reader.py",
+    "src/dma/ui",
+    "src/dma/cli.py",
+]
 pythonVersion = "3.11"

@@ -41,7 +41,7 @@ mv .venv .venv.nosync && ln -s .venv.nosync .venv && chflags -R nohidden .venv.n
 | `make test` | Unit and Spark tests |
 | `make e2e` | Subprocess tests of runnable packages |
 | `make live` | Real API calls (costs money) |
-| `make check` | ruff lint and format check, pyright on `dma.spec` |
+| `make check` | ruff lint and format check, pyright |
 | `uv run python scripts/make_fixtures.py` | Regenerates the synthetic fixtures in `examples/fixtures/` (byte-identical from the seed) |
 | `uv run python scripts/extract_sample.py <file.json>` | Writes a seeded 2,000-record sample and its `.sha256` to `<data_dir>/samples/` |
 
