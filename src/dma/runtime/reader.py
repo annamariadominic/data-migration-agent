@@ -29,6 +29,8 @@ LANDING_COLUMNS = (
     "_record_hash",
     "_parse_error",
 )
+_LANDING_TYPES = ("string", "string", "bigint", "string", "string", "string", "string")
+LANDING_DDL = ", ".join(f"{c} {t}" for c, t in zip(LANDING_COLUMNS, _LANDING_TYPES, strict=True))
 
 
 @dataclass(frozen=True)
@@ -82,8 +84,10 @@ def read_jsonl(files: Sequence[SourceFile], source_id: str) -> Iterator[dict]:
     """
     ordinal = 0
     for source in files:
+        digest = hashlib.sha256()  # over the bytes read, so a file changed mid-read is caught
         with source.path.open("rb") as handle:
             for line_no, raw_bytes in enumerate(handle, start=1):
+                digest.update(raw_bytes)
                 raw_bytes = raw_bytes.rstrip(b"\r\n")
                 if not raw_bytes.strip():
                     continue
@@ -99,6 +103,10 @@ def read_jsonl(files: Sequence[SourceFile], source_id: str) -> Iterator[dict]:
                     "_parse_error": error,
                 }
                 ordinal += 1
+        if digest.hexdigest() != source.sha256:
+            raise ValueError(
+                f"source file {source.relative} ({source.path}) does not match its manifest hash"
+            )
 
 
 class _Rejected(ValueError):

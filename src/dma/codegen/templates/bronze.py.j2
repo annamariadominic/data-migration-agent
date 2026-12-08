@@ -13,12 +13,7 @@ from pathlib import Path
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
-from dma_runtime.reader import LANDING_COLUMNS, SourceFile, read_jsonl, verified
-
-LANDING_DDL = (
-    "_source_file string, _source_position string, _src_ordinal bigint, _ingest_id string, "
-    "_raw string, _record_hash string, _parse_error string"
-)
+from dma_runtime.reader import LANDING_COLUMNS, LANDING_DDL, SourceFile, read_jsonl, verified
 
 
 def build_bronze(spark: SparkSession, config: dict, base: Path) -> DataFrame:
