@@ -41,6 +41,7 @@ LANDING_SCHEMA = pa.schema(
 assert tuple(LANDING_SCHEMA.names) == LANDING_COLUMNS
 
 _HASH_CHUNK = 1 << 20
+CONTRACT_FILE = "contract.json"
 
 
 def write_json(path: Path, data: Any) -> None:
@@ -125,6 +126,9 @@ class Workspace:
     def list_batch_ids(self, migration_id: str) -> list[str]:
         batches = self.migration_dir(migration_id) / "batches"
         return sorted(p.parent.name for p in batches.glob("*/manifest.json"))
+
+    def read_contract(self, migration_id: str, batch_id: str) -> dict:
+        return read_json(self.batch_dir(migration_id, batch_id) / CONTRACT_FILE)
 
     @staticmethod
     def write_manifest(batch_folder: Path, manifest: dict) -> None:

@@ -20,6 +20,7 @@ from dma.service.models import (
     Migration,
     MigrationSummary,
     RunSummary,
+    SourceContract,
     Upload,
 )
 from dma.workspace import Workspace
@@ -150,6 +151,11 @@ class Service:
     def get_batch(self, migration_id: str, batch_id: str) -> Batch:
         self._require(migration_id)
         return batches.load(self.workspace, migration_id, batch_id)
+
+    def get_contract(self, migration_id: str, batch_id: str) -> SourceContract:
+        """The batch's source contract, inferred when it was registered."""
+        self._require(migration_id)
+        return batches.load_contract(self.workspace, migration_id, batch_id)
 
     def verify_batch(self, migration_id: str, batch_id: str, full_rehash: bool = False) -> Batch:
         """Check the batch's files still match its manifest (size and mtime, or full re-hash).

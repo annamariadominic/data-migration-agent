@@ -4,6 +4,8 @@ from dma.service.core import Service, open_service
 from dma.service.errors import (
     BatchFilesChanged,
     BatchNotFound,
+    ContractInferenceFailed,
+    ContractNotFound,
     InvalidBatch,
     MigrationNotFound,
     ServiceError,
@@ -11,10 +13,12 @@ from dma.service.errors import (
 from dma.service.models import (
     Batch,
     BatchFile,
+    ContractField,
     Dataset,
     Migration,
     MigrationSummary,
     RunSummary,
+    SourceContract,
     Upload,
 )
 
@@ -23,6 +27,9 @@ __all__ = [
     "BatchFile",
     "BatchFilesChanged",
     "BatchNotFound",
+    "ContractField",
+    "ContractInferenceFailed",
+    "ContractNotFound",
     "Dataset",
     "InvalidBatch",
     "Migration",
@@ -31,6 +38,7 @@ __all__ = [
     "RunSummary",
     "Service",
     "ServiceError",
+    "SourceContract",
     "Upload",
     "open_service",
 ]

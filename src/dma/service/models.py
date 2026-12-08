@@ -54,6 +54,23 @@ class Batch(_Model):
     created: bool = False  # True only for the call that registered it
 
 
+class ContractField(_Model):
+    path: str  # display form of the shared path notation (ADR-0007)
+    type: str  # Spark simple type; `struct` / `array` for containers
+    all_null: bool  # never holds a value in the batch
+
+
+class SourceContract(_Model):
+    """A batch's `contract.json`: the Spark schema of its parseable records and fingerprint."""
+
+    batch_id: str
+    spark_schema: dict
+    fields: tuple[ContractField, ...]
+    schema_fingerprint: str
+    parseable_records: int
+    parse_error_records: int  # landing rows json.loads refused, left out of inference
+
+
 class Dataset(_Model):
     """A file in the data directory that can be picked as a batch."""
 

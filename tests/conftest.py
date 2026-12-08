@@ -1,6 +1,32 @@
 import pytest
 
 
+def _stub_infer_schema(landing, out, batch_id):
+    """Stands in for the infer_schema subprocess outside the spark tier: an empty contract."""
+    from dma.workspace import write_json
+
+    write_json(
+        out,
+        {
+            "batch_id": batch_id,
+            "spark_schema": {"type": "struct", "fields": []},
+            "fields": [],
+            "schema_fingerprint": "0" * 16,
+            "parseable_records": 0,
+            "parse_error_records": 0,
+        },
+    )
+
+
+@pytest.fixture(autouse=True)
+def _no_spark_subprocess_outside_the_spark_tier(request, monkeypatch):
+    """Registering a batch starts a JVM to infer its contract; unit tests use a stub instead.
+    Tests marked spark or e2e run the real job."""
+    if request.node.get_closest_marker("spark") or request.node.get_closest_marker("e2e"):
+        return
+    monkeypatch.setattr("dma.service.batches.run_infer_schema", _stub_infer_schema)
+
+
 @pytest.fixture(scope="session")
 def spark():
     """One Spark session for the whole run, built by the runtime factory (ADR-0014)."""
