@@ -169,6 +169,21 @@ def batch_add(
         )
 
 
+@batch_app.command("verify")
+def batch_verify(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    batch_id: Annotated[str, typer.Argument(metavar="BATCH")],
+    full_rehash: Annotated[
+        bool, typer.Option(help="Re-hash every file instead of checking size and mtime.")
+    ] = False,
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Check a batch's files still match its manifest."""
+    with _service(config) as service:
+        batch = service.verify_batch(migration_id, batch_id, full_rehash=full_rehash)
+        typer.echo(f"batch {batch.batch_id}: {_plural(len(batch.files), 'file')} unchanged")
+
+
 @run_app.command("list")
 def run_list(
     migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],

@@ -99,3 +99,26 @@ def test_ui_starts_streamlit_with_the_config(config_path, monkeypatch):
     assert command[1:4] == ["-m", "streamlit", "run"]
     assert command[4].endswith("dma/ui/app.py") and command[-2:] == ["--server.port", "8600"]
     assert env["DMA_CONFIG"] == str(config_path.resolve())
+
+
+def test_batch_verify(config_path, service, tmp_path):
+    import os
+
+    m = service.create_migration("verify")
+    path = tmp_path / "datadir" / "one.jsonl"
+    path.write_bytes(LINES)
+    batch = service.register_files(m.migration_id, [path])
+
+    ok = _run(config_path, "batch", "verify", m.migration_id, batch.batch_id)
+    assert ok.exit_code == 0, ok.output
+    assert f"batch {batch.batch_id}: 1 file unchanged" in ok.output
+
+    stat = path.stat()
+    path.write_bytes(LINES.replace(b"1", b"9"))
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert _run(config_path, "batch", "verify", m.migration_id, batch.batch_id).exit_code == 0
+    changed = _run(config_path, "batch", "verify", m.migration_id, batch.batch_id, "--full-rehash")
+    assert changed.exit_code == 1 and "one.jsonl" in changed.output
+
+    missing = _run(config_path, "batch", "verify", m.migration_id, "0" * 16)
+    assert missing.exit_code == 1 and "0" * 16 in missing.output
