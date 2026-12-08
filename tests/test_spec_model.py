@@ -126,7 +126,7 @@ def test_the_canonical_json_round_trips_byte_for_byte(hand_written_spec):
     text = _load(hand_written_spec).to_json()
 
     assert MigrationSpec.from_json(text).to_json() == text
-    assert text.endswith("}\n")
+    assert text == json.dumps(json.loads(text), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     assert json.loads(text)["origin"] == "hand_written"
 
 
