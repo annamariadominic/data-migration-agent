@@ -130,7 +130,7 @@ def _check(proposal: ObjectiveProposal, known_paths: set[str], *, inferred: bool
         )
     if any(not q for q in questions):
         findings.append("a key question is empty")
-    if len({q.lower() for q in questions}) != len(questions):
+    if len({" ".join(q.lower().split()) for q in questions}) != len(questions):
         findings.append("key questions repeat")
     seen: set[str] = set()
     for field in proposal.critical_fields:

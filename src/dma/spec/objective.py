@@ -16,8 +16,8 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, StringConstraints, model_validator
 
 from dma.spec.base import StrictModel
-from dma.spec.models import MigrationSpec
-from dma.spec.paths import RootPath
+from dma.spec.models import ExplodeRowSource, MigrationSpec
+from dma.spec.paths import EXPLODED, RootPath, SpecPath
 
 MAX_KEY_QUESTIONS = 7
 
@@ -86,6 +86,7 @@ class MigrationObjective(StrictModel):
     @model_validator(mode="after")
     def _ids_and_paths_are_unique(self) -> Self:
         _refuse_duplicates("question_id", (q.question_id for q in self.key_questions))
+        _refuse_duplicates("key question", (_normalised(q.text) for q in self.key_questions))
         _refuse_duplicates("critical field", (str(f.path) for f in self.critical_fields))
         return self
 
@@ -119,8 +120,31 @@ def critical_targets(spec: MigrationSpec, objective: MigrationObjective | None) 
     }
     if objective is not None:
         critical = {f.path for f in objective.critical_fields}
-        targets |= {m.target for m in spec.mappings if critical.intersection(m.source_paths)}
+        explodes = {
+            e.name: e.row_source.path
+            for e in spec.design.entities
+            if isinstance(e.row_source, ExplodeRowSource)
+        }
+        targets |= {
+            m.target
+            for m in spec.mappings
+            if critical.intersection(
+                _from_root(p, explodes.get(m.target.split(".")[0])) for p in m.source_paths
+            )
+        }
     return targets
+
+
+def _from_root(path: SpecPath, explode: SpecPath | None) -> SpecPath:
+    """A mapping path from the record root: `@elem.x` on an entity exploding `items[]` is
+    `items[].x`, the form the contract and the objective use."""
+    if path.segments[0] is EXPLODED and explode is not None:
+        return SpecPath(explode.segments + path.segments[1:])
+    return path
+
+
+def _normalised(text: str) -> str:
+    return " ".join(text.lower().split())
 
 
 def _refuse_duplicates(field: str, values: Iterable[str]) -> None:

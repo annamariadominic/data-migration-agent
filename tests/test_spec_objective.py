@@ -54,6 +54,15 @@ def test_an_objective_round_trips_through_canonical_json():
             },
             "duplicate question_id",
         ),
+        (
+            {
+                "key_questions": [
+                    {"question_id": "q-001", "text": "Which city rates best?"},
+                    {"question_id": "q-002", "text": "  which city  rates best? "},
+                ]
+            },
+            "duplicate key question",
+        ),
         ({"key_questions": [{"question_id": "Q1", "text": "a"}]}, "q-"),
         (
             {"critical_fields": [{"path": "a", "reason": "x"}, {"path": "a", "reason": "y"}]},
@@ -76,11 +85,12 @@ def test_the_spec_refers_to_an_objective_version(hand_written_spec):
 
 
 def test_keys_and_foreign_keys_are_always_critical(hand_written_spec):
-    design = hand_written_spec["design"]
-    design["entities"][1]["foreign_keys"] = [
+    category = hand_written_spec["design"]["entities"][1]
+    category["columns"].append({"name": "owner_id", "type": "string"})  # not in the primary key
+    category["foreign_keys"] = [
         {
-            "name": "fk_business",
-            "columns": ["business_id"],
+            "name": "fk_owner",
+            "columns": ["owner_id"],
             "ref_entity": "business",
             "ref_columns": ["business_id"],
         }
@@ -91,7 +101,31 @@ def test_keys_and_foreign_keys_are_always_critical(hand_written_spec):
         "business.business_id",
         "business_category.business_id",
         "business_category.category",
+        "business_category.owner_id",
     }
+
+
+def test_a_critical_field_on_exploded_rows_marks_its_element_mappings(hand_written_spec):
+    category = hand_written_spec["design"]["entities"][1]  # explodes categories[]
+    category["columns"].append({"name": "label", "type": "string"})
+    hand_written_spec["mappings"].append(
+        {
+            "mapping_id": "m-004",
+            "target": "business_category.label",
+            "design_version": 1,
+            "source_paths": ["@elem"],
+            "review": {"status": "approved", "reviewer": "hand_written"},
+        }
+    )
+    spec = MigrationSpec.model_validate(hand_written_spec)
+    objective = MigrationObjective.model_validate(
+        _objective(critical_fields=[{"path": "categories[]", "reason": "categories"}])
+    )
+    assert "business_category.label" in critical_targets(spec, objective)
+    other = MigrationObjective.model_validate(
+        _objective(critical_fields=[{"path": "tags[]", "reason": "tags"}])
+    )
+    assert "business_category.label" not in critical_targets(spec, other)
 
 
 def test_objective_critical_fields_make_their_mapped_columns_critical(hand_written_spec):
