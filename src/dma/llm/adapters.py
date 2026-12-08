@@ -82,9 +82,11 @@ def _validate(output_model: type[LLMOutput], value: Any, where: str) -> LLMOutpu
 
 
 class AnthropicTransport:
-    """`messages.parse` first; if the API refuses native structured output for a model (400),
-    a forced tool call whose input schema is the output model's JSON schema, remembered for
-    that model. Callers see the same result either way."""
+    """`messages.parse` first; if the API refuses it (400), a forced tool call whose input
+    schema is the output model's JSON schema. A model is remembered as needing the fallback
+    only once the fallback works; if the fallback is refused too, the 400 had another cause
+    (an oversized prompt, say) and the original error is raised. Callers see the same result
+    either way."""
 
     def __init__(self, client: Any, sleep: Callable[[float], None] = time.sleep) -> None:
         self.client = client
@@ -99,20 +101,22 @@ class AnthropicTransport:
         }
         if request.temperature is not None:
             common["temperature"] = request.temperature
-        if request.model not in self._forced_tool_models:
+        if request.model in self._forced_tool_models:
+            return self._forced_tool(request, common)
+        try:
+            message = with_retries(
+                lambda: self.client.messages.parse(**common, output_format=request.output_model),
+                self.sleep,
+            )
+        except anthropic.BadRequestError as refused:
             try:
-                message = with_retries(
-                    lambda: self.client.messages.parse(
-                        **common, output_format=request.output_model
-                    ),
-                    self.sleep,
-                )
+                done = self._forced_tool(request, common)
             except anthropic.BadRequestError:
-                self._forced_tool_models.add(request.model)
-            else:
-                output = _validate(request.output_model, message.parsed_output, "anthropic")
-                return _anthropic_completion(message, output)
-        return self._forced_tool(request, common)
+                raise refused from None
+            self._forced_tool_models.add(request.model)
+            return done
+        output = _validate(request.output_model, message.parsed_output, "anthropic")
+        return _anthropic_completion(message, output)
 
     def _forced_tool(self, request: Request, common: dict[str, Any]) -> Completion:
         tool = {

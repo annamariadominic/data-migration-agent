@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dma.llm.prompts import PromptStore
+from dma.llm.prompts import Prompt, PromptStore
 from dma.workspace import LLMCache
 
 
@@ -10,8 +10,8 @@ def stale_cassettes(cache: LLMCache, prompts: PromptStore) -> list[str]:
     """One problem per cassette whose prompt version file is gone or was edited in place."""
     problems = []
     for key, entry in cache.entries():
-        prompt = entry["identity"]["prompt"]
-        ref = f"{prompt['name']}/v{prompt['version']}"
+        recorded = entry["identity"]["prompt"]
+        ref = Prompt(recorded["name"], recorded["version"], "").ref
         try:
             current = prompts.get(ref)
         except FileNotFoundError:

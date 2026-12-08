@@ -273,10 +273,19 @@ class Workspace:
             handle.write(line)
 
     def read_llm_calls(self, migration_id: str) -> list[dict]:
+        """The call log in append order. An append is not atomic like `write_json`: a crash
+        mid-write can leave a half line at the end, which is skipped."""
         path = self.migration_dir(migration_id) / LLM_CALLS_FILE
         if not path.is_file():
             return []
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+        lines = path.read_text(encoding="utf-8").split("\n")
+        records = [json.loads(line) for line in lines[:-1] if line]
+        if lines[-1]:  # no trailing newline: the last append did not finish
+            try:
+                records.append(json.loads(lines[-1]))
+            except json.JSONDecodeError:
+                pass
+        return records
 
     @staticmethod
     def write_manifest(batch_folder: Path, manifest: dict) -> None:

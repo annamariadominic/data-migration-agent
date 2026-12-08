@@ -17,9 +17,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
+from pydantic import ValidationError
+
 from dma.config import Config, Stage
 from dma.llm.adapters import Completion, Request, Transport
-from dma.llm.models import CacheMiss, LLMOutput, LLMResult, Source, T
+from dma.llm.models import CacheMiss, LLMOutput, LLMOutputInvalid, LLMResult, Source, T
 from dma.llm.prompts import Prompt, PromptStore
 from dma.workspace import LLMCache, Workspace
 
@@ -41,9 +43,13 @@ def cache_identity(
     output_model: type[LLMOutput],
     settings: Mapping[str, Any],
     input_artifact_ids: Iterable[str],
-    variables: Mapping[str, Any],
+    rendered_prompt: str,
 ) -> dict[str, Any]:
-    """Everything that makes two calls the same call; `cache_key` is its sha256."""
+    """Everything that makes two calls the same call; `cache_key` is its sha256.
+
+    The variables are hashed as rendered into the prompt, so any value the template can render
+    works, and a prompt edited in place without a version bump misses the cache rather than
+    replaying answers to the old text."""
     return {
         "provider": provider,
         "model": model,
@@ -55,7 +61,7 @@ def cache_identity(
         },
         "settings": dict(settings),
         "input_artifact_ids": sorted(input_artifact_ids),
-        "variables_sha256": _sha256_json(dict(variables)),
+        "rendered_prompt_sha256": hashlib.sha256(rendered_prompt.encode("utf-8")).hexdigest(),
     }
 
 
@@ -109,7 +115,7 @@ class LLMClient:
             output_model=output_model,
             settings=settings,
             input_artifact_ids=input_artifact_ids,
-            variables=variables,
+            rendered_prompt=rendered,
         )
         key = cache_key(identity)
 
@@ -119,18 +125,22 @@ class LLMClient:
         if entry is None:
             if self.mode == "replay_only":
                 raise CacheMiss(
-                    f"no cached answer for {stage} {template.name} v{template.version} "
+                    f"no cached answer for {stage} {template.ref} "
                     f"(cache key {key}) and cache_mode is replay_only"
                 )
-            done = self.transports[stage_config.provider].parse(
-                Request(
-                    model=stage_config.model,
-                    prompt=rendered,
-                    output_model=output_model,
-                    temperature=stage_config.temperature,
-                    max_tokens=stage_config.max_tokens,
-                )
+            request = Request(
+                model=stage_config.model,
+                prompt=rendered,
+                output_model=output_model,
+                temperature=stage_config.temperature,
+                max_tokens=stage_config.max_tokens,
             )
+            try:
+                done = self.transports[stage_config.provider].parse(request)
+            except Exception as exc:
+                latency_ms = (self.clock() - started) * 1000
+                self._log(stage, identity, key, None, "live", latency_ms, error=exc)
+                raise
             latency_ms = (self.clock() - started) * 1000
             entry = self._cache_entry(key, identity, template, done, latency_ms)
             self.cache.write(key, entry)
@@ -138,7 +148,10 @@ class LLMClient:
         else:
             latency_ms = (self.clock() - started) * 1000
 
-        output = output_model.model_validate(entry["output"])
+        try:
+            output = output_model.model_validate(entry["output"])
+        except ValidationError as exc:
+            raise LLMOutputInvalid(f"cached answer {key} no longer validates: {exc}") from exc
         record = self._log(stage, identity, key, entry, source, latency_ms)
         return LLMResult(output=output, source=source, cache_key=key, record=record)
 
@@ -173,12 +186,21 @@ class LLMClient:
         stage: Stage,
         identity: dict,
         key: str,
-        entry: dict,
+        entry: dict | None,
         source: Source,
         latency_ms: float,
+        error: Exception | None = None,
     ) -> dict[str, Any]:
+        """Append one call-log record. A live call that failed has no entry: its record carries
+        the error, with model, tokens and cost unknown."""
         replayed = source == "replayed"
-        record = {
+        entry = entry or {
+            "resolved_model": None,
+            "input_tokens": None,
+            "output_tokens": None,
+            "cost_usd": None,
+        }
+        record: dict[str, Any] = {
             "at": _now(),
             "stage": stage,
             "source": source,
@@ -200,6 +222,8 @@ class LLMClient:
         if replayed:
             record["original_cost_usd"] = entry["cost_usd"]
             record["original_latency_ms"] = entry["latency_ms"]
+        if error is not None:
+            record["error"] = f"{type(error).__name__}: {error}"
         self.workspace.append_llm_call(self.migration_id, record)
         return record
 

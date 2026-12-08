@@ -1,5 +1,6 @@
 """The single LLM call path (ADR-0016), driven through a scripted fake transport."""
 
+import datetime
 import threading
 import time
 
@@ -11,6 +12,7 @@ from dma.llm import (
     LLMCache,
     LLMClient,
     LLMOutput,
+    LLMOutputInvalid,
     PromptStore,
     ScriptedTransport,
     parallel_map,
@@ -233,7 +235,7 @@ def test_replay_only_refuses_a_cache_miss_and_never_calls_the_provider(
 ):
     client, fake = make_client(tmp_path, workspace, prompts, mode="replay_only")
 
-    with pytest.raises(CacheMiss, match="capital v1"):
+    with pytest.raises(CacheMiss, match="capital/v1"):
         call(client)
     assert fake.requests == []
 
@@ -346,3 +348,61 @@ def test_parallel_calls_replay_in_input_order(tmp_path, workspace, prompts):
 
     assert [r.output.city for r in results] == [c.upper() for c in countries]
     assert len(workspace.read_llm_calls(MIGRATION)) == 5
+
+
+@pytest.mark.unit
+def test_a_prompt_edited_in_place_misses_the_cache_instead_of_replaying(
+    tmp_path, workspace, prompts
+):
+    client, fake = make_client(tmp_path, workspace, prompts)
+    call(client)
+    (prompts.root / "capital" / "v1.md").write_text("Name the capital of {{ country }}.\n")
+
+    assert call(client).source == "live"
+    assert len(fake.requests) == 2
+
+
+@pytest.mark.unit
+def test_variables_need_only_render_not_encode_as_json(tmp_path, workspace, prompts):
+    client, _ = make_client(tmp_path, workspace, prompts)
+
+    result = call(client, variables={"country": datetime.date(2026, 1, 1)})
+
+    assert result.source == "live"
+
+
+@pytest.mark.unit
+def test_a_cached_output_that_no_longer_validates_is_an_invalid_output(
+    tmp_path, workspace, prompts
+):
+    client, _ = make_client(tmp_path, workspace, prompts)
+    key = call(client).cache_key
+    entry = workspace.llm_cache.read(key)
+    workspace.llm_cache.write(key, {**entry, "output": {"town": "Paris"}})
+
+    with pytest.raises(LLMOutputInvalid):
+        call(client)
+
+
+@pytest.mark.unit
+def test_a_failed_live_call_is_logged_with_its_error(tmp_path, workspace, prompts):
+    client, _ = make_client(tmp_path, workspace, prompts, script=[RuntimeError("network down")])
+
+    with pytest.raises(RuntimeError):
+        call(client)
+
+    (record,) = workspace.read_llm_calls(MIGRATION)
+    assert record["source"] == "live"
+    assert "network down" in record["error"]
+    assert record["cost_usd"] is None
+    assert workspace.llm_cache.read(record["cache_key"]) is None
+
+
+@pytest.mark.unit
+def test_the_call_log_reader_skips_a_half_written_last_line(tmp_path, workspace, prompts):
+    client, _ = make_client(tmp_path, workspace, prompts)
+    call(client)
+    log = workspace.migration_dir(MIGRATION) / "llm_calls.jsonl"
+    log.write_text(log.read_text() + '{"stage": "L1", "sou')
+
+    assert len(workspace.read_llm_calls(MIGRATION)) == 1

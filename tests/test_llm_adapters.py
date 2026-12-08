@@ -193,3 +193,19 @@ def test_an_openai_answer_with_no_parsed_output_is_invalid():
 
     with pytest.raises(LLMOutputInvalid):
         OpenAITransport(sdk, sleep=no_sleep).parse(REQUEST)
+
+
+@pytest.mark.unit
+def test_a_bad_request_the_fallback_cannot_fix_raises_the_original_and_is_not_remembered():
+    too_long = _status_error(anthropic.BadRequestError, 400)
+    also = _status_error(anthropic.BadRequestError, 400)
+    ok = _anthropic_message(parsed=Capital(city="Paris"))
+    sdk = StubAnthropic(parse=[too_long, ok], create=[also])
+    transport = AnthropicTransport(sdk, sleep=no_sleep)
+
+    with pytest.raises(anthropic.BadRequestError) as raised:
+        transport.parse(REQUEST)
+    assert raised.value is too_long
+
+    assert transport.parse(REQUEST).output.city == "Paris"  # native parse is still tried
+    assert len(sdk.parse_calls) == 2
