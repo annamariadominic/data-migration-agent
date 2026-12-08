@@ -301,3 +301,22 @@ def test_files_with_identical_content_are_refused(service, tmp_path):
         )
     assert service.list_batches(m.migration_id) == []
 
+
+def test_losing_a_publish_race_returns_the_existing_batch(service, monkeypatch):
+    """Two registrations can both see no batch yet; the second rename must not fail."""
+    m = service.create_migration("race")
+    upload = [Upload(name="a.jsonl", data=LINES)]
+    first = service.register_uploads(m.migration_id, upload)
+    seen = {"n": 0}
+    real = service.workspace.batch_exists
+
+    def not_yet_once(migration_id, batch_id):  # the second caller checks before the first wins
+        seen["n"] += 1
+        return False if seen["n"] == 1 else real(migration_id, batch_id)
+
+    monkeypatch.setattr(service.workspace, "batch_exists", not_yet_once)
+    monkeypatch.setattr("pathlib.Path.exists", lambda self: False)  # and before the rename
+    second = service.register_uploads(m.migration_id, upload)
+    assert second.batch_id == first.batch_id and not second.created
+    batches = service.workspace.migration_dir(m.migration_id) / "batches"
+    assert [p.name for p in batches.iterdir()] == [first.batch_id]

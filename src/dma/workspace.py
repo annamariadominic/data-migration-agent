@@ -141,7 +141,13 @@ class Workspace:
         if final.exists():
             shutil.rmtree(staging)
             return False
-        staging.rename(final)
+        try:
+            staging.rename(final)
+        except OSError:  # lost a race: renaming onto a non-empty folder fails
+            if not (final / "manifest.json").is_file():
+                raise
+            shutil.rmtree(staging)
+            return False
         return True
 
     @staticmethod
