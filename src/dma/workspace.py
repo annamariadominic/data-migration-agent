@@ -121,6 +121,24 @@ class Workspace:
             if _is_id(p.name, MIGRATION_ID) and (p / "migration.json").is_file()
         )
 
+    # --- specs --------------------------------------------------------------------------------
+
+    def list_spec_versions(self, migration_id: str) -> list[int]:
+        specs = self.migration_dir(migration_id) / "specs"
+        return sorted(int(p.stem[1:]) for p in specs.glob("v[0-9][0-9][0-9]*.json"))
+
+    def read_spec(self, migration_id: str, version: int) -> str:
+        return (self.migration_dir(migration_id) / "specs" / f"v{version:03d}.json").read_text(
+            encoding="utf-8"
+        )
+
+    def write_spec(self, migration_id: str, version: int, text: str) -> None:
+        """Write a new spec version; versions are immutable, so an existing one is refused."""
+        path = self.migration_dir(migration_id) / "specs" / f"v{version:03d}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("x", encoding="utf-8") as handle:
+            handle.write(text)
+
     # --- runs ---------------------------------------------------------------------------------
 
     def list_run_records(self, migration_id: str) -> list[dict]:

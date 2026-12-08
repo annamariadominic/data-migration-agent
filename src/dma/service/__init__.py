@@ -8,8 +8,11 @@ from dma.service.errors import (
     ContractInferenceFailed,
     ContractNotFound,
     InvalidBatch,
+    InvalidSpec,
     MigrationNotFound,
     ServiceError,
+    SpecNotFound,
+    SpecNotReady,
 )
 from dma.service.models import (
     Batch,
@@ -34,6 +37,7 @@ __all__ = [
     "ContractNotFound",
     "Dataset",
     "InvalidBatch",
+    "InvalidSpec",
     "Migration",
     "MigrationNotFound",
     "MigrationSummary",
@@ -41,6 +45,8 @@ __all__ = [
     "Service",
     "ServiceError",
     "SourceContract",
+    "SpecNotFound",
+    "SpecNotReady",
     "Upload",
     "open_service",
 ]

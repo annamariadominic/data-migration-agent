@@ -114,6 +114,7 @@ class DesignChecks(_Strict):
 class Config(_Strict):
     workspace: Path
     data_dir: Path
+    dev_spec: Path = Path("examples/specs/business_dev.json")
     table_format: TableFormat = "delta"
     review_mode: Literal["assisted", "strict"] = "assisted"
     cache_mode: Literal["live", "prefer_cache", "replay_only"] = "prefer_cache"
@@ -147,7 +148,11 @@ def load_config(path: Path | str = "dma.yaml", env_file: Path | str | None = ".e
     config = Config.model_validate(raw)
     base = path.resolve().parent
     config = config.model_copy(
-        update={"workspace": base / config.workspace, "data_dir": base / config.data_dir}
+        update={
+            "workspace": base / config.workspace,
+            "data_dir": base / config.data_dir,
+            "dev_spec": base / config.dev_spec,
+        }
     )
     return Settings(config=config, secrets=_load_secrets(env_file))
 

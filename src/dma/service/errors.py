@@ -29,5 +29,23 @@ class ContractInferenceFailed(ServiceError):
     """The infer_schema subprocess failed, so the batch was not registered."""
 
 
+class SpecNotFound(ServiceError):
+    pass
+
+
+class InvalidSpec(ServiceError):
+    """A spec file does not validate against the spec models."""
+
+
+class SpecNotReady(ServiceError):
+    """The spec cannot run on the batch; the message lists every reason."""
+
+    def __init__(self, findings: list[str]) -> None:
+        self.findings = findings
+        super().__init__(
+            "the spec cannot run on this batch:\n" + "\n".join(f"  - {f}" for f in findings)
+        )
+
+
 class InvalidBatch(ServiceError):
     """The files given cannot form a batch (none, missing, duplicate names, ...)."""
