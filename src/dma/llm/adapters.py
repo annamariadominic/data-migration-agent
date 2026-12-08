@@ -17,7 +17,7 @@ import anthropic
 import openai
 from pydantic import ValidationError
 
-from dma.llm.models import LLMOutput, LLMOutputInvalid
+from dma.llm.models import LLMOutput, LLMOutputInvalid, MissingAPIKey
 
 RETRIES = 3
 BACKOFF_SECONDS = 1.0
@@ -68,6 +68,11 @@ def with_retries(request_fn: Callable[[], R], sleep: Callable[[float], None]) ->
                 raise
             sleep(BACKOFF_SECONDS * 2**attempt)
     raise AssertionError("unreachable")
+
+
+PROVIDER_ERRORS: tuple[type[Exception], ...] = (anthropic.APIError, openai.APIError)
+"""What a provider call raises once retries are spent, so callers outside `dma.llm` can catch
+it without importing an SDK."""
 
 
 # Raised inside the SDKs' own parse helpers when the answer is not a valid output model.
@@ -194,7 +199,7 @@ class _MissingKey:
         self.provider, self.variable = provider, variable
 
     def parse(self, request: Request) -> Completion:
-        raise RuntimeError(f"a live {self.provider} call needs {self.variable} in .env")
+        raise MissingAPIKey(f"a live {self.provider} call needs {self.variable} in .env")
 
 
 def default_transports(

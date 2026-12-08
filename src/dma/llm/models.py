@@ -33,6 +33,10 @@ class CacheMiss(LLMError):
     """`replay_only` asked for a call that has no cached answer."""
 
 
+class MissingAPIKey(LLMError):
+    """A live call needs a provider whose API key is not in `.env`."""
+
+
 class LLMOutputInvalid(LLMError):
     """The provider answered, but not with a valid output model. Not a transport error: the
     stage decides whether to repair (ADR-0016)."""

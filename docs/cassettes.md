@@ -9,6 +9,22 @@ replay_only` and no API key (ADR-0014, ADR-0016).
 - Cassettes from real source data (they hold profile values and sample pairs) live in
   `data_dir`, never in git.
 
+## Committed cassettes
+
+| Folder | Recorded from | Replayed by | Re-record |
+| --- | --- | --- | --- |
+| `tests/cassettes/L1/` | L1 objective framing on `examples/fixtures/yelp_like_50.jsonl`: one framing of a fixed objective text, one three-candidate framing | `tests/test_objective_cassettes.py` (spark tier) | `uv run pytest -m live_llm tests/test_objective_cassettes.py` |
+
+The L1 cassettes are recorded with OpenAI (`CASSETTE_L1` in that test), not the Anthropic
+model `dma.yaml` configures for L1, because the provider is part of the cache key and the
+recording needs whichever key is available. The replay test uses the same L1 settings.
+Re-record after changing or bumping a prompt: editing a version in place fails the guard below,
+and a bumped version leaves the old cassettes valid but makes the replay test miss the cache.
+
+Validation-repair paths are tested with the scripted fake transport (`dma.llm.ScriptedTransport`)
+rather than cassettes: a cassette holds what a model answered once, and a repair test needs a
+chosen wrong answer.
+
 ## Cache key
 
 `cache_key` is the sha256 of the canonical JSON (sorted keys, no spaces) of `identity`:

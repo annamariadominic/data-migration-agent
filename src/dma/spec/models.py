@@ -222,7 +222,8 @@ class MigrationSpec(StrictModel):
     status: Literal["draft", "in_review", "approved", "superseded"] = "draft"
     origin: Literal["hand_written", "agent", "reference"]
     source: Source
-    objective_ref: str | None = None
+    objective_ref: int | None = Field(default=None, ge=1)
+    """The objective version (`objectives/v<NNN>.json`) the spec was designed for."""
     design: TargetDesign
     mappings: tuple[Mapping, ...] = ()
     rules: tuple[QualityRule, ...] = ()

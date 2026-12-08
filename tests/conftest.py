@@ -27,8 +27,8 @@ def _stub_infer_schema(landing, out, batch_id):
 @pytest.fixture(autouse=True)
 def _no_spark_subprocess_outside_the_spark_tier(request, monkeypatch):
     """Registering a batch starts a JVM to infer its contract; unit tests use a stub instead.
-    Tests marked spark or e2e run the real job."""
-    if request.node.get_closest_marker("spark") or request.node.get_closest_marker("e2e"):
+    Tests marked spark, e2e or live_llm run the real job."""
+    if any(request.node.get_closest_marker(m) for m in ("spark", "e2e", "live_llm")):
         return
     monkeypatch.setattr("dma.service.batches.run_infer_schema", _stub_infer_schema)
 

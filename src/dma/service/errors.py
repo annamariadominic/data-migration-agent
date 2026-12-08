@@ -53,3 +53,17 @@ class InvalidBatch(ServiceError):
 
 class RunNotFound(ServiceError):
     pass
+
+
+class ObjectiveNotFound(ServiceError):
+    pass
+
+
+class ObjectiveFramingFailed(ServiceError):
+    """L1 could not frame the objective: no API key, the provider failed, a replay_only cache
+    miss, or answers that still broke the rules after every repair."""
+
+
+class InvalidObjective(ServiceError):
+    """An objective to confirm does not validate (for example a critical field that is not a
+    path of the batch it was framed on)."""

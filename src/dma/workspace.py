@@ -47,7 +47,7 @@ assert tuple(LANDING_SCHEMA.names) == LANDING_COLUMNS
 # runs of [a-z0-9], at most 40 chars) and 16 hex chars (batches.batch_id_for).
 MIGRATION_ID = re.compile(r"(?=[a-z0-9-]{1,40}-[0-9a-f]{6}\Z)[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}")
 BATCH_ID = re.compile(r"[0-9a-f]{16}")
-SPEC_FILE = re.compile(r"v([0-9]{3,})\.json")
+VERSION_FILE = re.compile(r"v([0-9]{3,})\.json")  # spec and objective versions
 RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}")  # UTC timestamp + short hash
 PROFILE_ID = re.compile(r"[0-9a-f]{16}")  # profile.profile_id
 
@@ -55,6 +55,7 @@ CONTRACT_FILE = "contract.json"
 LANDING_DIR = "landing"
 LANDING_FILE = "part-00000.parquet"
 PROFILES_DIR = "profiles"
+OBJECTIVES_DIR = "objectives"
 LLM_CACHE_DIR = "llm_cache"
 LLM_CALLS_FILE = "llm_calls.jsonl"
 CACHE_KEY = re.compile(r"[0-9a-f]{64}")  # llm.cache_key: a full sha256
@@ -72,6 +73,19 @@ def write_json(path: Path, data: Any) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+def write_new(path: Path, text: str) -> None:
+    """Write a file that must not exist yet: complete before it appears, never replaced.
+    Raises FileExistsError when it exists (immutable versions)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.link(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 
 def read_json(path: Path) -> Any:
@@ -126,7 +140,7 @@ class Workspace:
 
     def list_spec_versions(self, migration_id: str) -> list[int]:
         specs = self.migration_dir(migration_id) / "specs"
-        names = (SPEC_FILE.fullmatch(p.name) for p in specs.glob("v*.json"))
+        names = (VERSION_FILE.fullmatch(p.name) for p in specs.glob("v*.json"))
         return sorted(int(m.group(1)) for m in names if m)
 
     def read_spec(self, migration_id: str, version: int) -> str:
@@ -136,15 +150,22 @@ class Workspace:
 
     def write_spec(self, migration_id: str, version: int, text: str) -> None:
         """Write a new spec version; versions are immutable, so an existing one is refused."""
-        path = self.migration_dir(migration_id) / "specs" / f"v{version:03d}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(text)
-            os.link(tmp, path)  # complete before it appears; FileExistsError if it exists
-        finally:
-            Path(tmp).unlink(missing_ok=True)
+        write_new(self.migration_dir(migration_id) / "specs" / f"v{version:03d}.json", text)
+
+    # --- objectives ---------------------------------------------------------------------------
+
+    def list_objective_versions(self, migration_id: str) -> list[int]:
+        folder = self.migration_dir(migration_id) / OBJECTIVES_DIR
+        names = (VERSION_FILE.fullmatch(p.name) for p in folder.glob("v*.json"))
+        return sorted(int(m.group(1)) for m in names if m)
+
+    def read_objective(self, migration_id: str, version: int) -> str:
+        path = self.migration_dir(migration_id) / OBJECTIVES_DIR / f"v{version:03d}.json"
+        return path.read_text(encoding="utf-8")
+
+    def write_objective(self, migration_id: str, version: int, text: str) -> None:
+        """Write a new objective version; an existing one is refused (FileExistsError)."""
+        write_new(self.migration_dir(migration_id) / OBJECTIVES_DIR / f"v{version:03d}.json", text)
 
     # --- runs ---------------------------------------------------------------------------------
 
