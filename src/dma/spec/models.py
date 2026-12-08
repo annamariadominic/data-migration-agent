@@ -225,3 +225,13 @@ def _refuse_duplicates(field: str, values: Iterable[str]) -> None:
     if repeated:
         raise ValueError(f"duplicate {field}: {', '.join(repeated)}")
 
+
+EXECUTABLE_REVIEW_STATUSES: frozenset[ReviewStatus] = frozenset(
+    {"approved", "provisionally_accepted", "edited"}
+)
+
+
+def eligible_to_execute(spec: MigrationSpec, mapping: Mapping) -> bool:
+    """The one rule for whether a mapping runs (ADR-0006): an executable review status AND
+    final approval of the spec version holding it. There is no other path to execution."""
+    return mapping.review.status in EXECUTABLE_REVIEW_STATUSES and spec.status == "approved"
