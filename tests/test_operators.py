@@ -271,6 +271,19 @@ def test_unknown_keys_are_listed_not_dropped(spark):
     ) == [[]]
 
 
+@pytest.mark.spark
+def test_a_null_literal_is_an_explicit_null_not_a_failed_parse(spark):
+    from dma.runtime import embedded
+
+    values = ["None", "u'no'", "not python", None]
+    seen = lambda c: embedded.explicit(c, "python_literal")  # noqa: E731
+    assert _run(spark, values, "string", seen) == [None, "u'no'", "not python", None]
+    assert _run(spark, ["null", "1"], "string", lambda c: embedded.explicit(c, "json")) == [
+        None,
+        "1",
+    ]
+
+
 @pytest.mark.unit
 def test_python_literal_reading_refuses_what_json_cannot_hold():
     from dma.runtime.embedded import canonical_json

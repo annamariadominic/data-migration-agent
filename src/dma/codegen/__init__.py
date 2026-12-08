@@ -92,8 +92,8 @@ class Step:
 
 @dataclass(frozen=True)
 class FailureCheck:
-    input: str
-    output: str
+    input: str  # Python code for the step's input, null where a null output is expected
+    output: str  # the step column
     reason: str  # transform_failed:<mapping_id>:<op>
     column: str  # the target column the chain fills
 
@@ -160,6 +160,14 @@ class EntityPlan:
     def diagnostics(self) -> tuple[DiagnosticPlan, ...]:
         return tuple(d for m in self.mappings for d in m.diagnostics)
 
+    @property
+    def uses_embedded(self) -> bool:
+        """Whether its code calls the `embedded` runtime module (parse_embedded's helpers)."""
+        exprs = [c.input for c in self.checks] + [d.expr for d in self.diagnostics]
+        if self.explode is not None and self.explode.input is not None:
+            exprs.append(self.explode.input)
+        return any(e.startswith("embedded.") for e in exprs)
+
 
 def _source_expr(path: SpecPath) -> str:
     """`F.col("_parsed")[key][key]...`: indexed by segment, never a dotted string (ADR-0007).
@@ -177,6 +185,14 @@ def _call(call: OperatorCall, inputs: list[str]) -> str:
     )
 
 
+def _checked(call: OperatorCall, input_expr: str) -> str:
+    """A step's input as its failure check sees it: text holding a null literal is null, since
+    parsing it to null is what it asks for."""
+    if isinstance(call, ParseEmbedded):
+        return f"embedded.explicit({input_expr}, {literal(call.format)})"
+    return input_expr
+
+
 def _mapping_plan(spec: MigrationSpec, mapping: Mapping) -> MappingPlan:
     prefix = f"_{mapping.mapping_id}_s"
     steps = [Step(f"{prefix}0", _source_expr(mapping.source_paths[0]))]
@@ -191,7 +207,7 @@ def _mapping_plan(spec: MigrationSpec, mapping: Mapping) -> MappingPlan:
         if not entry.produces_null_on_purpose(call):
             reason = f"transform_failed:{mapping.mapping_id}:{call.op}"
             column = mapping.target.split(".")[1]
-            checks.append(FailureCheck(steps[-2].column, steps[-1].column, reason, column))
+            checks.append(FailureCheck(_checked(call, inputs[0]), steps[-1].column, reason, column))
         if isinstance(call, ParseEmbedded):
             keys = (
                 f"embedded.unknown_keys({inputs[0]}, {literal(call.format)}, {literal(call.ddl)})"
@@ -216,7 +232,9 @@ def _explode_plan(entity: Entity) -> ExplodePlan | None:
     if source.pre_transform is None:
         return ExplodePlan(array, None, None)
     reason = f"transform_failed:row_source:{source.pre_transform.op}"
-    return ExplodePlan(_call(source.pre_transform, [array]), array, reason)
+    return ExplodePlan(
+        _call(source.pre_transform, [array]), _checked(source.pre_transform, array), reason
+    )
 
 
 def _entity_plan(spec: MigrationSpec, entity: Entity) -> EntityPlan:

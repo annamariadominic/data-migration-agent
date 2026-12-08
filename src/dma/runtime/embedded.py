@@ -50,6 +50,13 @@ def parse(col: Column, format: str, ddl: str) -> Column:
     return F.when(parsed[_CORRUPT].isNull(), parsed["v"])
 
 
+def explicit(col: Column, format: str) -> Column:
+    """`col`, or null when its text holds a null literal (JSON `null`, Python `None`): a value
+    that parses to null on purpose, so its null output is not a failed step."""
+    holds_null = F.coalesce(_canonical(col, format) == F.lit("null"), F.lit(False))
+    return F.when(~holds_null, col)
+
+
 def unknown_keys(col: Column, format: str, ddl: str) -> Column:
     """The keys of the struct `col` holds that `ddl` does not name, sorted; empty for any other
     target type or a value that does not parse."""
