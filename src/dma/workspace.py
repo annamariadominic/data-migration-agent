@@ -43,8 +43,9 @@ LANDING_SCHEMA = pa.schema(
 )
 assert tuple(LANDING_SCHEMA.names) == LANDING_COLUMNS
 
-# `<slug>-<6 hex>` (service.create_migration) and 16 hex chars (batches.batch_id_for).
-MIGRATION_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?-[0-9a-f]{6}")
+# `<slug>-<6 hex>` (service.create_migration, the slug as slugify makes it: dash-separated
+# runs of [a-z0-9], at most 40 chars) and 16 hex chars (batches.batch_id_for).
+MIGRATION_ID = re.compile(r"(?=[a-z0-9-]{1,40}-[0-9a-f]{6}\Z)[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}")
 BATCH_ID = re.compile(r"[0-9a-f]{16}")
 
 _HASH_CHUNK = 1 << 20

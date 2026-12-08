@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import PureWindowsPath
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -47,7 +48,13 @@ class BatchFile(_Model):
     def _inside_the_batch(cls, path: str) -> str:
         """A copied file lives at raw/<path>, so the path must not climb out of raw/."""
         parts = path.split("/")
-        if "\\" in path or path.startswith("/") or any(p in ("", ".", "..") for p in parts):
+        drive = PureWindowsPath(path).drive  # `C:/x` or `c:x` would leave raw/ on Windows
+        if (
+            "\\" in path
+            or path.startswith("/")
+            or drive
+            or any(p in ("", ".", "..") for p in parts)
+        ):
             raise ValueError(f"file path {path!r} must be a relative path inside the batch")
         return path
 

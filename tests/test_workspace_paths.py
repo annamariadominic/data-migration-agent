@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 from pydantic import ValidationError
 
@@ -14,7 +16,10 @@ pytestmark = pytest.mark.unit
 ESCAPES = ["../outside-abc123", "/tmp/elsewhere-abc123", "a/../../b-abc123", "", "."]
 
 
-@pytest.mark.parametrize("migration_id", ESCAPES + ["Upper-abc123", "no-suffix"])
+@pytest.mark.parametrize(
+    "migration_id",
+    ESCAPES + ["Upper-abc123", "no-suffix", "a--b-abc123", "-a-abc123", "a" * 41 + "-abc123"],
+)
 def test_a_malformed_migration_id_has_no_folder(tmp_path, migration_id):
     workspace = Workspace(tmp_path / "ws")
     with pytest.raises(ValueError, match="migration id"):
@@ -58,7 +63,17 @@ def test_folders_with_other_names_are_not_listed(service):
 
 
 @pytest.mark.parametrize(
-    "path", ["../a.jsonl", "/abs/a.jsonl", "x/../../a.jsonl", "", "a\\..\\b.jsonl", "./a.jsonl"]
+    "path",
+    [
+        "../a.jsonl",
+        "/abs/a.jsonl",
+        "x/../../a.jsonl",
+        "",
+        "a\\..\\b.jsonl",
+        "./a.jsonl",
+        "C:/outside.jsonl",
+        "c:outside.jsonl",
+    ],
 )
 def test_a_manifest_file_path_must_stay_inside_the_batch(path):
     with pytest.raises(ValidationError, match="relative"):
@@ -70,6 +85,7 @@ def test_nested_relative_manifest_paths_are_fine():
     assert f.path == "2026/part-1.jsonl"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a backslash cannot be part of a Windows file name")
 def test_a_picked_file_with_a_backslash_in_its_name_is_refused(service, tmp_path):
     from dma.service import InvalidBatch
 
@@ -78,3 +94,8 @@ def test_a_picked_file_with_a_backslash_in_its_name_is_refused(service, tmp_path
     m = service.create_migration("odd")
     with pytest.raises(InvalidBatch, match="backslash"):
         service.register_files(m.migration_id, [path])
+
+
+def test_the_longest_generated_migration_id_is_valid(service):
+    m = service.create_migration("x" * 100)
+    assert len(m.migration_id) == 47 and service.workspace.migration_exists(m.migration_id)
