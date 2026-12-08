@@ -23,7 +23,7 @@ import tempfile
 import threading
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -50,12 +50,15 @@ BATCH_ID = re.compile(r"[0-9a-f]{16}")
 VERSION_FILE = re.compile(r"v([0-9]{3,})\.json")  # spec and objective versions
 RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}")  # UTC timestamp + short hash
 PROFILE_ID = re.compile(r"[0-9a-f]{16}")  # profile.profile_id
+JOB_ID = RUN_ID  # UTC timestamp + short hash, as service.jobs makes them
 
 CONTRACT_FILE = "contract.json"
 LANDING_DIR = "landing"
 LANDING_FILE = "part-00000.parquet"
 PROFILES_DIR = "profiles"
 OBJECTIVES_DIR = "objectives"
+JOBS_DIR = "jobs"
+LOCK_FILE = "lock"
 LLM_CACHE_DIR = "llm_cache"
 LLM_CALLS_FILE = "llm_calls.jsonl"
 CACHE_KEY = re.compile(r"[0-9a-f]{64}")  # llm.cache_key: a full sha256
@@ -166,6 +169,76 @@ class Workspace:
     def write_objective(self, migration_id: str, version: int, text: str) -> None:
         """Write a new objective version; an existing one is refused (FileExistsError)."""
         write_new(self.migration_dir(migration_id) / OBJECTIVES_DIR / f"v{version:03d}.json", text)
+
+    # --- jobs and the migration lock -----------------------------------------------------------
+
+    def job_path(self, migration_id: str, job_id: str) -> Path:
+        jobs = self.migration_dir(migration_id) / JOBS_DIR
+        return jobs / f"{_require_id('job', job_id, JOB_ID)}.json"
+
+    def job_log_path(self, migration_id: str, job_id: str) -> Path:
+        return self.job_path(migration_id, job_id).with_suffix(".log")
+
+    def write_job(self, migration_id: str, job_id: str, record: dict) -> None:
+        write_json(self.job_path(migration_id, job_id), record)
+
+    def read_job(self, migration_id: str, job_id: str) -> dict | None:
+        """The job's status record, or None when there is no such job."""
+        if not _is_id(job_id, JOB_ID):
+            return None
+        try:
+            return read_json(self.job_path(migration_id, job_id))
+        except FileNotFoundError:
+            return None
+
+    def list_job_ids(self, migration_id: str) -> list[str]:
+        jobs = self.migration_dir(migration_id) / JOBS_DIR
+        return sorted(p.stem for p in jobs.glob("*.json") if _is_id(p.stem, JOB_ID))
+
+    def append_job_log(self, migration_id: str, job_id: str, text: str) -> None:
+        path = self.job_log_path(migration_id, job_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(text if text.endswith("\n") else text + "\n")
+
+    def open_job_log(self, migration_id: str, job_id: str) -> IO[bytes]:
+        """The job's log, opened for appending: a detached runner's stdout and stderr."""
+        path = self.job_log_path(migration_id, job_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path.open("ab")
+
+    def read_job_log(self, migration_id: str, job_id: str) -> str:
+        path = self.job_log_path(migration_id, job_id)
+        return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+    def create_lock(self, migration_id: str, record: dict) -> bool:
+        """Take the migration's lock: written whole, and only if no lock exists (False)."""
+        text = json.dumps(record, sort_keys=True) + "\n"
+        try:
+            write_new(self.migration_dir(migration_id) / LOCK_FILE, text)
+        except FileExistsError:
+            return False
+        return True
+
+    def replace_lock(self, migration_id: str, record: dict) -> None:
+        write_json(self.migration_dir(migration_id) / LOCK_FILE, record)
+
+    def read_lock(self, migration_id: str) -> dict | None:
+        """The lock's record; None when there is none. A lock that does not parse reads as
+        an empty record, which holds no job."""
+        try:
+            record = read_json(self.migration_dir(migration_id) / LOCK_FILE)
+        except FileNotFoundError:
+            return None
+        except ValueError:
+            return {}
+        return record if isinstance(record, dict) else {}
+
+    def remove_lock(self, migration_id: str, job_id: str | None) -> None:
+        """Release the lock if it is still held for `job_id` (None: a lock that holds no job)."""
+        lock = self.read_lock(migration_id)
+        if lock is not None and lock.get("job_id") == job_id:
+            (self.migration_dir(migration_id) / LOCK_FILE).unlink(missing_ok=True)
 
     # --- runs ---------------------------------------------------------------------------------
 

@@ -15,7 +15,7 @@ from dma import profile as profiler
 from dma.agent.objective import frame_objective
 from dma.config import Settings, load_config
 from dma.llm import PROVIDER_ERRORS, LLMClient, LLMError, Transport, default_transports
-from dma.service import batches, objectives, runs
+from dma.service import batches, jobs, objectives, runs
 from dma.service.errors import (
     BatchNotFound,
     InvalidBatch,
@@ -29,6 +29,7 @@ from dma.service.errors import (
 from dma.service.models import (
     Batch,
     Dataset,
+    Job,
     Migration,
     MigrationSummary,
     Profile,
@@ -291,6 +292,31 @@ class Service:
             for v in self.workspace.list_objective_versions(migration_id)
         ]
 
+    def start_frame_objective(
+        self,
+        migration_id: str,
+        batch_id: str,
+        objective_text: str | None,
+        *,
+        detach: bool = True,
+    ) -> Job:
+        """`frame_objective` as a job: detached by default, or run here with detach=False.
+        Its result is read with `objective_drafts`. Raises JobRunning while the migration
+        has another job running."""
+        self.get_batch(migration_id, batch_id)  # fail now, not in the job, for a bad id
+        params = {
+            "migration_id": migration_id,
+            "batch_id": batch_id,
+            "objective_text": objective_text,
+        }
+        return jobs.start(self, migration_id, "frame_objective", params, detach=detach)
+
+    def objective_drafts(self, job: Job) -> tuple[ObjectiveDraft, ...]:
+        """The drafts a succeeded frame_objective job proposed."""
+        if job.kind != "frame_objective" or job.status != "succeeded":
+            raise ValueError(f"job {job.job_id} is a {job.status} {job.kind} job")
+        return tuple(ObjectiveDraft.model_validate(d) for d in job.result)
+
     def _llm(self, migration_id: str) -> LLMClient:
         transports = self._transports
         if transports is None:  # an injected mapping, even an empty one, is never replaced
@@ -307,6 +333,40 @@ class Service:
             migration_id=migration_id,
             transports=transports,
         )
+
+    # --- jobs ---------------------------------------------------------------------------------
+
+    def get_job(self, migration_id: str, job_id: str) -> Job:
+        """A job's status. A job whose process died is reported failed ("process died")."""
+        self._require(migration_id)
+        return jobs.load(self.workspace, migration_id, job_id)
+
+    def list_jobs(self, migration_id: str) -> list[Job]:
+        """The migration's jobs, newest first."""
+        self._require(migration_id)
+        return jobs.list_jobs(self.workspace, migration_id)
+
+    def active_job(self, migration_id: str) -> Job | None:
+        """The migration's running job, if any: one job per migration."""
+        self._require(migration_id)
+        return jobs.active(self.workspace, migration_id)
+
+    def wait_job(
+        self, migration_id: str, job_id: str, *, poll: float = 0.5, timeout: float | None = None
+    ) -> Job:
+        """Block until the job has ended; TimeoutError after `timeout` seconds."""
+        self._require(migration_id)
+        return jobs.wait(self.workspace, migration_id, job_id, poll=poll, timeout=timeout)
+
+    def job_log(self, migration_id: str, job_id: str) -> str:
+        """The job's log: its status lines and the runner's output."""
+        self.get_job(migration_id, job_id)
+        return self.workspace.read_job_log(migration_id, job_id)
+
+    def run_job(self, migration_id: str, job_id: str) -> Job:
+        """Run a queued job in this process: what the detached runner does."""
+        self._require(migration_id)
+        return jobs.run(self, migration_id, job_id)
 
     # --- specs ----------------------------------------------------------------------------------
 
