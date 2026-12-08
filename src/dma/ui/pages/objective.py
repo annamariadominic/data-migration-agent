@@ -78,14 +78,17 @@ st.subheader("Frame the objective")
 text = st.text_area(
     "Objective text",
     value=migration.objective_text or "",
-    key="objective_text",
+    key=f"objective_text_{migration_id}",
     help="Leave empty and L1 proposes three candidates to pick from.",
 )
 drafts_key = f"objective_drafts:{migration_id}:{batch_id}"
+generation_key = f"{drafts_key}:generation"
 if st.button("Frame objective", key="frame", type="primary"):
     try:
         with st.spinner("Framing the objective (L1)..."):
             st.session_state[drafts_key] = service.frame_objective(migration_id, batch_id, text)
+        # New editor widgets for every framing, so edits to the last proposal never carry over.
+        st.session_state[generation_key] = st.session_state.get(generation_key, 0) + 1
     except ServiceError as error:
         st.session_state.pop(drafts_key, None)
         st.error(str(error))
@@ -96,36 +99,38 @@ if not drafts:
 
 index = 0
 if len(drafts) > 1:
-    index = st.radio(
+    index = st.radio(  # plain labels: radio labels render Markdown, and LLM text echoes data
         "Candidates",
         list(range(len(drafts))),
         key="candidate",
-        format_func=lambda i: f"Candidate {i + 1}: {drafts[i].statement}",
+        format_func=lambda i: f"Candidate {i + 1}",
+        horizontal=True,
     )
 chosen = drafts[index]
 _badge(chosen.framing)
 if chosen.framing is not None and chosen.framing.repairs:
     st.caption(f"L1 needed {chosen.framing.repairs} repair(s) to meet the rules.")
+editor = f"{drafts_key}:{st.session_state.get(generation_key, 0)}:{index}"
 
 paths = [p.path for p in service.get_profile(migration_id, batch_id).paths]
 proposed = [str(f.path) for f in chosen.critical_fields]
-statement = st.text_area("Statement", value=chosen.statement, key=f"statement_{index}")
+statement = st.text_area("Statement", value=chosen.statement, key=f"statement:{editor}")
 use_cases = st.text_area(
-    "Use cases (one per line)", value="\n".join(chosen.use_cases), key=f"use_cases_{index}"
+    "Use cases (one per line)", value="\n".join(chosen.use_cases), key=f"use_cases:{editor}"
 )
 questions = st.text_area(
     "Key questions (one per line; numbered q-001, q-002, ... on confirmation)",
     value="\n".join(chosen.key_questions),
-    key=f"questions_{index}",
+    key=f"questions:{editor}",
 )
 critical = st.multiselect(
     "Critical fields (keys and foreign keys are always critical)",
     sorted(set(paths) | set(proposed)),
     default=proposed,
-    key=f"critical_fields_{index}",
+    key=f"critical_fields:{editor}",
 )
 assumptions = st.text_area(
-    "Assumptions (one per line)", value="\n".join(chosen.assumptions), key=f"assumptions_{index}"
+    "Assumptions (one per line)", value="\n".join(chosen.assumptions), key=f"assumptions:{editor}"
 )
 
 if st.button("Confirm objective", key="confirm"):

@@ -405,6 +405,53 @@ def framed(service, monkeypatch):
     return make
 
 
+def _editor(widgets, label):
+    """The objective editor's widget whose label starts with `label` (keys change per framing)."""
+    (widget,) = [w for w in widgets if w.label.startswith(label)]
+    return widget
+
+
+def test_reframing_replaces_the_edited_proposal(app, service, framed):
+    m, _, _ = framed(
+        [_objective_proposal("First"), _objective_proposal("Second")], objective="ratings"
+    )
+    app.switch_page("pages/objective.py").run()
+    app.button(key="frame").click().run()
+    _editor(app.text_area, "Statement").input("First, edited").run()
+
+    app.text_area(key=f"objective_text_{m.migration_id}").input("something else").run()
+    app.button(key="frame").click().run()
+
+    assert _editor(app.text_area, "Statement").value == "Second"
+    app.button(key="confirm").click().run()
+    assert service.get_objective(m.migration_id).statement == "Second"
+
+
+def test_the_objective_text_follows_the_selected_migration(app, service, framed):
+    first, _, _ = framed([], objective="first text")
+    second, _, _ = framed([], objective="second text")
+    app.switch_page("pages/objective.py").run()
+    app.selectbox(key="migration").set_value(first.migration_id).run()
+    assert app.text_area(key=f"objective_text_{first.migration_id}").value == "first text"
+    app.selectbox(key="migration").set_value(second.migration_id).run()
+    assert app.text_area(key=f"objective_text_{second.migration_id}").value == "second text"
+
+
+def test_candidate_labels_never_render_llm_text_as_markdown(app, framed):
+    answer = {
+        "candidates": [_objective_proposal(f"[Goal {n}](https://evil.example)") for n in (1, 2, 3)]
+    }
+    framed([answer])
+    app.switch_page("pages/objective.py").run()
+    app.button(key="frame").click().run()
+    assert app.radio(key="candidate").options == [  # AppTest lists the formatted labels
+        "Candidate 1",
+        "Candidate 2",
+        "Candidate 3",
+    ]
+    assert "evil.example" not in " ".join(e.value for e in app.markdown)
+
+
 def test_objective_page_without_migrations(app):
     app.switch_page("pages/objective.py").run()
     assert not app.exception
@@ -414,7 +461,7 @@ def test_objective_page_without_migrations(app):
 def test_the_objective_text_is_framed_edited_and_confirmed(app, service, framed):
     m, _, transport = framed([_objective_proposal("Ratings by city")], objective="ratings by city")
     app.switch_page("pages/objective.py").run()
-    assert app.text_area(key="objective_text").value == "ratings by city"
+    assert app.text_area(key=f"objective_text_{m.migration_id}").value == "ratings by city"
     assert "No objective confirmed yet" in _texts(app)
 
     app.button(key="frame").click().run()
@@ -422,12 +469,14 @@ def test_the_objective_text_is_framed_edited_and_confirmed(app, service, framed)
     assert not app.exception and not app.error
     assert "ratings by city" in transport.requests[0].prompt
     assert "Live" in _texts(app)
-    assert app.text_area(key="statement_0").value == "Ratings by city"
-    assert app.multiselect(key="critical_fields_0").value == ["stars"]
-    assert "Ratings by city: stars are 0-5" in app.text_area(key="assumptions_0").value
+    assert _editor(app.text_area, "Statement").value == "Ratings by city"
+    assert _editor(app.multiselect, "Critical fields").value == ["stars"]
+    assert "Ratings by city: stars are 0-5" in _editor(app.text_area, "Assumptions").value
 
-    app.text_area(key="questions_0").input("Which city rates best?\nWhat is open late?").run()
-    app.multiselect(key="critical_fields_0").select("city").run()
+    _editor(app.text_area, "Key questions").input(
+        "Which city rates best?\nWhat is open late?"
+    ).run()
+    _editor(app.multiselect, "Critical fields").select("city").run()
     app.button(key="confirm").click().run()
 
     assert not app.exception and not app.error
@@ -451,7 +500,7 @@ def test_without_text_the_user_picks_one_of_three_candidates(app, service, frame
     assert len(app.radio(key="candidate").options) == 3
 
     app.radio(key="candidate").set_value(2).run()
-    assert app.text_area(key="statement_2").value == "Goal 3"
+    assert _editor(app.text_area, "Statement").value == "Goal 3"
     app.button(key="confirm").click().run()
 
     objective = service.get_objective(m.migration_id)
@@ -476,7 +525,7 @@ def test_an_invalid_edit_is_refused_and_nothing_is_confirmed(app, service, frame
     m, _, _ = framed([_objective_proposal("Ratings by city")], objective="ratings")
     app.switch_page("pages/objective.py").run()
     app.button(key="frame").click().run()
-    app.text_area(key="questions_0").input("").run()
+    _editor(app.text_area, "Key questions").input("").run()
     app.button(key="confirm").click().run()
     assert not app.exception
     assert "not valid" in app.error[0].value
