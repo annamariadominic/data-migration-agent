@@ -11,8 +11,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from dma.config import Settings, load_config
+from dma.service import batches
 from dma.service.errors import MigrationNotFound
-from dma.service.models import Migration, MigrationSummary, RunSummary
+from dma.service.models import (
+    Batch,
+    Dataset,
+    Migration,
+    MigrationSummary,
+    RunSummary,
+    Upload,
+)
 from dma.workspace import Workspace
 
 
@@ -65,6 +73,56 @@ class Service:
         self._require(migration_id)
         runs = [RunSummary.model_validate(r) for r in self.workspace.list_run_records(migration_id)]
         return sorted(runs, key=lambda r: r.run_id, reverse=True)
+
+    # --- batches ------------------------------------------------------------------------------
+
+    def list_datasets(self) -> list[Dataset]:
+        """JSON Lines files under the configured data directory, for the batch picker."""
+        data_dir = self.settings.config.data_dir.resolve()
+        return [
+            Dataset(
+                path=str(p.resolve()),
+                relative=p.relative_to(data_dir).as_posix(),
+                size=self.workspace.stat(p).st_size,
+            )
+            for p in self.workspace.list_data_files(data_dir, batches.DATASET_SUFFIXES)
+        ]
+
+    def register_uploads(self, migration_id: str, uploads: list[Upload]) -> Batch:
+        """Register uploaded files as a batch; their bytes are copied into the batch's raw/."""
+        migration = self.get_migration(migration_id)
+        inputs = batches.uploads_to_inputs(uploads)
+        return batches.register(self.workspace, migration_id, migration.source_id, inputs)
+
+    def register_files(
+        self, migration_id: str, paths: list[Path | str], copy: bool = False
+    ) -> Batch:
+        """Register files on disk as a batch: referenced and fully hashed, or copied if asked.
+
+        Paths in the manifest are relative to the files' common parent folder.
+        """
+        migration = self.get_migration(migration_id)
+        inputs = batches.paths_to_inputs(paths, copy=copy)
+        return batches.register(self.workspace, migration_id, migration.source_id, inputs)
+
+    def list_batches(self, migration_id: str) -> list[Batch]:
+        self._require(migration_id)
+        return [
+            batches.load(self.workspace, migration_id, batch_id)
+            for batch_id in self.workspace.list_batch_ids(migration_id)
+        ]
+
+    def get_batch(self, migration_id: str, batch_id: str) -> Batch:
+        self._require(migration_id)
+        return batches.load(self.workspace, migration_id, batch_id)
+
+    def verify_batch(self, migration_id: str, batch_id: str, full_rehash: bool = False) -> Batch:
+        """Check the batch's files still match its manifest (size and mtime, or full re-hash).
+
+        Raises BatchFilesChanged, naming each file that differs.
+        """
+        self._require(migration_id)
+        return batches.verify(self.workspace, migration_id, batch_id, full_rehash=full_rehash)
 
     def _require(self, migration_id: str) -> None:
         if not self.workspace.migration_exists(migration_id):

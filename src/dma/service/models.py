@@ -39,8 +39,8 @@ class BatchFile(_Model):
     size: int
     sha256: str
     mtime_ns: int
-    origin: Literal["upload", "picked"]
-    location: str  # absolute path read at registration (raw/ copy for uploads)
+    origin: Literal["copied", "referenced"]  # copied into raw/, or read where it lies
+    location: str | None = None  # absolute path of a referenced file; None when copied
 
 
 class Batch(_Model):
@@ -50,7 +50,8 @@ class Batch(_Model):
     files: tuple[BatchFile, ...]
     record_count: int
     parse_error_count: int
-    created: bool  # False when the same files were already registered
+    created_at: datetime
+    created: bool = False  # True only for the call that registered it
 
 
 class Dataset(_Model):

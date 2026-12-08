@@ -122,6 +122,10 @@ class Workspace:
         batches = self.migration_dir(migration_id) / "batches"
         return sorted(p.parent.name for p in batches.glob("*/manifest.json"))
 
+    @staticmethod
+    def write_manifest(batch_folder: Path, manifest: dict) -> None:
+        write_json(batch_folder / "manifest.json", manifest)
+
     def staging_batch_dir(self, migration_id: str) -> Path:
         """A fresh hidden folder for a batch being registered; renamed into place when done."""
         batches = self.migration_dir(migration_id) / "batches"
