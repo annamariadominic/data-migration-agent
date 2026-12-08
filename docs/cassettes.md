@@ -1,6 +1,6 @@
 # LLM cache entries and cassettes
 
-Every live LLM call writes one cache entry, `<cache_key>.json`. The workspace keeps them in
+Every successful live LLM call writes one cache entry, `<cache_key>.json`. The workspace keeps them in
 `workspace/llm_cache/`, the only folder shared across migrations. A **cassette** is the same
 file, committed or kept in `data_dir`, so a stage can be replayed with `cache_mode:
 replay_only` and no API key (ADR-0014, ADR-0016).
@@ -53,13 +53,21 @@ estimated.
 
 ## Call log
 
-Each call, live or replayed, appends one line to
+Each call, live or replayed, succeeded or failed, appends one ASCII JSON line to
 `workspace/migrations/<migration_id>/llm_calls.jsonl` with the stage, `source` (`live` or
 `replayed`), cache key, provider, requested and resolved model, prompt name and version,
 output model and version, settings, input artifact ids, tokens, cost and latency. A replay
-logs `cost_usd: 0` with the recorded `original_cost_usd` and `original_latency_ms`. A live
-call that fails (transport error after retries, or an invalid answer) is logged with an
-`error` and unknown model, tokens and cost, and caches nothing.
+logs `cost_usd: 0` with the recorded `original_cost_usd` and `original_latency_ms`.
+
+Failures carry an `error` (exception type and message):
+
+- a live call that fails (transport error after retries, or an invalid answer) has unknown
+  model, tokens and cost, and caches nothing;
+- a `replay_only` cache miss is logged as `replayed` with everything unknown;
+- a cached answer that no longer validates is logged as `replayed` with its entry's values.
+
+A crash mid-append can leave a half line; the next append starts a fresh line and the reader
+skips the half line.
 
 Calls run in parallel append in the order they finish, so the log's line order can differ
 between runs; results returned to the stage are always in input order.
