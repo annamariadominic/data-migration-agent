@@ -49,6 +49,8 @@ BATCH_ID = re.compile(r"[0-9a-f]{16}")
 
 _HASH_CHUNK = 1 << 20
 CONTRACT_FILE = "contract.json"
+LANDING_DIR = "landing"
+LANDING_FILE = "part-00000.parquet"
 
 
 def write_json(path: Path, data: Any) -> None:
@@ -148,6 +150,18 @@ class Workspace:
             if _is_id(p.parent.name, BATCH_ID)  # not a hidden staging folder
         )
 
+    def missing_batch_artifacts(self, migration_id: str, batch_id: str) -> list[str]:
+        """Which of a registered batch's landing and contract are not on disk."""
+        folder = self.batch_dir(migration_id, batch_id)
+        return [
+            name
+            for name, present in (
+                (LANDING_DIR, (folder / LANDING_DIR / LANDING_FILE).is_file()),
+                (CONTRACT_FILE, (folder / CONTRACT_FILE).is_file()),
+            )
+            if not present
+        ]
+
     def read_contract(self, migration_id: str, batch_id: str) -> dict:
         return read_json(self.batch_dir(migration_id, batch_id) / CONTRACT_FILE)
 
@@ -198,7 +212,7 @@ class Workspace:
         """Write landing rows to one Parquet file, a row group per chunk. Returns the row count."""
         folder.mkdir(parents=True, exist_ok=True)
         count = 0
-        with pq.ParquetWriter(folder / "part-00000.parquet", LANDING_SCHEMA) as writer:
+        with pq.ParquetWriter(folder / LANDING_FILE, LANDING_SCHEMA) as writer:
             for chunk in _chunks(rows, chunk_rows):
                 writer.write_table(pa.Table.from_pylist(chunk, schema=LANDING_SCHEMA))
                 count += len(chunk)

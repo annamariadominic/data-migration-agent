@@ -17,6 +17,10 @@ class BatchFilesChanged(ServiceError):
     """A referenced input file no longer matches its manifest entry."""
 
 
+class BatchIncomplete(ServiceError):
+    """A registered batch is missing an artifact (landing or contract), so it cannot be reused."""
+
+
 class ContractNotFound(ServiceError):
     """A batch has no contract.json (registered before contracts were inferred)."""
 

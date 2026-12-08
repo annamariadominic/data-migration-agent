@@ -28,13 +28,14 @@ from pathlib import Path
 from dma.runtime.reader import SourceFile, read_jsonl
 from dma.service.errors import (
     BatchFilesChanged,
+    BatchIncomplete,
     BatchNotFound,
     ContractInferenceFailed,
     ContractNotFound,
     InvalidBatch,
 )
 from dma.service.models import Batch, BatchFile, SourceContract, Upload
-from dma.workspace import CONTRACT_FILE, Workspace, sha256_file
+from dma.workspace import CONTRACT_FILE, LANDING_DIR, Workspace, sha256_file
 
 RECORD_FORMAT = "jsonl"
 DATASET_SUFFIXES = (".jsonl", ".ndjson")
@@ -104,7 +105,7 @@ def register(
     _refuse_identical_content([(i.relative, sha) for i, _, sha in hashed])
     batch_id = batch_id_for([(i.relative, stat[0], sha) for i, stat, sha in hashed])
     if workspace.batch_exists(migration_id, batch_id):
-        return load(workspace, migration_id, batch_id)
+        return _reusable(workspace, migration_id, batch_id, inputs)
 
     staging = workspace.staging_batch_dir(migration_id)
     try:
@@ -143,11 +144,11 @@ def register(
                 counts["errors"] += row["_parse_error"] is not None
                 yield row
 
-        workspace.write_landing(rows(), staging / "landing")
+        workspace.write_landing(rows(), staging / LANDING_DIR)
         for item, stat, _ in hashed:
             if not item.copy:
                 _require_unchanged(workspace, item, stat)
-        run_infer_schema(staging / "landing", staging / CONTRACT_FILE, batch_id=batch_id)
+        run_infer_schema(staging / LANDING_DIR, staging / CONTRACT_FILE, batch_id=batch_id)
         batch = Batch(
             migration_id=migration_id,
             batch_id=batch_id,
@@ -165,6 +166,34 @@ def register(
     if not workspace.publish_batch_dir(staging, migration_id, batch_id):
         return load(workspace, migration_id, batch_id)  # a concurrent registration won
     return batch.model_copy(update={"created": True})
+
+
+def _reusable(
+    workspace: Workspace, migration_id: str, batch_id: str, inputs: list[_Input]
+) -> Batch:
+    """The already registered batch with these files' content, if it can serve this request.
+
+    Its id comes from content alone, so the same files registered again (moved, or asked for
+    as a copy) find it. It is returned only when its artifacts and files are still in place
+    and its storage serves the request: a copied file serves a reference, not the reverse.
+    """
+    again = "register the files in a new migration"
+    missing = workspace.missing_batch_artifacts(migration_id, batch_id)
+    if missing:
+        raise BatchIncomplete(
+            f"batch {batch_id} is already registered but its {' and '.join(missing)} is "
+            f"missing; {again}"
+        )
+    batch = load(workspace, migration_id, batch_id)
+    by_path = {f.path: f for f in batch.files}
+    referenced = sorted(i.relative for i in inputs if i.copy and by_path[i.relative].location)
+    if referenced:
+        raise InvalidBatch(
+            f"batch {batch_id} already holds these files referenced where they lie "
+            f"({', '.join(referenced)}), so it cannot also hold them as copies; "
+            f"use the existing batch, or {again} to copy them"
+        )
+    return verify(workspace, migration_id, batch_id)  # moved or edited files: an error
 
 
 def load(workspace: Workspace, migration_id: str, batch_id: str) -> Batch:
@@ -219,8 +248,8 @@ def verify(
             problems.append(f"{f.path}: content changed ({path})")
     if problems:
         raise BatchFilesChanged(
-            f"batch {batch_id} no longer matches its files; register them again as a new batch:\n"
-            + "\n".join(f"  {p}" for p in problems)
+            f"batch {batch_id} no longer matches its files; put them back as they were, "
+            "or register them in a new migration:\n" + "\n".join(f"  {p}" for p in problems)
         )
     return batch
 
