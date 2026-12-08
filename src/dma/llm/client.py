@@ -1,0 +1,208 @@
+"""The one LLM call path every agent stage uses (ADR-0016).
+
+    client.call(stage, prompt, variables, output_model, input_artifact_ids) -> LLMResult[T]
+
+The stage's provider, model, temperature and token limit come from config. Every call, live
+or replayed, appends a record to the migration's call log. The cache key is the call's full
+identity (see `cache_identity`), so a replay is the same call, never a near miss.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from typing import Any, TypeVar
+
+from dma.config import Config, Stage
+from dma.llm.adapters import Completion, Request, Transport
+from dma.llm.models import CacheMiss, LLMOutput, LLMResult, Source, T
+from dma.llm.prompts import Prompt, PromptStore
+from dma.workspace import LLMCache, Workspace
+
+CACHE_FORMAT = 1
+A = TypeVar("A")
+B = TypeVar("B")
+
+
+def _sha256_json(value: Any) -> str:
+    text = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def cache_identity(
+    *,
+    provider: str,
+    model: str,
+    prompt: Prompt,
+    output_model: type[LLMOutput],
+    settings: Mapping[str, Any],
+    input_artifact_ids: Iterable[str],
+    variables: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Everything that makes two calls the same call; `cache_key` is its sha256."""
+    return {
+        "provider": provider,
+        "model": model,
+        "prompt": {"name": prompt.name, "version": prompt.version},
+        "output": {
+            "name": output_model.__name__,
+            "version": output_model.schema_version,
+            "schema_sha256": _sha256_json(output_model.model_json_schema()),
+        },
+        "settings": dict(settings),
+        "input_artifact_ids": sorted(input_artifact_ids),
+        "variables_sha256": _sha256_json(dict(variables)),
+    }
+
+
+def cache_key(identity: Mapping[str, Any]) -> str:
+    return _sha256_json(dict(identity))
+
+
+def parallel_map(fn: Callable[[A], B], items: Iterable[A], max_parallel: int) -> list[B]:
+    """`fn` over `items` with at most `max_parallel` running at once; results come back in
+    input order whatever order they finish in. The first failure (in input order) is raised."""
+    with ThreadPoolExecutor(max_workers=max(1, max_parallel)) as pool:
+        return list(pool.map(fn, items))
+
+
+class LLMClient:
+    def __init__(
+        self,
+        config: Config,
+        *,
+        workspace: Workspace,
+        migration_id: str,
+        transports: Mapping[str, Transport],
+        prompts: PromptStore | None = None,
+        cache: LLMCache | None = None,
+    ) -> None:
+        self.config = config
+        self.workspace = workspace
+        self.migration_id = migration_id
+        self.transports = transports
+        self.prompts = prompts or PromptStore()
+        self.cache = cache or workspace.llm_cache
+        self.mode = config.cache_mode
+        self.clock: Callable[[], float] = time.perf_counter
+
+    def call(
+        self,
+        stage: Stage,
+        prompt: str,
+        variables: Mapping[str, Any],
+        output_model: type[T],
+        input_artifact_ids: Sequence[str] = (),
+    ) -> LLMResult[T]:
+        stage_config = self.config.llm[stage]
+        template = self.prompts.get(prompt)
+        rendered = template.render(dict(variables))
+        settings = {"temperature": stage_config.temperature, "max_tokens": stage_config.max_tokens}
+        identity = cache_identity(
+            provider=stage_config.provider,
+            model=stage_config.model,
+            prompt=template,
+            output_model=output_model,
+            settings=settings,
+            input_artifact_ids=input_artifact_ids,
+            variables=variables,
+        )
+        key = cache_key(identity)
+
+        started = self.clock()
+        entry = self.cache.read(key) if self.mode != "live" else None
+        source: Source = "replayed"
+        if entry is None:
+            if self.mode == "replay_only":
+                raise CacheMiss(
+                    f"no cached answer for {stage} {template.name} v{template.version} "
+                    f"(cache key {key}) and cache_mode is replay_only"
+                )
+            done = self.transports[stage_config.provider].parse(
+                Request(
+                    model=stage_config.model,
+                    prompt=rendered,
+                    output_model=output_model,
+                    temperature=stage_config.temperature,
+                    max_tokens=stage_config.max_tokens,
+                )
+            )
+            latency_ms = (self.clock() - started) * 1000
+            entry = self._cache_entry(key, identity, template, done, latency_ms)
+            self.cache.write(key, entry)
+            source = "live"
+        else:
+            latency_ms = (self.clock() - started) * 1000
+
+        output = output_model.model_validate(entry["output"])
+        record = self._log(stage, identity, key, entry, source, latency_ms)
+        return LLMResult(output=output, source=source, cache_key=key, record=record)
+
+    def parallel_map(self, fn: Callable[[A], B], items: Iterable[A]) -> list[B]:
+        return parallel_map(fn, items, self.config.max_parallel_calls)
+
+    def _cache_entry(
+        self, key: str, identity: dict, prompt: Prompt, done: Completion, latency_ms: float
+    ) -> dict[str, Any]:
+        return {
+            "format": CACHE_FORMAT,
+            "key": key,
+            "identity": identity,
+            "prompt_sha256": prompt.sha256,
+            "resolved_model": done.resolved_model,
+            "output": done.output.model_dump(mode="json"),
+            "input_tokens": done.input_tokens,
+            "output_tokens": done.output_tokens,
+            "cost_usd": self._cost(identity["model"], done.input_tokens, done.output_tokens),
+            "latency_ms": latency_ms,
+            "recorded_at": _now(),
+        }
+
+    def _cost(self, model: str, input_tokens: int, output_tokens: int) -> float | None:
+        price = self.config.prices.get(model)
+        if price is None or price.input_per_mtok is None or price.output_per_mtok is None:
+            return None  # unknown, never estimated
+        return (input_tokens * price.input_per_mtok + output_tokens * price.output_per_mtok) / 1e6
+
+    def _log(
+        self,
+        stage: Stage,
+        identity: dict,
+        key: str,
+        entry: dict,
+        source: Source,
+        latency_ms: float,
+    ) -> dict[str, Any]:
+        replayed = source == "replayed"
+        record = {
+            "at": _now(),
+            "stage": stage,
+            "source": source,
+            "cache_key": key,
+            "provider": identity["provider"],
+            "requested_model": identity["model"],
+            "resolved_model": entry["resolved_model"],
+            "prompt_name": identity["prompt"]["name"],
+            "prompt_version": identity["prompt"]["version"],
+            "output_model": identity["output"]["name"],
+            "output_version": identity["output"]["version"],
+            "settings": identity["settings"],
+            "input_artifact_ids": identity["input_artifact_ids"],
+            "input_tokens": entry["input_tokens"],
+            "output_tokens": entry["output_tokens"],
+            "cost_usd": 0 if replayed else entry["cost_usd"],
+            "latency_ms": latency_ms,
+        }
+        if replayed:
+            record["original_cost_usd"] = entry["cost_usd"]
+            record["original_latency_ms"] = entry["latency_ms"]
+        self.workspace.append_llm_call(self.migration_id, record)
+        return record
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
