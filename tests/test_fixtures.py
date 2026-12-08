@@ -38,6 +38,7 @@ REQUIRED_CASES = {
     "extra_unknown_field",
     "malformed_python_literal",
     "empty_attributes",
+    "malformed_value",
 }
 
 
@@ -93,6 +94,9 @@ def _check(case: dict) -> None:
 
         literals = [v for v in record["attributes"].values() if v.startswith("{")]
         assert any(_fails_literal_eval(v, ast) for v in literals)
+    elif kind == "malformed_value":
+        assert isinstance(record["review_count"], str)
+        assert sum(isinstance(r["review_count"], str) for r in records) == 1
     elif kind == "empty_attributes":
         assert record["attributes"] == {}
     elif kind == "exact_duplicate_line":
