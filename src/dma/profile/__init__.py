@@ -1,0 +1,35 @@
+"""The generic profiler: pure Python, on the contract's paths and the design sample (T11)."""
+
+from dma.profile.models import (
+    CandidateKey,
+    Embedded,
+    PathProfile,
+    PatternCount,
+    Profile,
+    SampleProfile,
+    ValueCount,
+)
+from dma.profile.profiler import (
+    PROFILER_VERSION,
+    ContractPath,
+    design_sample,
+    pattern_of,
+    profile_id,
+    profile_records,
+)
+
+__all__ = [
+    "PROFILER_VERSION",
+    "CandidateKey",
+    "ContractPath",
+    "Embedded",
+    "PathProfile",
+    "PatternCount",
+    "Profile",
+    "SampleProfile",
+    "ValueCount",
+    "design_sample",
+    "pattern_of",
+    "profile_id",
+    "profile_records",
+]
