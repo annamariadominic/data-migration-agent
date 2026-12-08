@@ -57,6 +57,7 @@ OperatorCall = Annotated[Identity | Cast | Trim | NullIf | ToBoolean, Field(disc
 
 _NUMERIC = re.compile(r"tinyint|smallint|int|bigint|float|double|decimal\(\d+,\d+\)")
 _SCALAR = re.compile(rf"string|boolean|date|timestamp|{_NUMERIC.pattern}")
+_ARRAY_OF_SCALAR = re.compile(rf"array<(?:{_SCALAR.pattern})>")
 
 
 def _scalar(kind: str) -> bool:
@@ -175,6 +176,6 @@ def chain_type(source_type: str, calls: Sequence[Any]) -> tuple[str | None, list
         if findings:
             return None, [f"step {position}: {f}" for f in findings]
         kind = entry.output_type(kind, call)
-    if not calls and not _scalar(kind):
+    if not calls and not (_scalar(kind) or _ARRAY_OF_SCALAR.fullmatch(kind)):
         return None, [f"a {kind} value cannot fill a column without an operator"]
     return kind, []

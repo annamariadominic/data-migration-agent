@@ -9,8 +9,6 @@ A field is `all_null` when no record holds a non-null value there.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import uuid
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
@@ -20,6 +18,7 @@ from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import ArrayType, DataType, StructType
 
+from dma.spec.fingerprint import schema_fingerprint as fingerprint_of
 from dma.spec.paths import ELEMENT, Segment, SpecPath
 
 Path_ = tuple[Segment, ...]
@@ -80,9 +79,7 @@ def contract_fields(schema: StructType, holding: set[Path_]) -> list[ContractFie
 
 def schema_fingerprint(fields: list[ContractField]) -> str:
     """16 hex chars of the sha256 of the sorted (path, type, all_null) set."""
-    entries = sorted([f.path, f.type, f.all_null] for f in fields)
-    canonical = json.dumps(entries, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(canonical.encode()).hexdigest()[:16]
+    return fingerprint_of((f.path, f.type, f.all_null) for f in fields)
 
 
 def _paths_holding_a_value(records: DataFrame) -> set[Path_]:

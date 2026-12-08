@@ -35,6 +35,7 @@ def test_registry_flags():
     ("source", "calls", "expected"),
     [
         ("string", [], "string"),
+        ("array<string>", [], "array<string>"),
         ("string", [Identity()], "string"),
         ("string", [Trim(), Cast(to="double")], "double"),
         (
@@ -57,6 +58,7 @@ def test_chain_types(source, calls, expected):
         ("bigint", [Trim()], "trim does not accept bigint"),
         ("bigint", [ToBoolean()], "to_boolean does not accept bigint"),
         ("struct", [Identity()], "struct"),
+        ("struct", [], "struct"),
         ("string", [Cast(to="array<string>")], "cast cannot produce array<string>"),
         ("string", [NullIf(values=(1,))], "null_if values must be strings"),
         ("bigint", [NullIf(values=("x",))], "null_if values must be numbers"),
