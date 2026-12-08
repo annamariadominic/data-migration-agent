@@ -11,6 +11,7 @@ import pytest
 from pydantic import BaseModel
 
 from dma.config import load_config
+from dma.llm import LLMOutput, Request, default_transports
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROMPT = "Return the capital of France and its country code (ISO 3166-1 alpha-2)."
@@ -63,3 +64,31 @@ def test_openai_responses_parse_returns_the_pydantic_model(settings):
     print(f"openai requested={stage.model} resolved={response.model}")
     assert isinstance(response.output_parsed, Capital)
     assert response.output_parsed.country_code.upper() == "FR"
+
+
+class LiveCapital(LLMOutput):
+    city: str
+    country_code: str
+
+
+@pytest.mark.live_llm
+@pytest.mark.parametrize("stage", ["L1", "L5"])
+def test_the_real_transports_return_the_output_model(settings, stage):
+    stage_config = settings.config.llm[stage]
+    secrets = settings.secrets
+    key = getattr(secrets, f"{stage_config.provider}_api_key")
+    if key is None:
+        pytest.skip(f"{stage_config.provider.upper()}_API_KEY not set")
+    transports = default_transports(
+        secrets.anthropic_api_key and secrets.anthropic_api_key.get_secret_value(),
+        secrets.openai_api_key and secrets.openai_api_key.get_secret_value(),
+    )
+
+    done = transports[stage_config.provider].parse(
+        Request(stage_config.model, PROMPT, LiveCapital, stage_config.temperature, 256)
+    )
+
+    print(f"{stage} requested={stage_config.model} resolved={done.resolved_model}")
+    assert isinstance(done.output, LiveCapital)
+    assert done.output.country_code.upper() == "FR"
+    assert done.input_tokens > 0 and done.output_tokens > 0
