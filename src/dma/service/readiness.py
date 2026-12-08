@@ -15,7 +15,7 @@ from dma.service.models import Batch, SourceContract
 from dma.spec.fingerprint import schema_fingerprint
 from dma.spec.models import Mapping, MigrationSpec, RootRowSource, eligible_to_execute
 from dma.spec.operators import chain_type
-from dma.spec.paths import EXPLODED
+from dma.spec.paths import ELEMENT, EXPLODED
 
 
 def executable_mappings(spec: MigrationSpec) -> list[Mapping]:
@@ -136,6 +136,11 @@ def _mapping_findings(spec: MigrationSpec, contract: SourceContract) -> list[str
         path = mapping.source_paths[0]
         if path.segments[0] is EXPLODED:
             findings.append(f"{where}: {path} needs an explode entity (#18)")
+            continue
+        if ELEMENT in path.segments:
+            findings.append(
+                f"{where}: {path} reaches into an array; that needs an explode entity (#18)"
+            )
             continue
         source_type = _source_type(str(path), types)
         if source_type is None:

@@ -201,3 +201,12 @@ def test_an_entity_needs_an_executable_mapping_and_known_key_columns():
 
     _has(_findings(spec=_spec(none_runs)), "no executable mapping")
     _has(_findings(spec=_spec(bad_key)), "nope")
+
+
+def test_element_paths_need_an_explode_entity():
+    def element(d):
+        m = _mapping(d, "m-012")
+        m.update(source_paths=["tags[]"], transform=[])
+        d["design"]["entities"][0]["columns"][-1]["type"] = "string"
+
+    _has(_findings(spec=_spec(element)), "tags[] reaches into an array")
