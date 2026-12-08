@@ -219,3 +219,22 @@ def test_parent_version_starts_at_one(hand_written_spec):
 
     with pytest.raises(ValidationError, match="parent_version"):
         _load(hand_written_spec)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("type_", ["decimal(10,2)", "decimal(38,38)", "array<decimal(1,0)>"])
+def test_valid_decimal_types_are_accepted(hand_written_spec, type_):
+    hand_written_spec["design"]["entities"][0]["columns"][1]["type"] = type_
+
+    _load(hand_written_spec)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "type_", ["decimal(0,0)", "decimal(2,3)", "decimal(39,2)", "array<decimal(0,0)>"]
+)
+def test_invalid_decimal_types_are_refused(hand_written_spec, type_):
+    hand_written_spec["design"]["entities"][0]["columns"][1]["type"] = type_
+
+    with pytest.raises(ValidationError, match="invalid decimal type"):
+        _load(hand_written_spec)
