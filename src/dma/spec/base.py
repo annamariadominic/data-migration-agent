@@ -11,4 +11,6 @@ Scalar = str | int | float | bool
 class StrictModel(BaseModel):
     """Immutable, and refuses unknown keys, so a typo never passes silently."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, populate_by_name=True, allow_inf_nan=False
+    )

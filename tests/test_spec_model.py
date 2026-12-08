@@ -222,6 +222,25 @@ def test_parent_version_starts_at_one(hand_written_spec):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_floats_are_refused(hand_written_spec, value):
+    hand_written_spec["mappings"][2]["transform"][0]["values"] = [value]
+
+    with pytest.raises(ValidationError, match="finite"):
+        MigrationSpec.model_validate(hand_written_spec)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+def test_from_json_refuses_non_finite_tokens(hand_written_spec, token):
+    hand_written_spec["rules"][0]["params"] = {"min": "PLACEHOLDER"}
+    text = json.dumps(hand_written_spec).replace('"PLACEHOLDER"', token)
+
+    with pytest.raises(ValueError, match=token):
+        MigrationSpec.from_json(text)
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("type_", ["decimal(10,2)", "decimal(38,38)", "array<decimal(1,0)>"])
 def test_valid_decimal_types_are_accepted(hand_written_spec, type_):
     hand_written_spec["design"]["entities"][0]["columns"][1]["type"] = type_
