@@ -24,7 +24,9 @@ from dma.spec.models import MigrationSpec
 from dma.workspace import LANDING_DIR, LANDING_FILE, Workspace, write_json
 
 GENERATED = "generated"
+TIMEOUT_SECONDS = 60 * 60  # a run that hangs fails instead of holding the UI forever
 RunStatus = Literal["published", "partially_published", "failed"]
+# mirrors EXIT_CODES in the generated reconcile.py, which cannot import the app (ADR-0010)
 EXIT_STATUS: dict[int, RunStatus] = {0: "published", 2: "partially_published"}
 
 
@@ -44,47 +46,62 @@ def execute(
     started = datetime.now(UTC)
     run_id, run_dir = _new_run_dir(workspace, migration.migration_id, started)
 
-    files = generate_package(spec, contract.spark_schema)
-    config = RunConfig(
-        run_id=run_id,
-        migration_id=migration.migration_id,
-        source_id=migration.source_id,
-        batch_id=batch.batch_id,
-        spec_version=spec.spec_version,
-        table_format=table_format,
-        landing=_landing(workspace, batch),
-        sources=tuple(
-            (str(batches.file_path(workspace, batch, f).resolve()), f.path, f.sha256)
-            for f in batch.files
-        ),
-        run_dir=str(run_dir),
-    )
-    package = run_dir / GENERATED
-    write_package({**files, "config.yaml": render_config(config)}, package)
-    (run_dir / "spec.json").write_text(spec.to_json(), encoding="utf-8")
-
+    files: dict[str, bytes] = {}
     clock = time.monotonic()
-    proc = _run_package(package)
+    try:
+        files = generate_package(spec, contract.spark_schema)
+        config = RunConfig(
+            run_id=run_id,
+            migration_id=migration.migration_id,
+            source_id=migration.source_id,
+            batch_id=batch.batch_id,
+            spec_version=spec.spec_version,
+            table_format=table_format,
+            landing=_landing(workspace, batch),
+            sources=tuple(
+                (str(batches.file_path(workspace, batch, f).resolve()), f.path, f.sha256)
+                for f in batch.files
+            ),
+            run_dir=str(run_dir),
+        )
+        package = run_dir / GENERATED
+        write_package({**files, "config.yaml": render_config(config)}, package)
+        (run_dir / "spec.json").write_text(spec.to_json(), encoding="utf-8")
+        clock = time.monotonic()
+        proc = _run_package(package)
+    except subprocess.TimeoutExpired:
+        proc = subprocess.CompletedProcess([], 1, "", "")
+        failure = f"the pipeline did not finish within {TIMEOUT_SECONDS} s and was stopped"
+    except Exception as exc:  # recorded, not raised: the run folder always gets its run.json
+        proc = subprocess.CompletedProcess([], 1, "", "")
+        failure = f"the run could not start: {type(exc).__name__}: {exc}"
+    else:
+        failure = None
     duration = round(time.monotonic() - clock, 3)
     (run_dir / "pipeline.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
 
     status: RunStatus = EXIT_STATUS.get(proc.returncode, "failed")
-    error = None
-    try:
-        report = _report(run_dir)
-    except ValueError as exc:  # unreadable, or a table outside the run folder
-        status, error = "failed", f"the run's report.json cannot be trusted: {exc}"
+    error = failure
+    if failure is not None:
+        status = "failed"
     else:
-        if report is None:
-            status = "failed"
-            error = proc.stderr[-4000:] or f"the pipeline exited {proc.returncode} with no report"
+        try:
+            report = _report(run_dir)
+        except ValueError as exc:  # unreadable, or a table outside the run folder
+            status, error = "failed", f"the run's report.json cannot be trusted: {exc}"
+        else:
+            if report is None:
+                status = "failed"
+                error = (
+                    proc.stderr[-4000:] or f"the pipeline exited {proc.returncode} with no report"
+                )
     summary = RunSummary(
         run_id=run_id,
         status=status,
         migration_id=migration.migration_id,
         batch_id=batch.batch_id,
         spec_version=spec.spec_version,
-        code_hash=code_hash(files),
+        code_hash=code_hash(files) if files else None,
         exit_code=proc.returncode,
         started_at=started,
         finished_at=datetime.now(UTC),
@@ -116,7 +133,9 @@ def _run_package(package: Path) -> subprocess.CompletedProcess[str]:
     """
     env = {**os.environ, "PYSPARK_PYTHON": sys.executable, "PYTHONPATH": ""}
     command = [sys.executable, "run_pipeline.py", "--config", "config.yaml"]
-    return subprocess.run(command, cwd=package, env=env, capture_output=True, text=True)
+    return subprocess.run(
+        command, cwd=package, env=env, capture_output=True, text=True, timeout=TIMEOUT_SECONDS
+    )
 
 
 def _report(run_dir: Path) -> RunReport | None:

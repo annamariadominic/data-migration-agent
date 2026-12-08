@@ -129,3 +129,24 @@ def test_unknown_or_malformed_run_ids_are_not_found(service):
     other, run = _execute(service, _finished(0, {}))
     with pytest.raises(FileNotFoundError):
         service.read_generated_file(other.migration_id, run.run_id, "../run.json")
+
+
+def test_a_run_that_cannot_start_is_still_recorded(service, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("ruff could not format generated silver.py")
+
+    monkeypatch.setattr(runs_module, "generate_package", broken)
+    m, run = _execute(service, _finished(0, {}))
+
+    assert run.status == "failed" and run.code_hash is None
+    assert run.error is not None and "ruff could not format" in run.error
+    assert service.list_runs(m.migration_id) == [run]
+
+
+def test_a_pipeline_that_hangs_is_stopped_and_recorded_as_failed(service):
+    def hang(package):
+        raise subprocess.TimeoutExpired("run_pipeline.py", runs_module.TIMEOUT_SECONDS)
+
+    _, run = _execute(service, hang)
+
+    assert run.status == "failed" and "did not finish" in (run.error or "")
