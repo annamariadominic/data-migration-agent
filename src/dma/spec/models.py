@@ -16,8 +16,9 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import Field, JsonValue, model_validator
 
+from dma.spec.base import StrictModel
 from dma.spec.gold import GoldTable, RejectedGold, UnansweredQuestion, validate_gold
 from dma.spec.names import ColumnRef, ColumnType, MappingId, Name, RuleId, TableOrColumnRef
 from dma.spec.operators import OperatorCall
@@ -26,14 +27,10 @@ from dma.spec.paths import RootPath, SpecPath
 MODEL_VERSION = 1
 
 
-class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-
 # --- Source -----------------------------------------------------------------------------------
 
 
-class Source(_Strict):
+class Source(StrictModel):
     source_id: str
     record_format: Literal["jsonl"] = "jsonl"
     contract_id: str
@@ -43,11 +40,11 @@ class Source(_Strict):
 # --- Design -----------------------------------------------------------------------------------
 
 
-class RootRowSource(_Strict):
+class RootRowSource(StrictModel):
     kind: Literal["root"] = "root"
 
 
-class ExplodeRowSource(_Strict):
+class ExplodeRowSource(StrictModel):
     kind: Literal["explode"] = "explode"
     path: RootPath
     pre_transform: OperatorCall | None = None
@@ -56,20 +53,20 @@ class ExplodeRowSource(_Strict):
 RowSource = Annotated[RootRowSource | ExplodeRowSource, Field(discriminator="kind")]
 
 
-class Dedup(_Strict):
+class Dedup(StrictModel):
     keys: tuple[Name, ...] | None = None
     """None means the primary key."""
     keep: Literal["first_by_src_ordinal"] = "first_by_src_ordinal"
 
 
-class ForeignKey(_Strict):
+class ForeignKey(StrictModel):
     name: Name
     columns: tuple[Name, ...] = Field(min_length=1)
     ref_entity: Name
     ref_columns: tuple[Name, ...] = Field(min_length=1)
 
 
-class Column(_Strict):
+class Column(StrictModel):
     name: Name
     type: ColumnType
     nullable: bool = True
@@ -79,7 +76,7 @@ class Column(_Strict):
     source_hints: tuple[SpecPath, ...] = ()
 
 
-class Entity(_Strict):
+class Entity(StrictModel):
     name: Name
     description: str = ""
     row_source: RowSource
@@ -90,7 +87,7 @@ class Entity(_Strict):
     columns: tuple[Column, ...] = Field(min_length=1)
 
 
-class DesignValidation(_Strict):
+class DesignValidation(StrictModel):
     status: Literal["passed", "failed", "overridden"]
     findings: tuple[str, ...] = ()
     reason: str | None = None
@@ -103,7 +100,7 @@ class DesignValidation(_Strict):
         return self
 
 
-class TargetDesign(_Strict):
+class TargetDesign(StrictModel):
     design_version: int = Field(ge=1)
     validation: DesignValidation | None = None
     entities: tuple[Entity, ...] = Field(min_length=1)
@@ -126,20 +123,20 @@ ReviewStatus = Literal[
 ]
 
 
-class Review(_Strict):
+class Review(StrictModel):
     status: ReviewStatus = "needs_review"
     reviewer: str | None = None
     """Who set the status; `hand_written` for hand-written specs."""
     note: str | None = None
 
 
-class Alternative(_Strict):
+class Alternative(StrictModel):
     source_paths: tuple[SpecPath, ...] = ()
     transform: tuple[OperatorCall, ...] = ()
     rationale: str | None = None
 
 
-class Mapping(_Strict):
+class Mapping(StrictModel):
     mapping_id: MappingId
     target: ColumnRef
     design_version: int = Field(ge=1)
@@ -164,7 +161,7 @@ RuleKind = Literal[
 ]
 
 
-class QualityRule(_Strict):
+class QualityRule(StrictModel):
     rule_id: RuleId
     target: TableOrColumnRef
     kind: RuleKind
@@ -176,13 +173,13 @@ class QualityRule(_Strict):
     rationale: str | None = None
 
 
-class SourceDisposition(_Strict):
+class SourceDisposition(StrictModel):
     path: RootPath
     status: Literal["unmapped", "excluded", "unsupported"]
     reason: str
 
 
-class ChangeLogEntry(_Strict):
+class ChangeLogEntry(StrictModel):
     spec_version: int = Field(ge=1)
     summary: str
     approval_ids: tuple[str, ...] = ()
@@ -191,7 +188,7 @@ class ChangeLogEntry(_Strict):
 # --- The spec ---------------------------------------------------------------------------------
 
 
-class MigrationSpec(_Strict):
+class MigrationSpec(StrictModel):
     model_version: int = MODEL_VERSION
     spec_version: int = Field(ge=1)
     parent_version: int | None = None

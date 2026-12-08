@@ -9,38 +9,33 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
+from dma.spec.base import Scalar, StrictModel
 from dma.spec.names import ColumnType
 
-Scalar = str | int | float | bool
 
-
-class _Op(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class Identity(_Op):
+class Identity(StrictModel):
     op: Literal["identity"] = "identity"
 
 
-class Cast(_Op):
+class Cast(StrictModel):
     op: Literal["cast"] = "cast"
     to: ColumnType
 
 
-class Trim(_Op):
+class Trim(StrictModel):
     op: Literal["trim"] = "trim"
 
 
-class NullIf(_Op):
+class NullIf(StrictModel):
     """Null out the listed values. Intentionally null-producing."""
 
     op: Literal["null_if"] = "null_if"
     values: tuple[Scalar, ...] = Field(min_length=1)
 
 
-class ToBoolean(_Op):
+class ToBoolean(StrictModel):
     """Map strings to booleans; `None` means the runtime's default vocabulary."""
 
     op: Literal["to_boolean"] = "to_boolean"

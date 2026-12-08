@@ -4,21 +4,16 @@ from __future__ import annotations
 
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
+from dma.spec.base import Scalar, StrictModel
 from dma.spec.names import ColumnRef, Name
-
-Scalar = str | int | float | bool
 
 FilterOp = Literal["eq", "ne", "lt", "le", "gt", "ge", "in", "is_null", "is_not_null"]
 Aggregation = Literal["count", "sum", "avg", "count_distinct", "min", "max"]
 
 
-class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class GoldJoin(_Strict):
+class GoldJoin(StrictModel):
     """One many-to-one join from the source (fact) entity to a dimension entity."""
 
     to: Name
@@ -27,7 +22,7 @@ class GoldJoin(_Strict):
     relationship_ref: str
 
 
-class GoldFilter(_Strict):
+class GoldFilter(StrictModel):
     column: ColumnRef
     op: FilterOp
     value: Scalar | tuple[Scalar, ...] | None = None
@@ -45,14 +40,12 @@ class GoldFilter(_Strict):
         return self
 
 
-class GoldGroupBy(_Strict):
+class GoldGroupBy(StrictModel):
     column: ColumnRef
     as_: Name | None = Field(default=None, alias="as")
 
-    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
-
-class GoldMeasure(_Strict):
+class GoldMeasure(StrictModel):
     name: Name
     agg: Aggregation
     column: ColumnRef | None = None
@@ -65,7 +58,7 @@ class GoldMeasure(_Strict):
         return self
 
 
-class GoldTable(_Strict):
+class GoldTable(StrictModel):
     name: Name
     description: str = ""
     serves_questions: tuple[str, ...] = ()
@@ -78,14 +71,14 @@ class GoldTable(_Strict):
     measures: tuple[GoldMeasure, ...] = Field(min_length=1)
 
 
-class RejectedGold(_Strict):
+class RejectedGold(StrictModel):
     """A gold table dropped after failing validation; it never blocks silver."""
 
     table: GoldTable
     findings: tuple[str, ...] = ()
 
 
-class UnansweredQuestion(_Strict):
+class UnansweredQuestion(StrictModel):
     question_id: str
     reason: str = ""
 
@@ -108,16 +101,16 @@ def validate_gold(table: GoldTable, tier: GoldTier = GOLD_FEATURE_TIER) -> list[
     where = f"gold table {table.name}"
     findings: list[str] = []
     if table.join is not None:
-        findings.append(f"{where}: join is not available at P0-thin")
+        findings.append(f"{where}: join is not available at {tier}")
     if len(table.filters) > 1:
-        findings.append(f"{where}: only one filter is available at P0-thin")
+        findings.append(f"{where}: only one filter is available at {tier}")
     findings += [
-        f"{where}: filter op {f.op} is not available at P0-thin"
+        f"{where}: filter op {f.op} is not available at {tier}"
         for f in table.filters
         if f.op not in _COMPARISONS
     ]
     findings += [
-        f"{where}: aggregation {m.agg} is not available at P0-thin"
+        f"{where}: aggregation {m.agg} is not available at {tier}"
         for m in table.measures
         if m.agg not in _P0_THIN_AGGREGATIONS
     ]
