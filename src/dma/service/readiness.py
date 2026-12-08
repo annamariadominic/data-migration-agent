@@ -7,7 +7,9 @@ paths in the contract and an operator chain that type-checks to the column's typ
 key or non-nullable column filled; quality rules of a kind that runs, with valid parameters;
 foreign keys between known entities, without cycles; gold tables over one entity's columns,
 with numeric sums and averages, filters whose value fits the column, and distinct output
-names. Features that later tickets build (explode entities, other rule kinds, gold joins)
+names. An exploded entity explodes one array reached through structs (its path ends in `[]`),
+directly or through a pre-transform that makes the array; its mappings reach the element as
+`@elem`. Features that later tickets build (nested explodes, other rule kinds, gold joins)
 are refused rather than ignored.
 `nullable: false` is enforced on values only by a declared `not_null` rule.
 """
@@ -21,21 +23,28 @@ from datetime import date, datetime
 from dma.service.models import Batch, SourceContract
 from dma.spec.fingerprint import schema_fingerprint
 from dma.spec.gold import GoldTable
-from dma.spec.models import Entity, MigrationSpec, RootRowSource, executable_mappings
+from dma.spec.models import (
+    Entity,
+    ExplodeRowSource,
+    MigrationSpec,
+    executable_mappings,
+)
 from dma.spec.operators import _NUMERIC, chain_type
-from dma.spec.paths import ELEMENT, EXPLODED
+from dma.spec.paths import ELEMENT, EXPLODED, Segment, SpecPath
 from dma.spec.rules import foreign_key_findings, rule_findings
+from dma.spec.types import Array, Scalar, SparkType, Struct, parse_type
 
 
 def readiness_findings(
     spec: MigrationSpec, *, batch: Batch, contract: SourceContract, source_id: str
 ) -> list[str]:
     """Every reason `spec` cannot run on `batch`; empty when it can."""
+    types = _ContractTypes(contract)
     return (
         _contract_findings(batch, contract)
         + _pinning_findings(spec, contract, source_id)
-        + _design_findings(spec)
-        + _mapping_findings(spec, contract)
+        + _design_findings(spec, types)
+        + _mapping_findings(spec, types)
     )
 
 
@@ -84,7 +93,7 @@ def _pinning_findings(spec: MigrationSpec, contract: SourceContract, source_id: 
     return findings
 
 
-def _design_findings(spec: MigrationSpec) -> list[str]:
+def _design_findings(spec: MigrationSpec, types: _ContractTypes) -> list[str]:
     findings = []
     design = spec.design
     if design.validation is not None and design.validation.status == "failed":
@@ -100,8 +109,8 @@ def _design_findings(spec: MigrationSpec) -> list[str]:
     for entity in design.entities:
         if entity.name == "bronze":
             findings.append("entity bronze: that name is the bronze table's; rename the entity")
-        if not isinstance(entity.row_source, RootRowSource):
-            findings.append(f"entity {entity.name}: explode entities are built from #18 on")
+        if isinstance(entity.row_source, ExplodeRowSource):
+            findings += [f"entity {entity.name}: {f}" for f in types.explode_findings(entity)]
         columns = {c.name for c in entity.columns}
         for column in sorted(columns):
             if column.startswith("_"):
@@ -199,11 +208,11 @@ def _iso(column_type: str, value: str) -> bool:
     return True
 
 
-def _mapping_findings(spec: MigrationSpec, contract: SourceContract) -> list[str]:
+def _mapping_findings(spec: MigrationSpec, types: _ContractTypes) -> list[str]:
     findings = []
     design = spec.design
     columns = {f"{e.name}.{c.name}": c.type for e in design.entities for c in e.columns}
-    types = {f.path: f.type for f in contract.fields}
+    entities = {e.name: e for e in design.entities}
     runs = executable_mappings(spec)
 
     by_target: dict[str, list[str]] = defaultdict(list)
@@ -234,23 +243,17 @@ def _mapping_findings(spec: MigrationSpec, contract: SourceContract) -> list[str
         if mapping.target not in columns:
             findings.append(f"{where}: {mapping.target} is not a column of the design")
             continue
-        if len(mapping.source_paths) != 1:
-            findings.append(f"{where}: takes {len(mapping.source_paths)} source paths; one runs")
+        entity = entities[mapping.target.split(".")[0]]
+        source_types, path_findings = [], []
+        for path in mapping.source_paths:
+            kind, problem = types.path_type(path, entity)
+            if problem is not None:
+                path_findings.append(f"{where}: {problem}")
+            source_types.append(kind)
+        if path_findings:
+            findings += path_findings
             continue
-        path = mapping.source_paths[0]
-        if path.segments[0] is EXPLODED:
-            findings.append(f"{where}: {path} needs an explode entity (#18)")
-            continue
-        if ELEMENT in path.segments:
-            findings.append(
-                f"{where}: {path} reaches into an array; that needs an explode entity (#18)"
-            )
-            continue
-        source_type = _source_type(str(path), types)
-        if source_type is None:
-            findings.append(f"{where}: source path {path} is not in the contract")
-            continue
-        output, chain_findings = chain_type(source_type, mapping.transform)
+        output, chain_findings = chain_type(source_types, mapping.transform)
         findings += [f"{where}: {f}" for f in chain_findings]
         if output is not None and output != columns[mapping.target]:
             findings.append(
@@ -260,9 +263,88 @@ def _mapping_findings(spec: MigrationSpec, contract: SourceContract) -> list[str
     return findings
 
 
-def _source_type(path: str, types: dict[str, str]) -> str | None:
-    """A path's type as an operator sees it: `array<elem>` for an array of scalars."""
-    kind = types.get(path)
-    if kind == "array" and types.get(f"{path}[]") not in (None, "struct", "array"):
-        return f"array<{types[f'{path}[]']}>"
-    return kind
+class _ContractTypes:
+    """The contract's paths as Spark type strings, containers spelled out from their
+    children: `struct<a:string,b:bigint>`, `array<string>`."""
+
+    def __init__(self, contract: SourceContract) -> None:
+        self.flat: dict[tuple[Segment, ...], str] = {}
+        for field in contract.fields:
+            try:
+                self.flat[SpecPath.parse(field.path).segments] = field.type
+            except ValueError:
+                continue  # an unreadable contract path names nothing a spec can reach
+
+    def at(self, segments: tuple[Segment, ...]) -> SparkType | None:
+        kind = self.flat.get(segments)
+        if kind is None:
+            return None
+        if kind == "struct":
+            children = [
+                (s[-1], self.at(s))
+                for s in self.flat
+                if len(s) == len(segments) + 1 and s[:-1] == segments and isinstance(s[-1], str)
+            ]
+            return Struct(tuple((str(name), t) for name, t in sorted(children) if t is not None))
+        if kind == "array":
+            element = self.at((*segments, ELEMENT))
+            return Array(element)
+        try:
+            return parse_type(kind)
+        except ValueError:
+            return Scalar(kind)
+
+    def explode_findings(self, entity: Entity) -> list[str]:
+        source = entity.row_source
+        assert isinstance(source, ExplodeRowSource)
+        path = source.path
+        if path.segments[-1] is not ELEMENT:
+            return [f"the explode path {path} must end in [] (the element it explodes)"]
+        if ELEMENT in path.segments[:-1]:
+            return [f"{path} explodes an array inside an array; nested explodes come later"]
+        _, problem = self._element(entity)
+        return [problem] if problem else []
+
+    def _element(self, entity: Entity) -> tuple[SparkType | None, str | None]:
+        """The type of an exploded entity's element (`@elem`), or why there is none."""
+        source = entity.row_source
+        assert isinstance(source, ExplodeRowSource)
+        if source.path.segments[-1] is not ELEMENT:
+            return None, f"the explode path {source.path} must end in []"
+        array_path = SpecPath(source.path.segments[:-1])
+        kind = self.at(array_path.segments)
+        if kind is None:
+            return None, f"the explode path {array_path} is not in the contract"
+        if source.pre_transform is not None:
+            output, findings = chain_type(str(kind), [source.pre_transform])
+            if output is None:
+                return None, f"pre-transform: {'; '.join(findings)}"
+            kind = parse_type(output)
+        if not isinstance(kind, Array):
+            return None, f"{array_path} is {kind}, not an array to explode"
+        if kind.element is None:
+            return None, f"the contract does not say what {array_path} holds"
+        return kind.element, None
+
+    def path_type(self, path: SpecPath, entity: Entity) -> tuple[str, str | None]:
+        """A mapping source path's type, or why it cannot be read for `entity`'s rows."""
+        if ELEMENT in path.segments:
+            return "", f"{path} reaches into an array; explode it as an entity and use @elem"
+        if path.segments[0] is not EXPLODED:
+            kind = self.at(path.segments)
+            if kind is None:
+                return "", f"source path {path} is not in the contract"
+            return str(kind), None
+        if not isinstance(entity.row_source, ExplodeRowSource):
+            return "", f"{path} reads an exploded element, but {entity.name} is not exploded"
+        kind, problem = self._element(entity)
+        if kind is None:
+            return "", problem or f"{path} has no element to read"
+        for key in path.segments[1:]:
+            if not isinstance(kind, Struct) or kind.fields is None:
+                return "", f"{path}: {kind} has no field {key}"
+            found = kind.field(str(key))
+            if found is None:
+                return "", f"{path}: {key} is not a field of the element"
+            kind = found
+        return str(kind), None
