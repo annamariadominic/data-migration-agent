@@ -48,6 +48,8 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# generated code is formatted by codegen itself and pinned by the golden-file test
+extend-exclude = ["tests/golden"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
@@ -60,6 +62,7 @@ include = [
     "src/dma/workspace.py",
     "src/dma/runtime/reader.py",
     "src/dma/jobs",
+    "src/dma/codegen",
     "src/dma/ui",
     "src/dma/cli.py",
 ]
