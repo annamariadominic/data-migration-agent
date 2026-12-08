@@ -326,7 +326,8 @@ def check_ledger(
         + F.col("deduplicated_rows")
         + F.col("excluded_rows")
     )
-    unclosed = mine.where(~F.col("expected_rows").eqNullSafe(accounted)).count()
+    # a null count accounts for nothing: it never closes
+    unclosed = mine.where(~F.coalesce(F.col("expected_rows") == accounted, F.lit(False))).count()
     if unclosed:
         breaches.append(
             f"ledger invariant 2: {unclosed} ledger rows for {table} do not account for their "

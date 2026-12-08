@@ -263,6 +263,17 @@ def test_the_ledger_check_finds_unclosed_counts_and_unreconciled_totals(spark):
     assert quality.check_ledger(unclosed, parsed, "business") == [
         "ledger invariant 2: 1 ledger rows for business do not account for their expected rows"
     ]
+    uncounted = result.ledger.selectExpr(
+        *[
+            "CAST(NULL AS BIGINT) AS loaded_rows" if c == "loaded_rows" else c
+            for c in quality.LEDGER_COLUMNS
+        ]
+    )
+    breaches = quality.check_ledger(uncounted, parsed, "business")
+    assert breaches == [
+        f"ledger invariant 2: {result.ledger.count()} ledger rows for business do not account "
+        "for their expected rows"
+    ]
     assert quality.check_ledger(result.ledger, parsed, "business", loaded + 1, quarantined - 1) == [
         f"ledger invariant 3: the ledger counts {loaded} loaded rows for business, "
         f"but its silver table has {loaded + 1}",
