@@ -107,7 +107,13 @@ def _run(
                 result = quality.build_entity(silver.PLANS[name](), parsed)
                 results.append(result)
                 quarantine, q_summary = write(name, "quarantine", result.quarantine)
-                breaches = quality.check_ledger(result.ledger, written, name)
+                breaches = quality.check_ledger(
+                    result.ledger,
+                    written,
+                    name,
+                    silver_rows=result.counts["loaded"],
+                    quarantine_rows=q_summary["row_count"],
+                )
                 ledgers.append(result.ledger)
                 entry = {
                     "layer": "silver",
@@ -115,7 +121,7 @@ def _run(
                     "rules": result.rules,
                     "quarantine": {**q_summary, "reasons": _reason_counts(quarantine)},
                 }
-                failures = result.failures + [f"ledger invariant 1: {b}" for b in breaches]
+                failures = result.failures + breaches
                 if failures:
                     tables[name] = {**entry, "status": "failed", "reason": "; ".join(failures)}
                     continue

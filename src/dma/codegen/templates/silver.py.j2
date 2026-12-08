@@ -12,7 +12,11 @@ from __future__ import annotations
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
+{% if entities | map(attribute="diagnostics") | select | list %}
+from dma_runtime import embedded, ops, quality
+{% else %}
 from dma_runtime import ops, quality
+{% endif %}
 
 ORDER = {{ entities | map(attribute="name") | list | literal }}  # parents first
 PARENTS = {
@@ -92,6 +96,22 @@ def plan_{{ entity.name }}() -> quality.EntityPlan:
         ),
         primary_key={{ entity.primary_key | literal }},
         dedup_keys={{ entity.dedup_keys | literal }},
+    {% if entity.explode %}
+        row_source=quality.ExplodeSource(
+            array={{ entity.explode.array }},
+        {% if entity.explode.input %}
+            input={{ entity.explode.input }},
+            reason={{ entity.explode.reason | literal }},
+        {% endif %}
+        ),
+    {% endif %}
+    {% if entity.diagnostics %}
+        diagnostics=(
+        {% for d in entity.diagnostics %}
+            quality.Diagnostic({{ d.mapping_id | literal }}, {{ d.expr }}),
+        {% endfor %}
+        ),
+    {% endif %}
     )
 {% endfor %}
 
