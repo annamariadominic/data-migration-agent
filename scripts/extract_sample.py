@@ -41,8 +41,8 @@ def reservoir(path: Path, size: int, seed: int) -> list[str]:
 
 
 def git_would_track(path: Path) -> bool:
-    """True if `path` is inside a git work tree and not ignored there."""
-    probe = path
+    """True if `path` is inside a git work tree and already tracked, or not ignored there."""
+    probe = path.parent  # git -C needs a folder; `path` may be an existing file
     while not probe.exists():
         probe = probe.parent
     top = subprocess.run(
@@ -50,6 +50,12 @@ def git_would_track(path: Path) -> bool:
     )
     if top.returncode != 0:
         return False  # not inside a repository
+    tracked = subprocess.run(
+        ["git", "-C", top.stdout.strip(), "ls-files", "--error-unmatch", str(path.resolve())],
+        capture_output=True,
+    )
+    if tracked.returncode == 0:
+        return True  # ignore rules do not apply to a tracked file
     ignored = subprocess.run(
         ["git", "-C", top.stdout.strip(), "check-ignore", "-q", str(path.resolve())]
     )
