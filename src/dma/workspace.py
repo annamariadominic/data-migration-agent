@@ -265,26 +265,31 @@ class Workspace:
         return LLMCache(self.root / LLM_CACHE_DIR)
 
     def append_llm_call(self, migration_id: str, record: dict) -> None:
-        """Append one call record to the migration's call log (one JSON object per line)."""
+        """Append one call record to the migration's call log: one ASCII JSON object per line.
+
+        An append is not atomic like `write_json`. If a crash left a half line, the new record
+        starts on a fresh line, so only the half line is lost (`read_llm_calls` skips it)."""
         path = self.migration_dir(migration_id) / LLM_CALLS_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n"
-        with _LOG_LOCK, path.open("a", encoding="utf-8") as handle:
+        line = (json.dumps(record, sort_keys=True) + "\n").encode("ascii")
+        with _LOG_LOCK, path.open("ab+") as handle:
+            if handle.tell() > 0:
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) != b"\n":
+                    line = b"\n" + line
             handle.write(line)
 
     def read_llm_calls(self, migration_id: str) -> list[dict]:
-        """The call log in append order. An append is not atomic like `write_json`: a crash
-        mid-write can leave a half line at the end, which is skipped."""
+        """The call log in append order, skipping any half line a crashed append left."""
         path = self.migration_dir(migration_id) / LLM_CALLS_FILE
         if not path.is_file():
             return []
-        lines = path.read_text(encoding="utf-8").split("\n")
-        records = [json.loads(line) for line in lines[:-1] if line]
-        if lines[-1]:  # no trailing newline: the last append did not finish
+        records = []
+        for line in path.read_bytes().split(b"\n"):
             try:
-                records.append(json.loads(lines[-1]))
-            except json.JSONDecodeError:
-                pass
+                records.append(json.loads(line.decode("ascii")))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue  # empty, or cut off by a crash
         return records
 
     @staticmethod
