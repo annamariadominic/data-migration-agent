@@ -87,6 +87,7 @@ def register(
     workspace: Workspace, migration_id: str, source_id: str, inputs: list[_Input]
 ) -> Batch:
     hashed = [(i, *_fingerprint(workspace, i)) for i in inputs]
+    _refuse_identical_content([(i.relative, sha) for i, _, sha in hashed])
     batch_id = batch_id_for([(i.relative, stat[0], sha) for i, stat, sha in hashed])
     if workspace.batch_exists(migration_id, batch_id):
         return load(workspace, migration_id, batch_id)
@@ -186,6 +187,19 @@ def file_path(workspace: Workspace, batch: Batch, f: BatchFile) -> Path:
     if f.location is not None:
         return Path(f.location)
     return workspace.batch_dir(batch.migration_id, batch.batch_id) / "raw" / f.path
+
+
+def _refuse_identical_content(files: list[tuple[str, str]]) -> None:
+    """_ingest_id hashes each file's content and position, so two files with the same bytes
+    would give their records the same ids."""
+    by_hash: dict[str, list[str]] = {}
+    for relative, sha in files:
+        by_hash.setdefault(sha, []).append(relative)
+    clashes = [", ".join(names) for names in by_hash.values() if len(names) > 1]
+    if clashes:
+        raise InvalidBatch(
+            f"files with the same content cannot share a batch: {' / '.join(clashes)}"
+        )
 
 
 def _fingerprint(workspace: Workspace, item: _Input) -> tuple[tuple[int, int], str]:

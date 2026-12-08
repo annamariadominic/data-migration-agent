@@ -283,3 +283,21 @@ def test_start_migration_removes_the_migration_if_registration_fails(service, mo
         service.start_migration("fails", uploads=[Upload(name="a.jsonl", data=LINES)])
     assert service.list_migrations() == []
     assert list((service.workspace.migrations_dir).iterdir()) == []
+
+
+def test_files_with_identical_content_are_refused(service, tmp_path):
+    """_ingest_id hashes the file's content, so two equal files would share every id."""
+    m = service.create_migration("same bytes")
+    with pytest.raises(InvalidBatch, match="same content"):
+        service.register_uploads(
+            m.migration_id,
+            [Upload(name="a.jsonl", data=LINES), Upload(name="b.jsonl", data=LINES)],
+        )
+    (tmp_path / "datadir" / "a.jsonl").write_bytes(LINES)
+    (tmp_path / "datadir" / "b.jsonl").write_bytes(LINES)
+    with pytest.raises(InvalidBatch, match="a.jsonl, b.jsonl"):
+        service.register_files(
+            m.migration_id, [tmp_path / "datadir" / "a.jsonl", tmp_path / "datadir" / "b.jsonl"]
+        )
+    assert service.list_batches(m.migration_id) == []
+
