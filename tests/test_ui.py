@@ -186,8 +186,20 @@ def test_source_and_profile_shows_paths_nulls_embedded_strings_and_keys(app, ser
     assert list(rows) == ["attrs", "id", "note"]
     assert rows["note"]["null rate"] == 1.0 and rows["note"]["all null"]
     assert rows["attrs"]["embedded"] == "python_literal"
-    assert "attrs" in texts and "lot, wifi" in texts  # the embedded strings section
-    assert "`id`" in texts  # the candidate keys section
+    (embedded,) = app.dataframe[1].value.to_dict("records")
+    assert (embedded["path"], embedded["keys"]) == ("attrs", "lot, wifi")
+    keys = app.dataframe[2].value.to_dict("records")
+    assert {"path": "id", "rows": "one per record"} in keys
+
+
+def test_source_data_is_never_rendered_as_markdown(app, service, monkeypatch):
+    data = b'{"x": "{\\"[click](https://evil.example)\\": 1}"}\n' * 2
+    _register_with_contract(service, monkeypatch, data, [("x", "string", False)])
+    app.switch_page("pages/source_profile.py").run()
+    assert not app.exception
+    assert "evil.example" not in " ".join(e.value for e in app.markdown)
+    (embedded,) = app.dataframe[1].value.to_dict("records")
+    assert embedded["keys"] == "[click](https://evil.example)"
 
 
 def test_source_and_profile_reports_a_missing_contract(app, service, monkeypatch):

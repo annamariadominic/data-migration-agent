@@ -81,24 +81,45 @@ st.dataframe(
     },
 )
 
+# Paths and keys come from source data: shown in tables, never as Markdown.
 left, right = st.columns(2)
 with left:
     st.subheader("Embedded strings")
     embedded = [p for p in profile.paths if p.embedded is not None]
-    if not embedded:
-        st.caption("No string path holds serialized objects or arrays.")
-    for p in embedded:
-        assert p.embedded is not None
-        keys = ", ".join(p.embedded.keys) or "none (arrays)"
-        st.markdown(
-            f"`{p.path}`: {p.embedded.format.replace('_', ' ')} in"
-            f" {p.embedded.share:.0%} of values; keys {keys}"
+    if embedded:
+        st.dataframe(
+            [
+                {
+                    "path": p.path,
+                    "format": p.embedded.format,
+                    "share": p.embedded.share,
+                    "keys": ", ".join(p.embedded.keys),
+                }
+                for p in embedded
+                if p.embedded is not None
+            ],
+            key="embedded",
+            hide_index=True,
+            width="stretch",
+            column_config={"share": st.column_config.NumberColumn("share", format="percent")},
         )
+    else:
+        st.caption("No string path holds serialized objects or arrays.")
 with right:
     st.subheader("Candidate keys")
-    if not profile.candidate_keys:
+    if profile.candidate_keys:
+        st.dataframe(
+            [
+                {
+                    "path": key.path,
+                    "rows": "one per record" if key.row_level == "root" else key.row_level,
+                }
+                for key in profile.candidate_keys
+            ],
+            key="candidate_keys",
+            hide_index=True,
+            width="stretch",
+        )
+    else:
         st.caption("No path is present and unique on every row of the sample.")
-    for key in profile.candidate_keys:
-        rows = "one row per record" if key.row_level == "root" else f"rows of `{key.row_level}`"
-        st.markdown(f"`{key.path}` ({rows})")
     st.caption("Unique on the design sample only; the design checks confirm keys on more data.")
