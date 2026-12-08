@@ -33,6 +33,45 @@ class RunSummary(_Model):
 
     run_id: str
     status: Literal["published", "partially_published", "failed"] | None = None
+    migration_id: str | None = None
+    batch_id: str | None = None
+    spec_version: int | None = None
+    code_hash: str | None = None
+    exit_code: int | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    duration_seconds: float | None = None
+    error: str | None = None  # the pipeline's stderr tail when it failed without a report
+
+
+class TableReport(_Model):
+    """One table of a run, as the generated package's `report.json` describes it."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    layer: Literal["bronze", "silver", "gold"]
+    status: Literal["published", "failed", "blocked"]
+    path: str | None = None
+    row_count: int | None = None
+    content_hash: str | None = None
+    preview: tuple[dict, ...] = ()
+    error: str | None = None
+    parse_errors: int | None = None
+    transform_failed: int | None = None
+    deduplicated: int | None = None
+
+
+class RunReport(_Model):
+    """A run's `report.json`: its status and every table's."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    run_id: str
+    batch_id: str
+    spec_version: int
+    status: Literal["published", "partially_published", "failed"]
+    exit_code: int
+    tables: dict[str, TableReport]
 
 
 class BatchFile(_Model):

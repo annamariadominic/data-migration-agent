@@ -107,14 +107,14 @@ def test_the_listing_shows_runs(app, service, tmp_path):
     import json
 
     m = service.create_migration("with a run")
-    run_dir = tmp_path / "ws" / "migrations" / m.migration_id / "runs" / "20261208T100000Z-aaaa"
+    run_dir = tmp_path / "ws" / "migrations" / m.migration_id / "runs" / "20261208T100000Z-aaaaaa"
     run_dir.mkdir()
     (run_dir / "run.json").write_text(
-        json.dumps({"run_id": "20261208T100000Z-aaaa", "status": "published"})
+        json.dumps({"run_id": "20261208T100000Z-aaaaaa", "status": "published"})
     )
     app.run()
     assert len(app.table) == 1
-    assert "20261208T100000Z-aaaa" in str(app.table[0].value)
+    assert "20261208T100000Z-aaaaaa" in str(app.table[0].value)
 
 
 def test_a_failed_batch_leaves_no_migration(app, service):

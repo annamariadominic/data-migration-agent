@@ -12,13 +12,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from dma.config import Settings, load_config
-from dma.service import batches
-from dma.service.errors import InvalidBatch, InvalidSpec, MigrationNotFound, SpecNotFound
+from dma.service import batches, runs
+from dma.service.errors import (
+    InvalidBatch,
+    InvalidSpec,
+    MigrationNotFound,
+    RunNotFound,
+    SpecNotFound,
+    SpecNotReady,
+)
 from dma.service.models import (
     Batch,
     Dataset,
     Migration,
     MigrationSummary,
+    RunReport,
     RunSummary,
     SourceContract,
     Upload,
@@ -225,6 +233,52 @@ class Service:
             contract=batches.load_contract(self.workspace, migration_id, batch_id),
             source_id=migration.source_id,
         )
+
+    # --- runs ---------------------------------------------------------------------------------
+
+    def run_pipeline(
+        self, migration_id: str, batch_id: str, spec_version: int | None = None
+    ) -> RunSummary:
+        """Generate the spec version's package (latest by default), run it on the batch in a
+        subprocess and record the run. Raises SpecNotReady, listing every reason, when the spec
+        cannot run on the batch; a run that starts and fails is recorded with status failed."""
+        findings = self.check_readiness(migration_id, batch_id, spec_version)
+        if findings:
+            raise SpecNotReady(findings)
+        return runs.execute(
+            self.workspace,
+            self.get_migration(migration_id),
+            self.get_spec(migration_id, spec_version),
+            batches.load(self.workspace, migration_id, batch_id),
+            batches.load_contract(self.workspace, migration_id, batch_id),
+            self.settings.config.table_format,
+        )
+
+    def get_run(self, migration_id: str, run_id: str) -> RunSummary:
+        self._require_run(migration_id, run_id)
+        return RunSummary.model_validate(
+            self.workspace.read_run_file(migration_id, run_id, "run.json")
+        )
+
+    def get_report(self, migration_id: str, run_id: str) -> RunReport | None:
+        """The run's report.json, or None when the pipeline failed before writing one."""
+        self._require_run(migration_id, run_id)
+        report = self.workspace.read_run_file(migration_id, run_id, "report.json")
+        return None if report is None else RunReport.model_validate(report)
+
+    def list_generated_files(self, migration_id: str, run_id: str) -> list[str]:
+        """Paths of the run's generated package, `config.yaml` included."""
+        self._require_run(migration_id, run_id)
+        return self.workspace.list_generated_files(migration_id, run_id)
+
+    def read_generated_file(self, migration_id: str, run_id: str, name: str) -> str:
+        self._require_run(migration_id, run_id)
+        return self.workspace.read_generated_file(migration_id, run_id, name)
+
+    def _require_run(self, migration_id: str, run_id: str) -> None:
+        self._require(migration_id)
+        if not self.workspace.run_exists(migration_id, run_id):
+            raise RunNotFound(f"migration {migration_id!r} has no run {run_id!r}")
 
     def _require(self, migration_id: str) -> None:
         if not self.workspace.migration_exists(migration_id):

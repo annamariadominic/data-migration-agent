@@ -75,14 +75,14 @@ def test_run_list(config_path, service, tmp_path):
     empty = _run(config_path, "run", "list", m.migration_id)
     assert empty.exit_code == 0 and "no runs" in empty.output
 
-    run_dir = tmp_path / "ws" / "migrations" / m.migration_id / "runs" / "20261208T100000Z-aaaa"
+    run_dir = tmp_path / "ws" / "migrations" / m.migration_id / "runs" / "20261208T100000Z-aaaaaa"
     run_dir.mkdir()
     (run_dir / "run.json").write_text(
-        json.dumps({"run_id": "20261208T100000Z-aaaa", "status": "published"})
+        json.dumps({"run_id": "20261208T100000Z-aaaaaa", "status": "published"})
     )
     listed = _run(config_path, "run", "list", m.migration_id)
     assert listed.exit_code == 0
-    assert "20261208T100000Z-aaaa" in listed.output and "published" in listed.output
+    assert "20261208T100000Z-aaaaaa" in listed.output and "published" in listed.output
 
 
 def test_ui_starts_streamlit_with_the_config(config_path, monkeypatch):

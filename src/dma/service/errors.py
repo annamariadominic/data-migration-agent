@@ -49,3 +49,7 @@ class SpecNotReady(ServiceError):
 
 class InvalidBatch(ServiceError):
     """The files given cannot form a batch (none, missing, duplicate names, ...)."""
+
+
+class RunNotFound(ServiceError):
+    pass
