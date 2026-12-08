@@ -175,13 +175,7 @@ def test_features_of_later_tickets_are_refused_not_ignored():
     def explode(d):
         d["design"]["entities"][0]["row_source"] = {"kind": "explode", "path": "tags[]"}
 
-    def gold(d):
-        d["design"]["gold"] = [
-            {"name": "n", "source": "business", "measures": [{"name": "n", "agg": "count"}]}
-        ]
-
     _has(_findings(spec=_spec(explode)), "explode")
-    _has(_findings(spec=_spec(gold)), "gold")
 
 
 def test_column_names_may_not_take_reserved_metadata_names():
@@ -321,3 +315,72 @@ def test_foreign_keys_need_known_entities_and_columns_and_no_cycle():
     cycle = [entity("a", ("b", "ref", "id")), entity("b", ("a", "ref", "id"))]
     assert foreign_key_findings(cycle) == ["entities' foreign keys form a cycle"]
     assert build_order(cycle) is None
+
+
+def _gold(**changes):
+    table = {
+        "name": "business_by_state",
+        "source": "business",
+        "filters": [{"column": "business.stars", "op": "ge", "value": 1.0}],
+        "group_by": [{"column": "business.state"}],
+        "measures": [
+            {"name": "businesses", "agg": "count"},
+            {"name": "reviews", "agg": "sum", "column": "business.review_count"},
+            {"name": "avg_stars", "agg": "avg", "column": "business.stars"},
+        ],
+    }
+    return {**table, **changes}
+
+
+def _with_gold(*tables):
+    def edit(d):
+        d["design"]["gold"] = list(tables)
+
+    return _spec(edit)
+
+
+def test_a_single_entity_gold_table_is_ready():
+    grouped = _gold(group_by=[{"column": "business.state", "as": "region"}])
+    whole = _gold(name="all_businesses", group_by=[], filters=[])
+    assert _findings(spec=_with_gold(grouped, whole)) == []
+
+
+@pytest.mark.parametrize(
+    ("table", "finding"),
+    [
+        (_gold(source="nope"), "source nope is not an entity"),
+        (_gold(name="business"), "business is already a table name"),
+        (_gold(name="bronze"), "bronze is already a table name"),
+        (_gold(group_by=[{"column": "review.stars"}]), "review.stars is not a column of business"),
+        (
+            _gold(group_by=[{"column": "business.nope"}]),
+            "business.nope is not a column of business",
+        ),
+        (
+            _gold(measures=[{"name": "s", "agg": "sum", "column": "business.name"}]),
+            "measure s: sum needs a numeric column; business.name is string",
+        ),
+        (
+            _gold(filters=[{"column": "business.stars", "op": "gt", "value": "high"}]),
+            "filter on business.stars: a double column compares with a number",
+        ),
+        (
+            _gold(filters=[{"column": "business.name", "op": "eq", "value": 1}]),
+            "filter on business.name: a string column compares with text",
+        ),
+        (
+            _gold(filters=[{"column": "business.is_open", "op": "eq", "value": 1}]),
+            "filter on business.is_open: a boolean column compares with true or false",
+        ),
+        (
+            _gold(measures=[{"name": "state", "agg": "count"}]),
+            "output column state appears twice",
+        ),
+        (
+            _gold(measures=[{"name": "_run_id", "agg": "count"}]),
+            "output column _run_id starts with '_'",
+        ),
+    ],
+)
+def test_gold_tables_that_cannot_run_are_refused(table, finding):
+    _has(_findings(spec=_with_gold(table)), finding)
