@@ -272,3 +272,10 @@ def eligible_to_execute(spec: MigrationSpec, mapping: Mapping) -> bool:
         and mapping.review.status in EXECUTABLE_REVIEW_STATUSES
         and spec.status == "approved"
     )
+
+
+def executable_mappings(spec: MigrationSpec) -> list[Mapping]:
+    """The mappings that run, in mapping_id order."""
+    return sorted(
+        (m for m in spec.mappings if eligible_to_execute(spec, m)), key=lambda m: m.mapping_id
+    )

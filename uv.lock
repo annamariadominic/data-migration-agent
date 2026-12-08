@@ -170,6 +170,7 @@ source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
     { name = "delta-spark" },
+    { name = "jinja2" },
     { name = "openai" },
     { name = "pyarrow" },
     { name = "pydantic" },
@@ -191,6 +192,7 @@ dev = [
 requires-dist = [
     { name = "anthropic", specifier = "==2.18.0" },
     { name = "delta-spark", specifier = "==4.0.1" },
+    { name = "jinja2", specifier = "==3.1.6" },
     { name = "openai", specifier = "==3.65.0" },
     { name = "pyarrow", specifier = "==26.0.1" },
     { name = "pydantic", specifier = "==2.14.4" },
@@ -231,8 +233,8 @@ name = "httpcore2"
 version = "2.18.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "h11" },
-    { name = "truststore" },
+    { name = "h11", marker = "sys_platform != 'emscripten'" },
+    { name = "truststore", marker = "sys_platform != 'emscripten'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/5b/0a/1876043c01e3b70e99f7191e7ee27d7814ce78c53bbd45192fe49b4b1f1d/httpcore2-2.18.1.tar.gz", hash = "sha256:102fedc5041ea203b7776445c5a3a41566d8225b030a4bb33cd9c7486645cd5e", size = 72736, upload-time = "2026-12-07T12:51:55.224Z" }
 wheels = [

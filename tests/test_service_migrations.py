@@ -54,8 +54,8 @@ def test_list_runs_reads_each_run_record(service, tmp_path):
     migration = service.create_migration("with runs")
     runs = tmp_path / "ws" / "migrations" / migration.migration_id / "runs"
     for run_id, status in (
-        ("20261208T100000Z-aaaa", "published"),
-        ("20261208T110000Z-bbbb", "failed"),
+        ("20261208T100000Z-aaaaaa", "published"),
+        ("20261208T110000Z-bbbbbb", "failed"),
     ):
         (runs / run_id).mkdir()
         (runs / run_id / "run.json").write_text(json.dumps({"run_id": run_id, "status": status}))
@@ -63,8 +63,8 @@ def test_list_runs_reads_each_run_record(service, tmp_path):
     listed = service.list_runs(migration.migration_id)
 
     assert [(r.run_id, r.status) for r in listed] == [
-        ("20261208T110000Z-bbbb", "failed"),
-        ("20261208T100000Z-aaaa", "published"),
+        ("20261208T110000Z-bbbbbb", "failed"),
+        ("20261208T100000Z-aaaaaa", "published"),
     ]
     assert service.list_migrations()[0].run_count == 2
 

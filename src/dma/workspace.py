@@ -15,7 +15,6 @@ outside the workspace: an id in another shape has no folder.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -28,7 +27,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from dma.runtime.reader import LANDING_COLUMNS
+from dma.runtime.reader import LANDING_COLUMNS, file_sha256
 
 LANDING_SCHEMA = pa.schema(
     [
@@ -47,9 +46,10 @@ assert tuple(LANDING_SCHEMA.names) == LANDING_COLUMNS
 # runs of [a-z0-9], at most 40 chars) and 16 hex chars (batches.batch_id_for).
 MIGRATION_ID = re.compile(r"(?=[a-z0-9-]{1,40}-[0-9a-f]{6}\Z)[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}")
 BATCH_ID = re.compile(r"[0-9a-f]{16}")
+SPEC_FILE = re.compile(r"v([0-9]{3,})\.json")
+RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}")  # UTC timestamp + short hash
 PROFILE_ID = re.compile(r"[0-9a-f]{16}")  # profile.profile_id
 
-_HASH_CHUNK = 1 << 20
 CONTRACT_FILE = "contract.json"
 LANDING_DIR = "landing"
 LANDING_FILE = "part-00000.parquet"
@@ -74,12 +74,7 @@ def read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(_HASH_CHUNK):
-            digest.update(chunk)
-    return digest.hexdigest()
+sha256_file = file_sha256  # one implementation, shared with the vendored runtime
 
 
 class Workspace:
@@ -123,11 +118,73 @@ class Workspace:
             if _is_id(p.name, MIGRATION_ID) and (p / "migration.json").is_file()
         )
 
+    # --- specs --------------------------------------------------------------------------------
+
+    def list_spec_versions(self, migration_id: str) -> list[int]:
+        specs = self.migration_dir(migration_id) / "specs"
+        names = (SPEC_FILE.fullmatch(p.name) for p in specs.glob("v*.json"))
+        return sorted(int(m.group(1)) for m in names if m)
+
+    def read_spec(self, migration_id: str, version: int) -> str:
+        return (self.migration_dir(migration_id) / "specs" / f"v{version:03d}.json").read_text(
+            encoding="utf-8"
+        )
+
+    def write_spec(self, migration_id: str, version: int, text: str) -> None:
+        """Write a new spec version; versions are immutable, so an existing one is refused."""
+        path = self.migration_dir(migration_id) / "specs" / f"v{version:03d}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            os.link(tmp, path)  # complete before it appears; FileExistsError if it exists
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
     # --- runs ---------------------------------------------------------------------------------
 
     def list_run_records(self, migration_id: str) -> list[dict]:
         runs = self.migration_dir(migration_id) / "runs"
-        return [read_json(p) for p in sorted(runs.glob("*/run.json"))]
+        return [
+            read_json(p) for p in sorted(runs.glob("*/run.json")) if _is_id(p.parent.name, RUN_ID)
+        ]
+
+    def run_dir(self, migration_id: str, run_id: str) -> Path:
+        return self.migration_dir(migration_id) / "runs" / _require_id("run", run_id, RUN_ID)
+
+    def create_run_dir(self, migration_id: str, run_id: str) -> Path | None:
+        """A new, empty run folder; None when a run with this id already exists."""
+        folder = self.run_dir(migration_id, run_id)
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            folder.mkdir()
+        except FileExistsError:
+            return None
+        return folder
+
+    def run_exists(self, migration_id: str, run_id: str) -> bool:
+        return (
+            _is_id(migration_id, MIGRATION_ID)
+            and _is_id(run_id, RUN_ID)
+            and (self.run_dir(migration_id, run_id) / "run.json").is_file()
+        )
+
+    def read_run_file(self, migration_id: str, run_id: str, name: str) -> dict | None:
+        """A JSON file of the run folder (`run.json`, `report.json`, ...); None if absent."""
+        path = self.run_dir(migration_id, run_id) / name
+        return read_json(path) if path.is_file() else None
+
+    def list_generated_files(self, migration_id: str, run_id: str) -> list[str]:
+        folder = self.run_dir(migration_id, run_id) / "generated"
+        return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
+
+    def read_generated_file(self, migration_id: str, run_id: str, name: str) -> str:
+        """A file of the run's generated package, by its path in the package."""
+        if name not in self.list_generated_files(migration_id, run_id):
+            raise FileNotFoundError(f"run {run_id} generated no file {name!r}")
+        folder = self.run_dir(migration_id, run_id) / "generated"
+        return (folder / name).read_text(encoding="utf-8", errors="replace")
 
     # --- batches ------------------------------------------------------------------------------
 

@@ -1,0 +1,103 @@
+"""Silver: one build_<entity>() per entity. Generated from spec v{{ spec_version }}; do not edit.
+
+Each mapping becomes step columns (`_<mapping_id>_s<N>`). A step fails when its input is not
+null, its output is null and its operator is not intentionally null-producing; a row with a
+failed step is held back from the table and counted as `transform_failed`.
+"""
+
+from __future__ import annotations
+
+from pyspark.sql import DataFrame, Window
+from pyspark.sql import functions as F
+
+from dma_runtime import ops
+
+ENTITIES = ({% for entity in entities %}{{ entity.name | literal }}, {% endfor %})
+METADATA = ("_ingest_id", "_src_ordinal", "_batch_id", "_run_id")
+
+
+def parse(bronze: DataFrame, parse_schema) -> DataFrame:
+    """Parse `_raw` once per run: parseable rows only, PERMISSIVE from_json, cached."""
+    parsed = bronze.where(F.col("_parse_error").isNull()).withColumn(
+        "_parsed", F.from_json(F.col("_raw"), parse_schema, {"mode": "PERMISSIVE"})
+    )
+    return parsed.cache()
+
+
+def _hold_back_failures(df: DataFrame, checks: list) -> tuple[DataFrame, int]:
+    """Drop rows where any step failed; return the rest and how many were dropped."""
+    if not checks:
+        return df, 0
+    failed = F.filter(F.array(*checks), lambda reason: reason.isNotNull())
+    df = df.withColumn("_failed_steps", failed)
+    kept = df.where(F.size("_failed_steps") == 0).drop("_failed_steps")
+    return kept, df.count() - kept.count()
+
+
+def _dedup(df: DataFrame, keys: list[str]) -> tuple[DataFrame, int]:
+    """Keep the first row per key by `_src_ordinal`; the survivor lists the others in
+    `_merged_ingest_ids`. Rows with a null key are never merged."""
+    complete = F.lit(True)
+    for key in keys:
+        complete = complete & F.col(key).isNotNull()
+    group = F.when(complete, F.to_json(F.struct(*[F.col(k) for k in keys]))).otherwise(
+        F.concat(F.lit("\u0000"), F.col("_ingest_id"))
+    )
+    ordered = Window.partitionBy(group).orderBy("_src_ordinal")
+    everyone = Window.partitionBy(group)
+    ranked = df.withColumn("_rank", F.row_number().over(ordered)).withColumn(
+        "_group_ids", F.array_sort(F.collect_list("_ingest_id").over(everyone))
+    )
+    survivors = (
+        ranked.where(F.col("_rank") == 1)
+        .withColumn("_merged_ingest_ids", F.array_remove("_group_ids", F.col("_ingest_id")))
+        .drop("_rank", "_group_ids")
+    )
+    return survivors, df.count() - survivors.count()
+{% for entity in entities %}
+
+
+def build_{{ entity.name }}(parsed: DataFrame) -> tuple[DataFrame, dict]:
+    """Entity {{ entity.name | comment }}: root rows, {{ entity.mappings | length }} executable mappings."""
+    df = parsed
+    {% for mapping in entity.mappings %}
+
+    # {{ mapping.comment }}
+    {% for step in mapping.steps %}
+    df = df.withColumn({{ step.column | literal }}, {{ step.expr }})
+    {% endfor %}
+    {% endfor %}
+
+    checks = [
+    {% for check in entity.checks %}
+        F.when(
+            F.col({{ check.input | literal }}).isNotNull() & F.col({{ check.output | literal }}).isNull(),
+            F.lit({{ check.reason | literal }}),
+        ),
+    {% endfor %}
+    ]
+    df, transform_failed = _hold_back_failures(df, checks)
+    table = df.select(
+    {% for column in entity.columns %}
+        {% if column.source %}
+        F.col({{ column.source | literal }}).alias({{ column.name | literal }}),
+        {% else %}
+        F.lit(None).cast({{ column.type | literal }}).alias({{ column.name | literal }}),
+        {% endif %}
+    {% endfor %}
+        *METADATA,
+    )
+    {% if entity.dedup_keys is not none %}
+    table, deduplicated = _dedup(table, list({{ entity.dedup_keys | literal }}))
+    {% else %}
+    deduplicated = 0
+    {% endif %}
+    return table, {"transform_failed": transform_failed, "deduplicated": deduplicated}
+{% endfor %}
+
+
+BUILDERS = {
+{% for entity in entities %}
+    {{ entity.name | literal }}: build_{{ entity.name }},
+{% endfor %}
+}

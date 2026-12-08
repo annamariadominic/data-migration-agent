@@ -13,18 +13,28 @@ from pathlib import Path
 
 from dma import profile as profiler
 from dma.config import Settings, load_config
-from dma.service import batches
-from dma.service.errors import InvalidBatch, MigrationNotFound
+from dma.service import batches, runs
+from dma.service.errors import (
+    InvalidBatch,
+    InvalidSpec,
+    MigrationNotFound,
+    RunNotFound,
+    SpecNotFound,
+    SpecNotReady,
+)
 from dma.service.models import (
     Batch,
     Dataset,
     Migration,
     MigrationSummary,
     Profile,
+    RunReport,
     RunSummary,
     SourceContract,
     Upload,
 )
+from dma.service.readiness import readiness_findings
+from dma.spec.models import MigrationSpec, Source
 from dma.workspace import Workspace
 
 
@@ -105,6 +115,12 @@ class Service:
             for mid in self.workspace.list_migration_ids()
         ]
         return sorted(summaries, key=lambda m: m.created_at, reverse=True)
+
+    def list_migration_names(self) -> dict[str, str]:
+        """Migration id -> name, newest first; reads only each migration.json."""
+        migrations = [self.get_migration(mid) for mid in self.workspace.list_migration_ids()]
+        migrations.sort(key=lambda m: m.created_at, reverse=True)
+        return {m.migration_id: m.name for m in migrations}
 
     def list_runs(self, migration_id: str) -> list[RunSummary]:
         """The migration's runs, newest first (run ids start with a UTC timestamp)."""
@@ -201,6 +217,115 @@ class Service:
         """
         self._require(migration_id)
         return batches.verify(self.workspace, migration_id, batch_id, full_rehash=full_rehash)
+
+    # --- specs ----------------------------------------------------------------------------------
+
+    def list_specs(self, migration_id: str) -> list[MigrationSpec]:
+        self._require(migration_id)
+        return [
+            self.get_spec(migration_id, v) for v in self.workspace.list_spec_versions(migration_id)
+        ]
+
+    def get_spec(self, migration_id: str, version: int | None = None) -> MigrationSpec:
+        """A spec version of the migration; the latest when `version` is None."""
+        self._require(migration_id)
+        versions = self.workspace.list_spec_versions(migration_id)
+        if version is None and versions:
+            version = versions[-1]
+        if version not in versions:
+            raise SpecNotFound(f"migration {migration_id!r} has no spec version {version}")
+        assert version is not None
+        return MigrationSpec.from_json(self.workspace.read_spec(migration_id, version))
+
+    def use_dev_spec(self, migration_id: str, batch_id: str) -> MigrationSpec:
+        """Save the hand-written development spec as the migration's next spec version, pinned
+        to `batch_id`'s source contract (its source id, contract id and fingerprint)."""
+        migration = self.get_migration(migration_id)
+        contract = batches.load_contract(self.workspace, migration_id, batch_id)
+        path = self.settings.config.dev_spec
+        try:
+            spec = MigrationSpec.from_json(path.read_bytes())
+        except (OSError, ValueError) as exc:
+            raise InvalidSpec(f"cannot use the development spec {path}: {exc}") from None
+        versions = self.workspace.list_spec_versions(migration_id)
+        spec = spec.model_copy(
+            update={
+                "spec_version": (versions[-1] + 1) if versions else 1,
+                "parent_version": versions[-1] if versions else None,
+                "source": Source(
+                    source_id=migration.source_id,
+                    record_format="jsonl",
+                    contract_id=batch_id,
+                    schema_fingerprint=contract.schema_fingerprint,
+                ),
+            }
+        )
+        spec = MigrationSpec.model_validate(spec.model_dump())  # re-run the model checks
+        self.workspace.write_spec(migration_id, spec.spec_version, spec.to_json())
+        return spec
+
+    def check_readiness(
+        self, migration_id: str, batch_id: str, spec_version: int | None = None
+    ) -> list[str]:
+        """Every reason the spec version (latest by default) cannot run on the batch."""
+        migration = self.get_migration(migration_id)
+        spec = self.get_spec(migration_id, spec_version)
+        return readiness_findings(
+            spec,
+            batch=batches.load(self.workspace, migration_id, batch_id),
+            contract=batches.load_contract(self.workspace, migration_id, batch_id),
+            source_id=migration.source_id,
+        )
+
+    # --- runs ---------------------------------------------------------------------------------
+
+    def run_pipeline(
+        self, migration_id: str, batch_id: str, spec_version: int | None = None
+    ) -> RunSummary:
+        """Generate the spec version's package (latest by default), run it on the batch in a
+        subprocess and record the run. Raises SpecNotReady, listing every reason, when the spec
+        cannot run on the batch; a run that starts and fails is recorded with status failed."""
+        spec = self.get_spec(migration_id, spec_version)  # resolved once: gate and run agree
+        findings = self.check_readiness(migration_id, batch_id, spec.spec_version)
+        if findings:
+            raise SpecNotReady(findings)
+        return runs.execute(
+            self.workspace,
+            self.get_migration(migration_id),
+            spec,
+            batches.load(self.workspace, migration_id, batch_id),
+            batches.load_contract(self.workspace, migration_id, batch_id),
+            self.settings.config.table_format,
+        )
+
+    def get_run(self, migration_id: str, run_id: str) -> RunSummary:
+        self._require_run(migration_id, run_id)
+        return RunSummary.model_validate(
+            self.workspace.read_run_file(migration_id, run_id, "run.json")
+        )
+
+    def get_report(self, migration_id: str, run_id: str) -> RunReport | None:
+        """The run's report.json, or None when the pipeline failed before writing one."""
+        self._require_run(migration_id, run_id)
+        try:
+            report = self.workspace.read_run_file(migration_id, run_id, "report.json")
+            return None if report is None else RunReport.model_validate(report)
+        except ValueError:  # truncated or malformed: the run's own record says what happened
+            return None
+
+    def list_generated_files(self, migration_id: str, run_id: str) -> list[str]:
+        """Paths of the run's generated package, `config.yaml` included."""
+        self._require_run(migration_id, run_id)
+        return self.workspace.list_generated_files(migration_id, run_id)
+
+    def read_generated_file(self, migration_id: str, run_id: str, name: str) -> str:
+        self._require_run(migration_id, run_id)
+        return self.workspace.read_generated_file(migration_id, run_id, name)
+
+    def _require_run(self, migration_id: str, run_id: str) -> None:
+        self._require(migration_id)
+        if not self.workspace.run_exists(migration_id, run_id):
+            raise RunNotFound(f"migration {migration_id!r} has no run {run_id!r}")
 
     def _require(self, migration_id: str) -> None:
         if not self.workspace.migration_exists(migration_id):

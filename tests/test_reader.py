@@ -12,6 +12,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "examples" / "fixtures"
 
 def _source(tmp_path: Path, name: str, text: str) -> SourceFile:
     path = tmp_path / name
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(text.encode("utf-8"))
     return SourceFile(
         path=path, relative=name, sha256=hashlib.sha256(path.read_bytes()).hexdigest()
@@ -86,7 +87,8 @@ def test_blank_lines_are_skipped_but_still_numbered_and_crlf_is_stripped(tmp_pat
 @pytest.mark.unit
 def test_ingest_id_changes_with_source_id_and_file_content(tmp_path):
     src = _source(tmp_path, "a.jsonl", '{"x": 1}\n')
-    edited = SourceFile(path=src.path, relative=src.relative, sha256="0" * 64)
+    other = _source(tmp_path / "b", "a.jsonl", '{"x": 1}\n\n')  # same record, other bytes
+    edited = SourceFile(path=other.path, relative=src.relative, sha256=other.sha256)
 
     (base,) = read_jsonl([src], source_id="mig-1")
     (other_source,) = read_jsonl([src], source_id="mig-2")
@@ -158,3 +160,25 @@ def test_keys_differing_only_in_case_and_finite_numbers_stay_parseable(tmp_path)
     line = '{"Status": "A", "status": "a", "big": 1e300, "int": 123456789012345678901234567890}'
     (row,) = read_jsonl([_source(tmp_path, "ok.jsonl", line + "\n")], source_id="m")
     assert row["_parse_error"] is None and row["_record_hash"] is not None
+
+
+@pytest.mark.unit
+def test_verified_refuses_a_file_whose_content_changed(tmp_path):
+    from dma.runtime.reader import verified
+
+    src = _source(tmp_path, "a.jsonl", '{"x": 1}\n')
+    assert verified([src]) == [src]
+    src.path.write_text('{"x": 2}\n')  # same size, different content
+    with pytest.raises(ValueError, match="a.jsonl"):
+        verified([src])
+
+
+@pytest.mark.unit
+def test_the_reader_refuses_bytes_that_do_not_match_the_manifest_hash(tmp_path):
+    """The hash is taken over the bytes read, so a file changed after `verified` still fails."""
+    from dma.runtime.reader import read_jsonl
+
+    src = _source(tmp_path, "a.jsonl", '{"x": 1}\n')
+    src.path.write_text('{"x": 2}\n')
+    with pytest.raises(ValueError, match="does not match its manifest hash"):
+        list(read_jsonl([src], source_id="s"))

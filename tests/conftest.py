@@ -2,18 +2,24 @@ import pytest
 
 
 def _stub_infer_schema(landing, out, batch_id):
-    """Stands in for the infer_schema subprocess outside the spark tier: an empty contract."""
+    """Stands in for the infer_schema subprocess outside the spark tier: a contract with no
+    fields, but counts and fingerprint consistent with the landing, as readiness checks."""
+    import pyarrow.parquet as pq
+
+    from dma.spec.fingerprint import schema_fingerprint
     from dma.workspace import write_json
 
+    errors = pq.read_table(landing, columns=["_parse_error"]).column(0).to_pylist()
+    unparseable = sum(e is not None for e in errors)
     write_json(
         out,
         {
             "batch_id": batch_id,
             "spark_schema": {"type": "struct", "fields": []},
             "fields": [],
-            "schema_fingerprint": "0" * 16,
-            "parseable_records": 0,
-            "parse_error_records": 0,
+            "schema_fingerprint": schema_fingerprint([]),
+            "parseable_records": len(errors) - unparseable,
+            "parse_error_records": unparseable,
         },
     )
 
@@ -137,6 +143,10 @@ def config_path(tmp_path):
         line = f"{key}: {tmp_path / folder}"  # inserted literally: Windows paths hold backslashes
         text, swaps = re.subn(rf"^{key}:.*$", lambda _, line=line: line, text, flags=re.M)
         assert swaps == 1, f"dma.yaml has no single top-level {key} line"
+    dev_spec = Path(__file__).resolve().parents[1] / "examples" / "specs" / "business_dev.json"
+    line = f"dev_spec: {dev_spec}"
+    text, swaps = re.subn(r"^dev_spec:.*$", lambda _: line, text, flags=re.M)
+    assert swaps == 1, "dma.yaml has no single top-level dev_spec line"
     (tmp_path / "datadir").mkdir()
     path = tmp_path / "dma.yaml"
     path.write_text(text)
@@ -148,3 +158,12 @@ def service(config_path):
     from dma.service import open_service
 
     return open_service(config_path)
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--update-golden",
+        action="store_true",
+        default=False,
+        help="rewrite tests/golden/ from the current code generator",
+    )

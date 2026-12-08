@@ -29,3 +29,18 @@ def not_built(title: str, what: str) -> None:
     """Body of a page that a later ticket builds."""
     st.title(title)
     st.info(f"This page is not built yet. {what}")
+
+
+def pick_migration(service: Service, key: str) -> str | None:
+    """A migration select box, newest first; None (with a hint) when there are none."""
+    names = service.list_migration_names()
+    if not names:
+        st.caption("No migrations yet. Create one on the Migrations page.")
+        return None
+    return st.selectbox(
+        "Migration", list(names), key=key, format_func=lambda i: f"{names[i]} · {i}"
+    )
+
+
+def spec_label(origin: str) -> str:
+    return "Hand-written spec (development)" if origin == "hand_written" else origin

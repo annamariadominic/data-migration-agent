@@ -29,6 +29,8 @@ LANDING_COLUMNS = (
     "_record_hash",
     "_parse_error",
 )
+_LANDING_TYPES = ("string", "string", "bigint", "string", "string", "string", "string")
+LANDING_DDL = ", ".join(f"{c} {t}" for c, t in zip(LANDING_COLUMNS, _LANDING_TYPES, strict=True))
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,28 @@ class SourceFile:
     path: Path
     relative: str  # path relative to the manifest root; becomes _source_file
     sha256: str  # content hash of the whole file
+
+
+def file_sha256(path: Path) -> str:
+    """sha256 of a whole file, read in chunks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verified(files: Sequence[SourceFile]) -> list[SourceFile]:
+    """`files`, after checking each one's full content hash against the manifest's.
+
+    Bronze rebuilds a landing from the manifest's files only when they are exactly the files
+    registered, so the ids it gives are the ids registration gave; size and mtime are not
+    enough. Raises ValueError naming every file that differs.
+    """
+    changed = [f"{f.relative} ({f.path})" for f in files if file_sha256(f.path) != f.sha256]
+    if changed:
+        raise ValueError("source files changed since registration: " + ", ".join(changed))
+    return list(files)
 
 
 def ingest_id(source_id: str, file_sha256: str, position: str) -> str:
@@ -60,8 +84,10 @@ def read_jsonl(files: Sequence[SourceFile], source_id: str) -> Iterator[dict]:
     """
     ordinal = 0
     for source in files:
+        digest = hashlib.sha256()  # over the bytes read, so a file changed mid-read is caught
         with source.path.open("rb") as handle:
             for line_no, raw_bytes in enumerate(handle, start=1):
+                digest.update(raw_bytes)
                 raw_bytes = raw_bytes.rstrip(b"\r\n")
                 if not raw_bytes.strip():
                     continue
@@ -77,6 +103,10 @@ def read_jsonl(files: Sequence[SourceFile], source_id: str) -> Iterator[dict]:
                     "_parse_error": error,
                 }
                 ordinal += 1
+        if digest.hexdigest() != source.sha256:
+            raise ValueError(
+                f"source file {source.relative} ({source.path}) does not match its manifest hash"
+            )
 
 
 class _Rejected(ValueError):

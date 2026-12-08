@@ -420,3 +420,11 @@ def test_losing_a_publish_race_still_checks_the_storage_mode(service, tmp_path, 
     monkeypatch.setattr("pathlib.Path.exists", lambda self: False)
     with pytest.raises(InvalidBatch, match="referenced"):
         service.register_files(m.migration_id, [path], copy=True)
+
+
+def test_the_unit_tier_stub_contract_agrees_with_the_manifest(service):
+    m = service.create_migration("stub")
+    batch = service.register_uploads(m.migration_id, [Upload(name="a.jsonl", data=LINES)])
+    contract = service.get_contract(m.migration_id, batch.batch_id)
+    assert contract.parseable_records + contract.parse_error_records == batch.record_count
+    assert contract.parse_error_records == batch.parse_error_count == 1

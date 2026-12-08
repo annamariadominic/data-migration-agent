@@ -3,6 +3,7 @@
 
 workspace: workspace          # gitignored; migrations, runs and the LLM cache
 data_dir: data                # datasets, samples, Yelp cassettes and golden records; never committed
+dev_spec: examples/specs/business_dev.json  # hand-written development spec (Runs & Report page)
 
 table_format: delta           # delta | parquet (fallback if Delta blocks progress)
 review_mode: assisted         # assisted | strict

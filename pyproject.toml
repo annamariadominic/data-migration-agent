@@ -16,6 +16,7 @@ dependencies = [
     "ruff==0.17.6",
     "anthropic==2.18.0",
     "openai==3.65.0",
+    "jinja2==3.1.6",
 ]
 
 [project.scripts]
@@ -47,6 +48,8 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# generated code is formatted by codegen itself and pinned by the golden-file test
+extend-exclude = ["tests/golden"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
@@ -60,6 +63,7 @@ include = [
     "src/dma/workspace.py",
     "src/dma/runtime/reader.py",
     "src/dma/jobs",
+    "src/dma/codegen",
     "src/dma/ui",
     "src/dma/cli.py",
 ]
