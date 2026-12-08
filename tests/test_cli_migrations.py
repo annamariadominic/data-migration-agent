@@ -122,3 +122,15 @@ def test_batch_verify(config_path, service, tmp_path):
 
     missing = _run(config_path, "batch", "verify", m.migration_id, "0" * 16)
     assert missing.exit_code == 1 and "0" * 16 in missing.output
+
+
+def test_a_bad_config_is_a_message_not_a_traceback(tmp_path):
+    missing = runner.invoke(app, ["migration", "list", "--config", str(tmp_path / "nope.yaml")])
+    assert missing.exit_code == 1 and "nope.yaml" in missing.output
+    assert isinstance(missing.exception, SystemExit)
+
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("workspace: [unclosed\n")
+    result = runner.invoke(app, ["migration", "list", "--config", str(broken)])
+    assert result.exit_code == 1 and "broken.yaml" in result.output
+    assert isinstance(result.exception, SystemExit)

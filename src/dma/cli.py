@@ -115,7 +115,12 @@ def _service(config: Path) -> Iterator[Service]:
     from dma.service import ServiceError, open_service
 
     try:
-        yield open_service(config)
+        service = open_service(config)
+    except Exception as error:  # missing file, bad YAML, invalid settings: as doctor reports it
+        typer.echo(f"error: cannot load {config}: {error}", err=True)
+        raise typer.Exit(1) from None
+    try:
+        yield service
     except ServiceError as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(1) from None
