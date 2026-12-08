@@ -21,7 +21,7 @@
 - **Quarantine**: per-entity table of rows diverted by `parse_error`, `transform_failed` or quarantine-severity rules, with all failed rule ids.
 - **Disposition ledger**: one row per (run, ingest id, silver table) with expected, loaded, quarantined, deduplicated and excluded counts, and an outcome: `all_loaded`, `all_quarantined`, `all_deduplicated` (a duplicate row dropped in favour of an earlier row with the same key; only its ingest id is kept, in the survivor's `_merged_ingest_ids`), `mixed` or `none_expected`.
 - **Gold table**: one aggregate over a source entity's published, loaded silver rows: filters (ANDed, before aggregation), a `group_by` grain and measures. Its output carries only the grain, the measures and `_run_id`.
-- **Grain rule / control total**: a gold table's two generated fail rules: `grain_unique` (no two rows share the `group_by` values; an empty `group_by` gives one row) and `control_total` (a row-count measure sums to the filtered silver row count).
+- **Grain rule / control total**: a gold table's generated fail rules: always `grain_unique` (no two rows share the `group_by` values; an empty `group_by` gives one row), and `control_total` only when a measure counts rows (`count` with no column): that measure sums to the filtered silver row count.
 - **Published / failed / blocked (table)**: wrote successfully and passed its checks / tripped its own fail rule or an invariant / not run because of drift or an unpublished dependency.
 - **Evidence score**: a 0–100 interpretable heuristic from five signals. Not a probability.
 - **Evidence coverage**: the number of signals assessed out of five.
