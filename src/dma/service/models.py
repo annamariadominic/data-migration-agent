@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 
 class _Model(BaseModel):
@@ -41,6 +41,15 @@ class BatchFile(_Model):
     mtime_ns: int
     origin: Literal["copied", "referenced"]  # copied into raw/, or read where it lies
     location: str | None = None  # absolute path of a referenced file; None when copied
+
+    @field_validator("path")
+    @classmethod
+    def _inside_the_batch(cls, path: str) -> str:
+        """A copied file lives at raw/<path>, so the path must not climb out of raw/."""
+        parts = path.split("/")
+        if "\\" in path or path.startswith("/") or any(p in ("", ".", "..") for p in parts):
+            raise ValueError(f"file path {path!r} must be a relative path inside the batch")
+        return path
 
 
 class Batch(_Model):

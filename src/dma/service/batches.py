@@ -88,6 +88,9 @@ def _checked(inputs: list[_Input]) -> list[_Input]:
     if not inputs:
         raise InvalidBatch("a batch needs at least one file")
     names = [i.relative for i in inputs]
+    odd = sorted(n for n in names if "\\" in n)
+    if odd:
+        raise InvalidBatch(f"file names cannot contain a backslash: {', '.join(odd)}")
     duplicates = sorted({n for n in names if names.count(n) > 1})
     if duplicates:
         raise InvalidBatch(f"the same file name appears twice: {', '.join(duplicates)}")
