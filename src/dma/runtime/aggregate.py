@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import reduce
+from typing import Literal
 
 from pyspark.sql import Column, DataFrame, Window
 from pyspark.sql import functions as F
@@ -36,14 +37,14 @@ AGGREGATIONS = ("count", "sum", "avg")
 @dataclass(frozen=True)
 class Filter:
     column: str
-    op: str  # a key of COMPARISONS
+    op: Literal["eq", "ne", "lt", "le", "gt", "ge"]
     value: bool | int | float | str
 
 
 @dataclass(frozen=True)
 class Measure:
     name: str
-    agg: str  # count | sum | avg
+    agg: Literal["count", "sum", "avg"]
     column: str | None  # None only for count: count rows
 
 
@@ -111,7 +112,7 @@ def judge(plan: GoldPlan, table: DataFrame, filtered_rows: int) -> Judged:
         broken = table.withColumn("_holders", holders).where("_holders > 1").count()
     else:
         rows = table.count()
-        broken = 0 if rows == 1 else rows
+        broken = 0 if rows == 1 else max(rows, 1)  # none at all breaks it too
     grain = ", ".join(outputs) or "(one row)"
     rules = [_result(GRAIN_RULE, "unique", grain, broken)]
     failures = [f"{GRAIN_RULE} (unique on {grain}) failed for {broken} rows"] if broken else []

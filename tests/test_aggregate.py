@@ -147,3 +147,12 @@ def test_release_unpersists_the_gold_table(spark):
     result.release()
 
     assert not result.table.is_cached
+
+
+def test_an_empty_grain_with_no_row_at_all_fails(spark):
+    plan = _plan(group_by=())
+    empty = aggregate.build_table(plan, _silver(spark), "r").table.limit(0)
+
+    judged = aggregate.judge(plan, empty, filtered_rows=0)
+
+    assert judged.failures[0] == "grain_unique (unique on (one row)) failed for 1 rows"
