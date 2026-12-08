@@ -244,3 +244,42 @@ def test_the_fixture_registers_cleanly(service):
     m = service.create_migration("fixture")
     batch = service.register_files(m.migration_id, [FIXTURES / "generic_nested_20.jsonl"])
     assert batch.record_count == 20 and batch.parse_error_count == 0
+
+
+def test_start_migration_creates_it_with_its_first_batch(service, tmp_path):
+    path = tmp_path / "datadir" / "a.jsonl"
+    path.write_bytes(LINES)
+    m, batch = service.start_migration("both", objective="goal", paths=[path])
+    assert batch is not None and batch.created
+    assert service.get_migration(m.migration_id).objective_text == "goal"
+    assert [b.batch_id for b in service.list_batches(m.migration_id)] == [batch.batch_id]
+
+    m2, batch2 = service.start_migration("uploaded", uploads=[Upload(name="a.jsonl", data=LINES)])
+    assert batch2 is not None and batch2.files[0].origin == "copied"
+
+    m3, none = service.start_migration("no files")
+    assert none is None and service.list_batches(m3.migration_id) == []
+
+
+def test_start_migration_refuses_invalid_files_before_creating_anything(service, tmp_path):
+    uploads = [Upload(name="a.jsonl", data=LINES), Upload(name="a.jsonl", data=b"{}\n")]
+    with pytest.raises(InvalidBatch):
+        service.start_migration("dupes", uploads=uploads)
+    with pytest.raises(InvalidBatch):
+        service.start_migration("missing", paths=[tmp_path / "missing.jsonl"])
+    with pytest.raises(InvalidBatch):
+        service.start_migration(
+            "both", paths=[FIXTURES / "generic_nested_20.jsonl"], uploads=uploads
+        )
+    assert service.list_migrations() == []
+
+
+def test_start_migration_removes_the_migration_if_registration_fails(service, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(service.workspace, "write_landing", boom)
+    with pytest.raises(RuntimeError, match="disk full"):
+        service.start_migration("fails", uploads=[Upload(name="a.jsonl", data=LINES)])
+    assert service.list_migrations() == []
+    assert list((service.workspace.migrations_dir).iterdir()) == []

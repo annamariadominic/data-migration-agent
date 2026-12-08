@@ -115,3 +115,14 @@ def test_the_listing_shows_runs(app, service, tmp_path):
     app.run()
     assert len(app.table) == 1
     assert "20261208T100000Z-aaaa" in str(app.table[0].value)
+
+
+def test_a_failed_batch_leaves_no_migration(app, service):
+    app.radio(key="source").set_value("Upload").run()
+    app.text_input(key="name").input("duplicates")
+    app.file_uploader(key="uploads").set_value(
+        [("a.jsonl", LINES, "application/json"), ("a.jsonl", b"{}\n", "application/json")]
+    ).run()
+    app.button(key="create").click().run()
+    assert "appears twice" in app.error[0].value
+    assert service.list_migrations() == []

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from dma.config import Settings, load_config
 from dma.service import batches
-from dma.service.errors import MigrationNotFound
+from dma.service.errors import InvalidBatch, MigrationNotFound
 from dma.service.models import (
     Batch,
     Dataset,
@@ -52,6 +52,40 @@ class Service:
         )
         self.workspace.create_migration(migration_id, migration.model_dump(mode="json"))
         return migration
+
+    def start_migration(
+        self,
+        name: str,
+        objective: str | None = None,
+        *,
+        uploads: Sequence[Upload] = (),
+        paths: Sequence[Path | str] = (),
+    ) -> tuple[Migration, Batch | None]:
+        """Create a migration and register its first batch from uploads or paths (not both).
+
+        The files are checked before the migration exists, and the migration is removed again
+        if registering them fails, so a failed attempt leaves nothing behind.
+        """
+        if uploads and paths:
+            raise InvalidBatch("give uploads or paths, not both")
+        inputs = (
+            batches.uploads_to_inputs(uploads)
+            if uploads
+            else batches.paths_to_inputs(paths, copy=False)
+            if paths
+            else None
+        )
+        migration = self.create_migration(name, objective=objective)
+        if inputs is None:
+            return migration, None
+        try:
+            batch = batches.register(
+                self.workspace, migration.migration_id, migration.source_id, inputs
+            )
+        except BaseException:
+            self.workspace.remove_migration(migration.migration_id)
+            raise
+        return migration, batch
 
     def get_migration(self, migration_id: str) -> Migration:
         self._require(migration_id)

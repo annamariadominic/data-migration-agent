@@ -91,6 +91,10 @@ class Workspace:
         (folder / "runs").mkdir()
         write_json(folder / "migration.json", record)
 
+    def remove_migration(self, migration_id: str) -> None:
+        """Delete a migration folder; used only to undo a migration that failed to start."""
+        shutil.rmtree(self.migration_dir(migration_id))
+
     def read_migration(self, migration_id: str) -> dict:
         return read_json(self.migration_dir(migration_id) / "migration.json")
 

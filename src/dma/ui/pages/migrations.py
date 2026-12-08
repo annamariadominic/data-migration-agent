@@ -43,15 +43,15 @@ with st.container(border=True):
             st.error("Give the migration a name.")
         else:
             try:
-                migration = service.create_migration(name.strip(), objective=objective)
+                with st.spinner("Creating the migration..."):
+                    migration, batch = service.start_migration(
+                        name.strip(),
+                        objective=objective,
+                        uploads=uploads,
+                        paths=[datasets[r].path for r in picked],
+                    )
                 message = f"Created migration `{migration.migration_id}`."
-                if picked or uploads:
-                    with st.spinner("Registering the batch..."):
-                        if uploads:
-                            batch = service.register_uploads(migration.migration_id, uploads)
-                        else:
-                            paths = [datasets[r].path for r in picked]
-                            batch = service.register_files(migration.migration_id, paths)
+                if batch is not None:
                     message += (
                         f" Registered batch `{batch.batch_id}`: {batch.record_count:,} records,"
                         f" {batch.parse_error_count:,} parse errors."
