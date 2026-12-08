@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,7 +47,7 @@ def batch_id_for(files: list[tuple[str, int, str]]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
 
-def uploads_to_inputs(uploads: list[Upload]) -> list[_Input]:
+def uploads_to_inputs(uploads: Sequence[Upload]) -> list[_Input]:
     inputs = []
     for upload in uploads:
         name = Path(upload.name.replace("\\", "/")).name
@@ -56,7 +57,7 @@ def uploads_to_inputs(uploads: list[Upload]) -> list[_Input]:
     return _checked(inputs)
 
 
-def paths_to_inputs(paths: list[Path | str], copy: bool) -> list[_Input]:
+def paths_to_inputs(paths: Sequence[Path | str], copy: bool) -> list[_Input]:
     resolved = [Path(p).expanduser().resolve() for p in paths]
     for path in resolved:
         if not path.is_file():

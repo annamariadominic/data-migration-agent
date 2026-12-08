@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import secrets
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -88,14 +89,14 @@ class Service:
             for p in self.workspace.list_data_files(data_dir, batches.DATASET_SUFFIXES)
         ]
 
-    def register_uploads(self, migration_id: str, uploads: list[Upload]) -> Batch:
+    def register_uploads(self, migration_id: str, uploads: Sequence[Upload]) -> Batch:
         """Register uploaded files as a batch; their bytes are copied into the batch's raw/."""
         migration = self.get_migration(migration_id)
         inputs = batches.uploads_to_inputs(uploads)
         return batches.register(self.workspace, migration_id, migration.source_id, inputs)
 
     def register_files(
-        self, migration_id: str, paths: list[Path | str], copy: bool = False
+        self, migration_id: str, paths: Sequence[Path | str], copy: bool = False
     ) -> Batch:
         """Register files on disk as a batch: referenced and fully hashed, or copied if asked.
 
