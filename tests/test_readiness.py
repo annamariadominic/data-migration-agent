@@ -384,3 +384,21 @@ def test_a_single_entity_gold_table_is_ready():
 )
 def test_gold_tables_that_cannot_run_are_refused(table, finding):
     _has(_findings(spec=_with_gold(table)), finding)
+
+
+@pytest.mark.parametrize(("value", "ready"), [("2026-01-31", True), ("last year", False)])
+def test_a_date_filter_needs_an_iso_date(value, ready):
+    def edit(d):
+        d["design"]["entities"][0]["columns"].append({"name": "opened", "type": "date"})
+        flt = {"column": "business.opened", "op": "ge", "value": value}
+        d["design"]["gold"] = [_gold(filters=[flt])]
+
+    findings = [f for f in _findings(spec=_spec(edit)) if "opened" in f and "gold" in f]
+    assert findings == (
+        []
+        if ready
+        else [
+            "gold table business_by_state: filter on business.opened: "
+            "'last year' is not an ISO date"
+        ]
+    )

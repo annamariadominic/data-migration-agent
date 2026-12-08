@@ -248,7 +248,7 @@ def _gold_plan(table: GoldTable) -> GoldTablePlan:
         table.source,
         comment(note),
         tuple(GoldFilterPlan(_column(f.column), f.op, f.value) for f in table.filters),
-        tuple((_column(g.column), g.as_ or _column(g.column)) for g in table.group_by),
+        tuple((_column(g.column), g.output) for g in table.group_by),
         tuple(
             GoldMeasurePlan(m.name, m.agg, _column(m.column) if m.column else None)
             for m in table.measures

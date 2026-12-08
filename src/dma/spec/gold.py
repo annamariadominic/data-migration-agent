@@ -44,6 +44,11 @@ class GoldGroupBy(StrictModel):
     column: ColumnRef
     as_: Name | None = Field(default=None, alias="as")
 
+    @property
+    def output(self) -> str:
+        """The gold column it becomes: `as`, else the source column's own name."""
+        return self.as_ or self.column.split(".")[1]
+
 
 class GoldMeasure(StrictModel):
     name: Name

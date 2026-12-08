@@ -15,6 +15,7 @@ are refused rather than ignored.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from datetime import date, datetime
 
 from dma.service.models import Batch, SourceContract
 from dma.spec.fingerprint import schema_fingerprint
@@ -134,7 +135,7 @@ def _gold_findings(table: GoldTable, entities: tuple[Entity, ...]) -> list[str]:
     outputs = []
     for group in table.group_by:
         known(group.column)
-        outputs.append(group.as_ or group.column.split(".")[1])
+        outputs.append(group.output)
     for measure in table.measures:
         outputs.append(measure.name)
         if measure.column is None or not known(measure.column):
@@ -170,9 +171,20 @@ def _value_problem(column_type: str, value: object) -> str | None:
     elif column_type in ("string", "date", "timestamp"):
         if not isinstance(value, str):
             return f"a {column_type} column compares with text"
+        if column_type != "string" and not _iso(column_type, value):
+            # ANSI casts a malformed value with an error at run time: refuse it here
+            return f"{value!r} is not an ISO {column_type}"
     else:
         return f"a {column_type} column cannot be compared"
     return None
+
+
+def _iso(column_type: str, value: str) -> bool:
+    try:
+        (date.fromisoformat if column_type == "date" else datetime.fromisoformat)(value)
+    except ValueError:
+        return False
+    return True
 
 
 def _mapping_findings(spec: MigrationSpec, contract: SourceContract) -> list[str]:
