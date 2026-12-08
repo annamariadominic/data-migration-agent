@@ -289,3 +289,20 @@ def test_a_deeply_nested_string_is_not_embedded_and_does_not_abort_the_profile()
     _, by_path = _by_path(records, [ContractPath("e", "string", False)])
     assert by_path["e"].embedded is None
 
+
+@pytest.mark.parametrize(
+    ("rate", "shown"),
+    [(0.0004, "<0.1%"), (0.9996, ">99.9%"), (0.003, "0.3%"), (0.5, "50%"), (0.0, "0%")],
+)
+def test_the_summary_never_rounds_a_rate_to_its_bound(rate, shown):
+    nulls = round(rate * 10_000)
+    records = [{"c": None}] * nulls + [{"c": "x"}] * (10_000 - nulls)
+    profile = profile_records(records, [ContractPath("c", "string", False)])
+    assert f"nulls {shown} " in profile.summary()
+
+
+def test_newlines_in_keys_never_split_a_summary_line():
+    records = [{"a\nb": json.dumps({"k\nx": 1})}, {"a\nb": json.dumps({"k\nx": 2})}]
+    profile = profile_records(records, [ContractPath("`a\nb`", "string", False)])
+    (line,) = profile.summary().splitlines()
+    assert line.startswith("`a\\nb`: string") and "keys k\\nx" in line

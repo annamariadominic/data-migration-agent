@@ -75,7 +75,7 @@ class Profile(SampleProfile):
 
 
 def _summary_line(p: PathProfile) -> str:
-    parts = [f"{p.path}: {p.type}", f"nulls {_percent(p.null_rate)}"]
+    parts = [f"{_one_line(p.path)}: {p.type}", f"nulls {_percent(p.null_rate)}"]
     if p.all_null:
         parts.append("all_null")
     if p.distinct_count is not None:
@@ -86,18 +86,28 @@ def _summary_line(p: PathProfile) -> str:
     if p.patterns:
         parts.append("patterns " + ", ".join(_short(x.pattern) for x in p.patterns[:5]))
     if p.embedded is not None:
-        keys = f" keys {', '.join(p.embedded.keys[:10])}" if p.embedded.keys else ""
+        shown_keys = ", ".join(_one_line(k) for k in p.embedded.keys[:10])
+        keys = f" keys {shown_keys}" if shown_keys else ""
         parts.append(f"embedded {p.embedded.format} ({p.embedded.share:.0%}){keys}")
     if p.element_paths:
-        parts.append("elements " + ", ".join(p.element_paths))
+        parts.append("elements " + ", ".join(_one_line(e) for e in p.element_paths))
     return " | ".join(parts)
 
 
 def _percent(rate: float) -> str:
-    """Whole percent, except that a rate strictly between 0 and 1 never rounds to 0% or 100%."""
+    """Whole percent, except that a rate strictly between 0 and 1 never shows as 0% or 100%."""
     if rate in (0.0, 1.0) or 0.01 <= rate <= 0.99:
         return f"{rate:.0%}"
+    if 0 < rate < 0.001:
+        return "<0.1%"
+    if 0.999 < rate < 1:
+        return ">99.9%"
     return f"{rate:.1%}"
+
+
+def _one_line(text: str) -> str:
+    """Source keys may hold control characters; escape them so one path stays one line."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in text)
 
 
 def _short(value: Any, limit: int = 40) -> str:
