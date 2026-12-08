@@ -52,6 +52,7 @@ RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}")  # UTC timestamp + short 
 PROFILE_ID = re.compile(r"[0-9a-f]{16}")  # profile.profile_id
 
 CONTRACT_FILE = "contract.json"
+DRIFT_REPORT_FILE = "drift_report.json"
 LANDING_DIR = "landing"
 LANDING_FILE = "part-00000.parquet"
 PROFILES_DIR = "profiles"
@@ -249,6 +250,16 @@ class Workspace:
 
     def read_contract(self, migration_id: str, batch_id: str) -> dict:
         return read_json(self.batch_dir(migration_id, batch_id) / CONTRACT_FILE)
+
+    def read_drift_report(self, migration_id: str, batch_id: str) -> dict | None:
+        """The batch's drift report, or None if none was written."""
+        try:
+            return read_json(self.batch_dir(migration_id, batch_id) / DRIFT_REPORT_FILE)
+        except FileNotFoundError:
+            return None
+
+    def write_drift_report(self, migration_id: str, batch_id: str, report: dict) -> None:
+        write_json(self.batch_dir(migration_id, batch_id) / DRIFT_REPORT_FILE, report)
 
     def iter_parseable_raws(self, migration_id: str, batch_id: str) -> Iterator[str]:
         """The raw text of the batch's parseable landing rows, in batch order."""

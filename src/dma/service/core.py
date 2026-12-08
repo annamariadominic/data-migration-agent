@@ -16,6 +16,7 @@ from dma.agent.objective import frame_objective
 from dma.config import Settings, load_config
 from dma.llm import PROVIDER_ERRORS, LLMClient, LLMError, Transport, default_transports
 from dma.service import batches, objectives, runs
+from dma.service.drift import drift_report
 from dma.service.errors import (
     BatchNotFound,
     InvalidBatch,
@@ -29,6 +30,7 @@ from dma.service.errors import (
 from dma.service.models import (
     Batch,
     Dataset,
+    DriftReport,
     Migration,
     MigrationSummary,
     Profile,
@@ -155,7 +157,9 @@ class Service:
         """Register uploaded files as a batch; their bytes are copied into the batch's raw/."""
         migration = self.get_migration(migration_id)
         inputs = batches.uploads_to_inputs(uploads)
-        return batches.register(self.workspace, migration_id, migration.source_id, inputs)
+        batch = batches.register(self.workspace, migration_id, migration.source_id, inputs)
+        self.get_drift_report(migration_id, batch.batch_id)
+        return batch
 
     def register_files(
         self, migration_id: str, paths: Sequence[Path | str], copy: bool = False
@@ -166,7 +170,9 @@ class Service:
         """
         migration = self.get_migration(migration_id)
         inputs = batches.paths_to_inputs(paths, copy=copy)
-        return batches.register(self.workspace, migration_id, migration.source_id, inputs)
+        batch = batches.register(self.workspace, migration_id, migration.source_id, inputs)
+        self.get_drift_report(migration_id, batch.batch_id)
+        return batch
 
     def list_batches(self, migration_id: str) -> list[Batch]:
         self._require(migration_id)
@@ -190,6 +196,32 @@ class Service:
         """The batch's source contract, inferred when it was registered."""
         self._require(migration_id)
         return batches.load_contract(self.workspace, migration_id, batch_id)
+
+    def get_drift_report(self, migration_id: str, batch_id: str) -> DriftReport | None:
+        """The batch's drift from the approved spec's contract (ADR-0019), written to its
+        `drift_report.json`; registering a batch writes it. None when the migration has no
+        approved spec yet, or when the spec is pinned to this batch's own contract. A report
+        made for an older approved spec version is made again for the latest."""
+        spec = self.approved_spec(migration_id)
+        if spec is None or spec.source.contract_id == batch_id:
+            return None
+        stored = self.workspace.read_drift_report(migration_id, batch_id)
+        if stored is not None:
+            report = DriftReport.model_validate(stored)
+            if report.spec_version == spec.spec_version:
+                return report
+        batch = batches.load(self.workspace, migration_id, batch_id)
+        baseline_id = spec.source.contract_id
+        report = drift_report(
+            spec,
+            baseline=self.get_contract(migration_id, baseline_id),
+            contract=self.get_contract(migration_id, batch_id),
+            record_format=batch.record_format,
+            baseline_profile=self.get_profile(migration_id, baseline_id),
+            profile=self.get_profile(migration_id, batch_id),
+        )
+        self.workspace.write_drift_report(migration_id, batch_id, report.model_dump(mode="json"))
+        return report
 
     # --- profiles -----------------------------------------------------------------------------
 
@@ -326,6 +358,11 @@ class Service:
             raise SpecNotFound(f"migration {migration_id!r} has no spec version {version}")
         assert version is not None
         return MigrationSpec.from_json(self.workspace.read_spec(migration_id, version))
+
+    def approved_spec(self, migration_id: str) -> MigrationSpec | None:
+        """The latest spec version with final approval, or None."""
+        approved = [s for s in self.list_specs(migration_id) if s.status == "approved"]
+        return approved[-1] if approved else None
 
     def use_dev_spec(self, migration_id: str, batch_id: str) -> MigrationSpec:
         """Save the hand-written development spec as the migration's next spec version, pinned
