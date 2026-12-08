@@ -27,9 +27,10 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from ruff.__main__ import find_ruff_bin
 
 from dma import runtime
-from dma.spec.models import Entity, Mapping, MigrationSpec, executable_mappings
+from dma.spec.models import Entity, Mapping, MigrationSpec, QualityRule, executable_mappings
 from dma.spec.operators import REGISTRY
 from dma.spec.paths import SpecPath
+from dma.spec.rules import RANGE_BOUNDS, ROW_RULES, TABLE_RULES, build_order, parents
 
 CODE_HASH_EXCLUDES = frozenset({"config.yaml", "parse_schema.json"})
 CONTRACT_SCHEMA = "contract_schema.json"  # the batch contract's Spark schema
@@ -84,6 +85,7 @@ class FailureCheck:
     input: str
     output: str
     reason: str  # transform_failed:<mapping_id>:<op>
+    column: str  # the target column the chain fills
 
 
 @dataclass(frozen=True)
@@ -105,11 +107,25 @@ class OutputColumn:
 
 
 @dataclass(frozen=True)
+class RulePlan:
+    rule_id: str
+    kind: str
+    column: str
+    severity: str
+    expr: str  # Python code for the rule's always-true-or-false expression
+    comment: str
+
+
+@dataclass(frozen=True)
 class EntityPlan:
     name: str
     mappings: tuple[MappingPlan, ...]
     columns: tuple[OutputColumn, ...]
+    row_rules: tuple[RulePlan, ...]
+    table_rules: tuple[RulePlan, ...]
+    primary_key: tuple[str, ...]
     dedup_keys: tuple[str, ...] | None
+    parents: tuple[str, ...]
 
     @property
     def checks(self) -> tuple[FailureCheck, ...]:
@@ -133,7 +149,8 @@ def _mapping_plan(spec: MigrationSpec, mapping: Mapping) -> MappingPlan:
         steps.append(Step(f"{prefix}{n}", f"ops.{call.op}({call_args})"))
         if not REGISTRY[call.op].intentional_null:
             reason = f"transform_failed:{mapping.mapping_id}:{call.op}"
-            checks.append(FailureCheck(steps[-2].column, steps[-1].column, reason))
+            column = mapping.target.split(".")[1]
+            checks.append(FailureCheck(steps[-2].column, steps[-1].column, reason, column))
     review = mapping.review
     note = (
         f"{mapping.mapping_id}  {', '.join(str(p) for p in mapping.source_paths)} -> "
@@ -157,7 +174,36 @@ def _entity_plan(spec: MigrationSpec, entity: Entity) -> EntityPlan:
     dedup = None
     if entity.dedup is not None:
         dedup = tuple(entity.dedup.keys or entity.primary_key)
-    return EntityPlan(entity.name, tuple(plans.values()), columns, dedup)  # mapping_id order
+    rules = sorted(
+        (r for r in spec.rules if r.target.split(".")[0] == entity.name), key=lambda r: r.rule_id
+    )
+    return EntityPlan(
+        entity.name,
+        tuple(plans.values()),  # mapping_id order
+        columns,
+        tuple(_rule_plan(r) for r in rules if r.kind in ROW_RULES),
+        tuple(_rule_plan(r) for r in rules if r.kind in TABLE_RULES),
+        tuple(entity.primary_key),
+        dedup,
+        parents(entity),
+    )
+
+
+def _rule_plan(rule: QualityRule) -> RulePlan:
+    column = rule.target.split(".")[1]
+    value = f"F.col({literal(column)})"
+    allow = f"allow_null={literal(rule.allow_null)}"
+    if rule.kind == "not_null":
+        expr = f"quality.not_null({value}, {allow})"
+    elif rule.kind == "range":
+        bounds = [f"{b}={literal(rule.params[b])}" for b in RANGE_BOUNDS if b in rule.params]
+        expr = f"quality.in_range({value}, {', '.join(bounds)}, {allow})"
+    elif rule.kind == "unique":
+        expr = f"quality.unique(({literal(column)},), {allow})"
+    else:  # readiness refuses every other kind before code is generated
+        raise ValueError(f"rule {rule.rule_id}: no code for {rule.kind} rules")
+    note = f"{rule.rule_id}  {rule.kind} on {rule.target}  [{rule.severity}, {rule.origin}]"
+    return RulePlan(rule.rule_id, rule.kind, column, rule.severity, expr, comment(note))
 
 
 # --- the package ------------------------------------------------------------------------------
@@ -165,7 +211,11 @@ def _entity_plan(spec: MigrationSpec, entity: Entity) -> EntityPlan:
 
 def generate_package(spec: MigrationSpec, contract_schema: dict) -> dict[str, bytes]:
     """Every file of the package except `config.yaml`, keyed by its path in the package."""
-    entities = [_entity_plan(spec, e) for e in sorted(spec.design.entities, key=lambda e: e.name)]
+    order = build_order(spec.design.entities)
+    if order is None:  # readiness refuses this before code is generated
+        raise ValueError("entities' foreign keys form a cycle")
+    by_name = {e.name: e for e in spec.design.entities}
+    entities = [_entity_plan(spec, by_name[name]) for name in order]  # parents first
     context = {
         "spec_version": spec.spec_version,
         "origin": spec.origin,

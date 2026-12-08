@@ -1,7 +1,8 @@
 """Reconcile: per-table status, report.json and published.json. Generated; do not edit.
 
-Each table is `published` when it was written and read back, `failed` when building or
-writing it raised. A content hash covers its rows, whatever their order, leaving out volatile columns, so a
+Each table is `published` when it was written and read back with every fail-severity rule and
+the ledger invariant passing, `failed` when one tripped or building it raised, and `blocked`
+when a table it depends on did not publish. A content hash covers its rows, whatever their order, leaving out volatile columns, so a
 rerun of the same spec on the same batch gives the same hash. The run's status follows from
 its tables (ADR-0010): exit code 0 when every table published, 2 when some did, 1 when none
 did or bronze failed.
@@ -46,18 +47,20 @@ def summarize(spark: SparkSession, path: Path, table_format: str) -> dict:
     return {"row_count": count, "content_hash": digest, "preview": preview}
 
 
-def run_status(tables: dict[str, dict]) -> str:
-    statuses = [t["status"] for t in tables.values()]
-    if tables.get("bronze", {}).get("status") != "published":
+def run_status(tables: dict[str, dict], ledger: dict) -> str:
+    """ADR-0010: failed when bronze failed, the ledger could not be written or no table
+    published; published when every table did; partially published otherwise."""
+    if tables.get("bronze", {}).get("status") != "published" or ledger.get("status") == "failed":
         return "failed"
+    statuses = [t["status"] for t in tables.values()]
     if all(s == "published" for s in statuses):
         return "published"
     return "partially_published" if "published" in statuses else "failed"
 
 
-def write_reports(config: dict, run_dir: Path, tables: dict[str, dict]) -> int:
+def write_reports(config: dict, run_dir: Path, tables: dict[str, dict], ledger: dict) -> int:
     """Write report.json and published.json into the run folder; return the exit code."""
-    status = run_status(tables)
+    status = run_status(tables, ledger)
     report = {
         "run_id": config["run_id"],
         "batch_id": config["batch_id"],
@@ -65,6 +68,7 @@ def write_reports(config: dict, run_dir: Path, tables: dict[str, dict]) -> int:
         "status": status,
         "exit_code": EXIT_CODES[status],
         "tables": tables,
+        "ledger": ledger,
     }
     published = {
         name: {k: t.get(k) for k in ("status", "row_count", "content_hash", "path")}

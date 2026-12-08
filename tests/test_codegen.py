@@ -134,7 +134,7 @@ def test_a_mapping_that_cannot_execute_is_not_generated():
 
     silver = generate_package(_spec(park), SCHEMA)["silver.py"].decode()
     assert "m-002" not in silver and "m-003" not in silver
-    assert 'F.lit(None).cast("string").alias("name")' in silver
+    assert 'quality.OutputColumn("name", "string", None)' in silver
 
 
 def test_hostile_names_and_literals_reach_the_code_only_as_literals():
@@ -188,3 +188,34 @@ def test_run_config_is_yaml_holding_the_run_settings():
     assert config["sources"] == [source]
     assert config["parse_schema"] == "contract_schema.json"
     assert config["staging"] == "/ws/runs/20261208T120000Z-abc123/staging"
+
+
+def test_rules_are_generated_with_literal_params_and_a_comment():
+    silver = generate_package(_spec(), SCHEMA)["silver.py"].decode()
+    flat = " ".join(silver.split())
+    assert "# r-002 range on business.stars [quarantine, hand_written]" in flat
+    assert 'quality.in_range(F.col("stars"), min=1.0, max=5.0, allow_null=True)' in flat
+    assert 'quality.not_null(F.col("business_id"), allow_null=False)' in flat
+    assert 'primary_key=("business_id",)' in flat and 'dedup_keys=("business_id",)' in flat
+
+
+def test_entities_build_parents_first():
+    def two_entities(d):
+        entity = json.loads(json.dumps(d["design"]["entities"][0]))
+        entity["name"] = "aaa_child"
+        entity["foreign_keys"] = [
+            {
+                "name": "fk_business",
+                "columns": ["business_id"],
+                "ref_entity": "business",
+                "ref_columns": ["business_id"],
+            }
+        ]
+        d["design"]["entities"].append(entity)
+        m = json.loads(json.dumps(d["mappings"][0]))
+        m.update(mapping_id="m-100", target="aaa_child.business_id")
+        d["mappings"].append(m)
+
+    silver = generate_package(_spec(two_entities), SCHEMA)["silver.py"].decode()
+    assert 'ORDER = ("business", "aaa_child")' in silver
+    assert '"aaa_child": ("business",)' in silver
