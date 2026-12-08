@@ -61,6 +61,7 @@ BUILT = {
     "pages/runs_report.py",
     "pages/generated_code.py",
     "pages/objective.py",
+    "pages/drift.py",
 }
 
 
@@ -572,3 +573,56 @@ def test_a_framing_failure_is_shown(app, framed):
     app.button(key="frame").click().run()
     assert not app.exception
     assert "3 to 7 key questions" in app.error[0].value
+
+
+# --- Drift -------------------------------------------------------------------------------------
+
+BUSINESS = {"business_id": "a", "name": "A", "city": "Reno", "stars": 4.5, "is_open": 1}
+
+
+def _jsonl(record: dict) -> bytes:
+    return json.dumps(record).encode() + b"\n"
+
+
+def test_drift_without_an_approved_spec_says_so(app, service):
+    m = service.create_migration("drift")
+    service.register_uploads(m.migration_id, [Upload(name="a.jsonl", data=_jsonl(BUSINESS))])
+    app.switch_page("pages/drift.py").run()
+    assert not app.exception
+    assert "has none yet" in _texts(app)
+
+
+@pytest.mark.usefixtures("flat_contracts")
+def test_drift_shows_the_verdict_changes_renames_and_blocked_tables(app, service):
+    m = service.create_migration("drift")
+    first = service.register_uploads(
+        m.migration_id, [Upload(name="a.jsonl", data=_jsonl(BUSINESS))]
+    )
+    service.use_dev_spec(m.migration_id, first.batch_id)
+    renamed = {**{k: v for k, v in BUSINESS.items() if k != "stars"}, "rating_value": 4.5}
+    service.register_uploads(m.migration_id, [Upload(name="b.jsonl", data=_jsonl(renamed))])
+
+    app.switch_page("pages/drift.py").run()  # the newest batch is selected first
+
+    assert not app.exception
+    assert app.error[0].value == "The batch cannot run on the approved spec."
+    reasons, changed, renames, blocked = (d.value.to_dict("records") for d in app.dataframe)
+    changes = {r["path"]: r for r in changed}
+    assert changes["stars"]["change"] == "removed" and changes["stars"]["impact"] == "blocked"
+    assert changes["rating_value"]["impact"] == "unmapped"
+    (rename,) = renames
+    assert (rename["removed"], rename["added"]) == ("stars", "rating_value")
+    assert "business" in {r["table"] for r in blocked}
+    assert any("business" in r["reason"] for r in reasons)
+
+
+@pytest.mark.usefixtures("flat_contracts")
+def test_drift_for_the_batch_the_spec_is_pinned_to(app, service):
+    m = service.create_migration("drift")
+    first = service.register_uploads(
+        m.migration_id, [Upload(name="a.jsonl", data=_jsonl(BUSINESS))]
+    )
+    service.use_dev_spec(m.migration_id, first.batch_id)
+    app.switch_page("pages/drift.py").run()
+    assert not app.exception
+    assert "pinned to this batch" in _texts(app)
