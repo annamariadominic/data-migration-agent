@@ -6,6 +6,9 @@ batch_id is a hash of the manifest's identity (record format plus each file's re
 and sha256), so registering the same files twice returns the existing batch. A new batch is built
 in a hidden staging folder and renamed into place, so a half-registered batch is never visible.
 
+Registration also infers the batch's source contract: `infer_schema` runs as a Spark subprocess
+over the landing (ADR-0003) and writes `contract.json` before the batch becomes visible.
+
 Later reads go through `verify`: size and mtime must still match the manifest (or, with
 full_rehash, the content hash), otherwise it fails loudly.
 """
@@ -15,15 +18,22 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from dma.runtime.reader import SourceFile, read_jsonl
-from dma.service.errors import BatchFilesChanged, BatchNotFound, InvalidBatch
-from dma.service.models import Batch, BatchFile, Upload
-from dma.workspace import Workspace, sha256_file
+from dma.service.errors import (
+    BatchFilesChanged,
+    BatchNotFound,
+    ContractInferenceFailed,
+    InvalidBatch,
+)
+from dma.service.models import Batch, BatchFile, SourceContract, Upload
+from dma.workspace import CONTRACT_FILE, Workspace, sha256_file
 
 RECORD_FORMAT = "jsonl"
 DATASET_SUFFIXES = (".jsonl", ".ndjson")
@@ -133,6 +143,7 @@ def register(
         for item, stat, _ in hashed:
             if not item.copy:
                 _require_unchanged(workspace, item, stat)
+        run_infer_schema(staging / "landing", staging / CONTRACT_FILE, batch_id=batch_id)
         batch = Batch(
             migration_id=migration_id,
             batch_id=batch_id,
@@ -156,6 +167,27 @@ def load(workspace: Workspace, migration_id: str, batch_id: str) -> Batch:
     if not workspace.batch_exists(migration_id, batch_id):
         raise BatchNotFound(f"migration {migration_id!r} has no batch {batch_id!r}")
     return Batch.model_validate(workspace.read_manifest(migration_id, batch_id))
+
+
+def load_contract(workspace: Workspace, migration_id: str, batch_id: str) -> SourceContract:
+    load(workspace, migration_id, batch_id)  # BatchNotFound for an unknown batch
+    return SourceContract.model_validate(workspace.read_contract(migration_id, batch_id))
+
+
+def run_infer_schema(landing: Path, out: Path, batch_id: str) -> None:
+    """Run the infer_schema job in its own process; raise ContractInferenceFailed if it fails.
+
+    PYSPARK_PYTHON pins Spark's Python workers to this interpreter, whatever is on PATH.
+    """
+    command = [sys.executable, "-m", "dma.jobs.infer_schema"]
+    command += ["--landing", str(landing), "--out", str(out), "--batch-id", batch_id]
+    env = {**os.environ, "PYSPARK_PYTHON": sys.executable}
+    proc = subprocess.run(command, env=env, capture_output=True, text=True)
+    if proc.returncode != 0 or not out.is_file():
+        raise ContractInferenceFailed(
+            f"inferring the source contract failed (exit {proc.returncode}):\n"
+            + proc.stderr[-2000:]
+        )
 
 
 def verify(

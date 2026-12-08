@@ -36,7 +36,7 @@ mv .venv .venv.nosync && ln -s .venv.nosync .venv && chflags -R nohidden .venv.n
 | `uv run dma ui` | Starts the Streamlit app |
 | `uv run dma migration new NAME [--objective TEXT]` | Creates a migration |
 | `uv run dma migration list` | Lists migrations with their batch and run counts |
-| `uv run dma batch add MIGRATION FILES... [--copy]` | Registers JSON Lines files as a batch (referenced, or copied with `--copy`) and writes its landing |
+| `uv run dma batch add MIGRATION FILES... [--copy]` | Registers JSON Lines files as a batch (referenced, or copied with `--copy`), writes its landing and infers its source contract (a Spark subprocess) |
 | `uv run dma batch verify MIGRATION BATCH [--full-rehash]` | Checks a batch's files still match its manifest by size and mtime; `--full-rehash` also compares content hashes |
 | `uv run dma run list MIGRATION` | Lists a migration's runs |
 | `make test` | Unit and Spark tests |

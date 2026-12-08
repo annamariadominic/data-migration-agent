@@ -320,3 +320,22 @@ def test_losing_a_publish_race_returns_the_existing_batch(service, monkeypatch):
     assert second.batch_id == first.batch_id and not second.created
     batches = service.workspace.migration_dir(m.migration_id) / "batches"
     assert [p.name for p in batches.iterdir()] == [first.batch_id]
+
+
+def test_a_failed_contract_inference_leaves_nothing_behind(service, monkeypatch):
+    from dma.service import ContractInferenceFailed
+
+    def fails(*args, **kwargs):
+        raise ContractInferenceFailed("spark died")
+
+    monkeypatch.setattr("dma.service.batches.run_infer_schema", fails)
+    m = service.create_migration("no contract")
+    with pytest.raises(ContractInferenceFailed, match="spark died"):
+        service.register_uploads(m.migration_id, [Upload(name="a.jsonl", data=LINES)])
+    assert list((service.workspace.migration_dir(m.migration_id) / "batches").iterdir()) == []
+
+
+def test_every_registered_batch_has_a_contract(service):
+    m = service.create_migration("contract")
+    batch = service.register_uploads(m.migration_id, [Upload(name="a.jsonl", data=LINES)])
+    assert service.get_contract(m.migration_id, batch.batch_id).batch_id == batch.batch_id
