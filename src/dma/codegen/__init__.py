@@ -17,7 +17,7 @@ import hashlib
 import json
 import math
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -32,7 +32,7 @@ from dma.spec.operators import REGISTRY
 from dma.spec.paths import SpecPath
 
 CODE_HASH_EXCLUDES = frozenset({"config.yaml", "parse_schema.json"})
-PARSE_SCHEMA = "contract_schema.json"
+CONTRACT_SCHEMA = "contract_schema.json"  # the batch contract's Spark schema
 SPARK_PACKAGES = ("pyspark", "delta-spark", "pyyaml")
 
 _TEMPLATES = Path(__file__).parent / "templates"
@@ -144,6 +144,10 @@ def _mapping_plan(spec: MigrationSpec, mapping: Mapping) -> MappingPlan:
 
 
 def _entity_plan(spec: MigrationSpec, entity: Entity) -> EntityPlan:
+    # The one spec value written as code rather than a literal: it names `build_<entity>`.
+    # The spec's Name type allows only [a-z_][a-z0-9_]*; refuse anything else outright.
+    if not (entity.name.isidentifier() and entity.name.isascii()):
+        raise ValueError(f"entity name {entity.name!r} is not a Python identifier")
     mine = [m for m in executable_mappings(spec) if m.target.split(".")[0] == entity.name]
     plans = {m.target.split(".")[1]: _mapping_plan(spec, m) for m in mine}
     columns = tuple(
@@ -166,16 +170,15 @@ def generate_package(spec: MigrationSpec, contract_schema: dict) -> dict[str, by
         "spec_version": spec.spec_version,
         "origin": spec.origin,
         "entities": entities,
-        "parse_schema": PARSE_SCHEMA,
+        "parse_schema": CONTRACT_SCHEMA,
         "versions": {name: metadata.version(name) for name in SPARK_PACKAGES},
-        "delta_version": metadata.version("delta-spark"),
     }
     files: dict[str, bytes] = {}
     for template in sorted(p.name for p in _TEMPLATES.glob("*.j2")):
         name = template.removesuffix(".j2")
         text = _env.get_template(template).render(context)
         files[name] = (_format(name, text) if name.endswith(".py") else text).encode()
-    files[PARSE_SCHEMA] = (json.dumps(contract_schema, indent=2, sort_keys=True) + "\n").encode()
+    files[CONTRACT_SCHEMA] = (json.dumps(contract_schema, indent=2, sort_keys=True) + "\n").encode()
     for path in sorted(_RUNTIME.glob("*.py")):
         files[f"dma_runtime/{path.name}"] = path.read_bytes()
     files["dma_runtime/VERSION"] = (
@@ -207,7 +210,6 @@ class RunConfig:
     landing: str | None  # the batch's landing folder; None makes bronze rebuild it
     sources: tuple[tuple[str, str, str], ...]  # (absolute path, manifest-relative path, sha256)
     run_dir: str
-    extra: dict[str, Any] = field(default_factory=dict)
 
     @property
     def staging(self) -> str:
@@ -225,10 +227,9 @@ def render_config(config: RunConfig) -> bytes:
         "table_format": config.table_format,
         "landing": config.landing,
         "sources": [{"path": p, "relative": r, "sha256": s} for p, r, s in config.sources],
-        "parse_schema": PARSE_SCHEMA,
+        "parse_schema": CONTRACT_SCHEMA,
         "run_dir": config.run_dir,
         "staging": config.staging,
-        **config.extra,
     }
     return yaml.safe_dump(data, sort_keys=True, allow_unicode=True).encode()
 

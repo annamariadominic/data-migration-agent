@@ -15,7 +15,6 @@ outside the workspace: an id in another shape has no folder.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -28,7 +27,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from dma.runtime.reader import LANDING_COLUMNS
+from dma.runtime.reader import LANDING_COLUMNS, file_sha256
 
 LANDING_SCHEMA = pa.schema(
     [
@@ -49,7 +48,6 @@ MIGRATION_ID = re.compile(r"(?=[a-z0-9-]{1,40}-[0-9a-f]{6}\Z)[a-z0-9]+(?:-[a-z0-
 BATCH_ID = re.compile(r"[0-9a-f]{16}")
 RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}")  # UTC timestamp + short hash
 
-_HASH_CHUNK = 1 << 20
 CONTRACT_FILE = "contract.json"
 LANDING_DIR = "landing"
 LANDING_FILE = "part-00000.parquet"
@@ -73,12 +71,7 @@ def read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(_HASH_CHUNK):
-            digest.update(chunk)
-    return digest.hexdigest()
+sha256_file = file_sha256  # one implementation, shared with the vendored runtime
 
 
 class Workspace:
