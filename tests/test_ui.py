@@ -60,6 +60,7 @@ BUILT = {
     "pages/source_profile.py",
     "pages/runs_report.py",
     "pages/generated_code.py",
+    "pages/objective.py",
 }
 
 
@@ -367,3 +368,124 @@ def test_source_and_profile_reports_a_missing_contract(app, service, monkeypatch
     app.switch_page("pages/source_profile.py").run()
     assert not app.exception
     assert "no source contract" in app.error[0].value
+
+
+# --- Objective (issue #13) --------------------------------------------------------------------
+
+
+def _objective_proposal(statement):
+    return {
+        "statement": statement,
+        "use_cases": ["scan"],
+        "key_questions": ["Which city rates best?", "How many per city?", "Spread?"],
+        "critical_fields": [{"path": "stars", "reason": "ratings"}],
+        "assumptions": [f"{statement}: stars are 0-5"],
+    }
+
+
+@pytest.fixture
+def framed(service, monkeypatch):
+    """A migration with a profiled batch, and L1 answering from a script."""
+    from dma.llm import ScriptedTransport
+
+    def make(script, objective=None):
+        transport = ScriptedTransport(script)
+        monkeypatch.setattr(
+            "dma.service.core.default_transports", lambda *_: {"anthropic": transport}
+        )
+        fields = [("city", "string", False), ("id", "string", False), ("stars", "double", False)]
+        data = b'{"id": "a", "stars": 4.5, "city": "X"}\n{"id": "b", "stars": 3.0, "city": "Y"}\n'
+        m, batch = _register_with_contract(service, monkeypatch, data, fields)
+        if objective is not None:
+            path = service.workspace.migration_dir(m.migration_id) / "migration.json"
+            record = json.loads(path.read_text()) | {"objective_text": objective}
+            path.write_text(json.dumps(record))
+        return m, batch, transport
+
+    return make
+
+
+def test_objective_page_without_migrations(app):
+    app.switch_page("pages/objective.py").run()
+    assert not app.exception
+    assert "No migrations yet" in _texts(app)
+
+
+def test_the_objective_text_is_framed_edited_and_confirmed(app, service, framed):
+    m, _, transport = framed([_objective_proposal("Ratings by city")], objective="ratings by city")
+    app.switch_page("pages/objective.py").run()
+    assert app.text_area(key="objective_text").value == "ratings by city"
+    assert "No objective confirmed yet" in _texts(app)
+
+    app.button(key="frame").click().run()
+
+    assert not app.exception and not app.error
+    assert "ratings by city" in transport.requests[0].prompt
+    assert "Live" in _texts(app)
+    assert app.text_area(key="statement_0").value == "Ratings by city"
+    assert app.multiselect(key="critical_fields_0").value == ["stars"]
+    assert "Ratings by city: stars are 0-5" in app.text_area(key="assumptions_0").value
+
+    app.text_area(key="questions_0").input("Which city rates best?\nWhat is open late?").run()
+    app.multiselect(key="critical_fields_0").select("city").run()
+    app.button(key="confirm").click().run()
+
+    assert not app.exception and not app.error
+    objective = service.get_objective(m.migration_id)
+    assert objective.edited and objective.objective_version == 1
+    assert [q.text for q in objective.key_questions] == [
+        "Which city rates best?",
+        "What is open late?",
+    ]
+    assert [str(f.path) for f in objective.critical_fields] == ["stars", "city"]
+    assert "v001" in app.success[0].value
+
+
+def test_without_text_the_user_picks_one_of_three_candidates(app, service, framed):
+    answer = {"candidates": [_objective_proposal(f"Goal {n}") for n in (1, 2, 3)]}
+    m, _, _ = framed([answer])
+    app.switch_page("pages/objective.py").run()
+
+    app.button(key="frame").click().run()
+    assert not app.exception and not app.error
+    assert len(app.radio(key="candidate").options) == 3
+
+    app.radio(key="candidate").set_value(2).run()
+    assert app.text_area(key="statement_2").value == "Goal 3"
+    app.button(key="confirm").click().run()
+
+    objective = service.get_objective(m.migration_id)
+    assert objective.statement == "Goal 3" and objective.inferred and not objective.edited
+
+
+def test_a_replayed_framing_is_marked_and_the_confirmed_objective_shown(app, service, framed):
+    m, batch, _ = framed([_objective_proposal("Ratings by city")], objective="ratings")
+    (draft,) = service.frame_objective(m.migration_id, batch.batch_id, "ratings")
+    service.confirm_objective(m.migration_id, draft)
+
+    app.switch_page("pages/objective.py").run()
+    assert not app.exception
+    assert app.subheader[0].value == "Confirmed objective v001" and "Live" in _texts(app)
+    assert "Which city rates best?" in str(app.table[0].value)
+
+    app.button(key="frame").click().run()
+    assert "Replayed" in _texts(app)
+
+
+def test_an_invalid_edit_is_refused_and_nothing_is_confirmed(app, service, framed):
+    m, _, _ = framed([_objective_proposal("Ratings by city")], objective="ratings")
+    app.switch_page("pages/objective.py").run()
+    app.button(key="frame").click().run()
+    app.text_area(key="questions_0").input("").run()
+    app.button(key="confirm").click().run()
+    assert not app.exception
+    assert "not valid" in app.error[0].value
+    assert service.list_objectives(m.migration_id) == []
+
+
+def test_a_framing_failure_is_shown(app, framed):
+    framed([_objective_proposal("x") | {"key_questions": []}] * 3, objective="ratings")
+    app.switch_page("pages/objective.py").run()
+    app.button(key="frame").click().run()
+    assert not app.exception
+    assert "3 to 7 key questions" in app.error[0].value
