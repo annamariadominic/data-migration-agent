@@ -83,3 +83,19 @@ def test_run_list(config_path, service, tmp_path):
     listed = _run(config_path, "run", "list", m.migration_id)
     assert listed.exit_code == 0
     assert "20261208T100000Z-aaaa" in listed.output and "published" in listed.output
+
+
+def test_ui_starts_streamlit_with_the_config(config_path, monkeypatch):
+    calls = []
+
+    def fake_call(command, env):
+        calls.append((command, env))
+        return 0
+
+    monkeypatch.setattr("subprocess.call", fake_call)
+    result = runner.invoke(app, ["ui", "--config", str(config_path), "--port", "8600"])
+    assert result.exit_code == 0, result.output
+    ((command, env),) = calls
+    assert command[1:4] == ["-m", "streamlit", "run"]
+    assert command[4].endswith("dma/ui/app.py") and command[-2:] == ["--server.port", "8600"]
+    assert env["DMA_CONFIG"] == str(config_path.resolve())

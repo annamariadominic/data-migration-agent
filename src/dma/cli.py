@@ -90,6 +90,22 @@ def smoke(
         raise typer.Exit(1)
 
 
+@app.command()
+def ui(
+    config: ConfigOption = Path("dma.yaml"),
+    port: Annotated[int, typer.Option(help="Port to serve the app on.")] = 8501,
+) -> None:
+    """Start the Streamlit app."""
+    import os
+    import subprocess
+    import sys
+
+    app_path = Path(__file__).parent / "ui" / "app.py"
+    env = {**os.environ, "DMA_CONFIG": str(config.resolve())}
+    command = [sys.executable, "-m", "streamlit", "run", str(app_path), "--server.port", str(port)]
+    raise typer.Exit(subprocess.call(command, env=env))
+
+
 # --- migrations, batches, runs: thin wrappers over dma.service ---------------------------------
 
 

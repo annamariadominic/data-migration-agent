@@ -33,6 +33,7 @@ mv .venv .venv.nosync && ln -s .venv.nosync .venv && chflags -R nohidden .venv.n
 | `uv run dma version` | Package and runtime versions |
 | `uv run dma doctor` | Checks Python, Java, Spark, Delta, config and API keys |
 | `uv run dma smoke` | Builds the smoke package and runs it through `python run_pipeline.py` and `run.sh` |
+| `uv run dma ui` | Starts the Streamlit app |
 | `uv run dma migration new NAME [--objective TEXT]` | Creates a migration |
 | `uv run dma migration list` | Lists migrations with their batch and run counts |
 | `uv run dma batch add MIGRATION FILES... [--copy]` | Registers JSON Lines files as a batch (referenced, or copied with `--copy`) and writes its landing |
