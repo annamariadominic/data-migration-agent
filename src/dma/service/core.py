@@ -7,17 +7,24 @@ from __future__ import annotations
 
 import re
 import secrets
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+import anthropic
+import openai
+
 from dma import profile as profiler
+from dma.agent.objective import frame_objective
 from dma.config import Settings, load_config
-from dma.service import batches, runs
+from dma.llm import LLMClient, LLMError, Transport, default_transports
+from dma.service import batches, objectives, runs
 from dma.service.errors import (
+    BatchNotFound,
     InvalidBatch,
     InvalidSpec,
     MigrationNotFound,
+    ObjectiveFramingFailed,
     RunNotFound,
     SpecNotFound,
     SpecNotReady,
@@ -35,6 +42,7 @@ from dma.service.models import (
 )
 from dma.service.readiness import readiness_findings
 from dma.spec.models import MigrationSpec, Source
+from dma.spec.objective import MigrationObjective, ObjectiveDraft
 from dma.workspace import Workspace
 
 
@@ -44,9 +52,13 @@ def slugify(name: str, max_length: int = 40) -> str:
 
 
 class Service:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self, settings: Settings, transports: Mapping[str, Transport] | None = None
+    ) -> None:
+        """`transports` replaces the real provider SDKs (tests use a scripted fake)."""
         self.settings = settings
         self.workspace = Workspace(settings.config.workspace)
+        self._transports = transports
 
     # --- migrations ---------------------------------------------------------------------------
 
@@ -170,6 +182,13 @@ class Service:
         self._require(migration_id)
         return batches.load(self.workspace, migration_id, batch_id)
 
+    def latest_batch(self, migration_id: str) -> Batch:
+        """The most recently registered batch."""
+        registered = self.list_batches(migration_id)
+        if not registered:
+            raise BatchNotFound(f"migration {migration_id!r} has no batches yet")
+        return max(registered, key=lambda b: b.created_at)
+
     def get_contract(self, migration_id: str, batch_id: str) -> SourceContract:
         """The batch's source contract, inferred when it was registered."""
         self._require(migration_id)
@@ -217,6 +236,76 @@ class Service:
         """
         self._require(migration_id)
         return batches.verify(self.workspace, migration_id, batch_id, full_rehash=full_rehash)
+
+    # --- objectives -----------------------------------------------------------------------------
+
+    def frame_objective(
+        self, migration_id: str, batch_id: str, objective_text: str | None
+    ) -> tuple[ObjectiveDraft, ...]:
+        """L1 on the batch's profile: one draft for objective text, three inferred candidates
+        when the text is blank. Nothing is written but the call log and the LLM cache."""
+        profile = self.get_profile(migration_id, batch_id)
+        try:
+            return frame_objective(
+                self._llm(migration_id),
+                profile_summary=profile.summary(),
+                known_paths=[p.path for p in profile.paths],
+                objective_text=objective_text,
+                batch_id=batch_id,
+                profile_id=profile.profile_id,
+            )
+        except (LLMError, anthropic.APIError, openai.APIError) as exc:
+            raise ObjectiveFramingFailed(f"objective framing failed: {exc}") from exc
+
+    def confirm_objective(
+        self,
+        migration_id: str,
+        draft: ObjectiveDraft,
+        *,
+        edited: bool = False,
+        confirmed_by: str = "user",
+    ) -> MigrationObjective:
+        """The objective gate: write `draft` as the next immutable objective version. Its
+        critical fields must be paths of the batch it was framed on."""
+        self._require(migration_id)
+        contract = (
+            batches.load_contract(self.workspace, migration_id, draft.framing.batch_id)
+            if draft.framing is not None
+            else None
+        )
+        return objectives.confirm(
+            self.workspace,
+            migration_id,
+            draft,
+            contract,
+            edited=edited,
+            confirmed_by=confirmed_by,
+        )
+
+    def get_objective(self, migration_id: str, version: int | None = None) -> MigrationObjective:
+        """A confirmed objective version; the latest when `version` is None."""
+        self._require(migration_id)
+        return objectives.load(self.workspace, migration_id, version)
+
+    def list_objectives(self, migration_id: str) -> list[MigrationObjective]:
+        self._require(migration_id)
+        return [
+            objectives.load(self.workspace, migration_id, v)
+            for v in self.workspace.list_objective_versions(migration_id)
+        ]
+
+    def _llm(self, migration_id: str) -> LLMClient:
+        secrets_ = self.settings.secrets
+        transports = self._transports or default_transports(
+            secrets_.anthropic_api_key.get_secret_value() if secrets_.anthropic_api_key else None,
+            secrets_.openai_api_key.get_secret_value() if secrets_.openai_api_key else None,
+        )
+        return LLMClient(
+            self.settings.config,
+            workspace=self.workspace,
+            migration_id=migration_id,
+            transports=transports,
+        )
 
     # --- specs ----------------------------------------------------------------------------------
 
@@ -333,6 +422,8 @@ class Service:
 
 
 def open_service(
-    config_path: Path | str = "dma.yaml", env_file: Path | str | None = ".env"
+    config_path: Path | str = "dma.yaml",
+    env_file: Path | str | None = ".env",
+    transports: Mapping[str, Transport] | None = None,
 ) -> Service:
-    return Service(load_config(config_path, env_file=env_file))
+    return Service(load_config(config_path, env_file=env_file), transports=transports)
