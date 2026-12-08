@@ -59,15 +59,32 @@ def is_transient(exc: BaseException) -> bool:
     return False
 
 
-def with_retries(send: Callable[[], R], sleep: Callable[[float], None]) -> R:
+def with_retries(request_fn: Callable[[], R], sleep: Callable[[float], None]) -> R:
     for attempt in range(RETRIES + 1):
         try:
-            return send()
+            return request_fn()
         except Exception as exc:
             if attempt == RETRIES or not is_transient(exc):
                 raise
             sleep(BACKOFF_SECONDS * 2**attempt)
     raise AssertionError("unreachable")
+
+
+# Raised inside the SDKs' own parse helpers when the answer is not a valid output model.
+_SDK_INVALID_OUTPUT = (
+    ValidationError,
+    openai.LengthFinishReasonError,
+    openai.ContentFilterFinishReasonError,
+)
+
+
+def send(request_fn: Callable[[], R], sleep: Callable[[float], None], where: str) -> R:
+    """One SDK request with transport retries; an answer the SDK itself could not parse into
+    the output model becomes `LLMOutputInvalid`, like one `_validate` rejects."""
+    try:
+        return with_retries(request_fn, sleep)
+    except _SDK_INVALID_OUTPUT as exc:
+        raise LLMOutputInvalid(f"{where}: {type(exc).__name__}: {exc}") from exc
 
 
 def _validate(output_model: type[LLMOutput], value: Any, where: str) -> LLMOutput:
@@ -104,9 +121,10 @@ class AnthropicTransport:
         if request.model in self._forced_tool_models:
             return self._forced_tool(request, common)
         try:
-            message = with_retries(
+            message = send(
                 lambda: self.client.messages.parse(**common, output_format=request.output_model),
                 self.sleep,
+                "anthropic",
             )
         except anthropic.BadRequestError as refused:
             try:
@@ -124,11 +142,12 @@ class AnthropicTransport:
             "description": f"Return the answer as {request.output_model.__name__}.",
             "input_schema": request.output_model.model_json_schema(),
         }
-        message = with_retries(
+        message = send(
             lambda: self.client.messages.create(
                 **common, tools=[tool], tool_choice={"type": "tool", "name": _TOOL_NAME}
             ),
             self.sleep,
+            "anthropic forced tool",
         )
         tool_input = next(
             (block.input for block in message.content if block.type == "tool_use"), None
@@ -161,7 +180,7 @@ class OpenAITransport:
             kwargs["max_output_tokens"] = request.max_tokens
         if request.temperature is not None:
             kwargs["temperature"] = request.temperature
-        response = with_retries(lambda: self.client.responses.parse(**kwargs), self.sleep)
+        response = send(lambda: self.client.responses.parse(**kwargs), self.sleep, "openai")
         return Completion(
             output=_validate(request.output_model, response.output_parsed, "openai"),
             resolved_model=response.model,

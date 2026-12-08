@@ -7,6 +7,7 @@ import anthropic
 import httpx2 as httpx
 import openai
 import pytest
+from pydantic import ValidationError
 
 from dma.llm import LLMOutput, LLMOutputInvalid
 from dma.llm.adapters import AnthropicTransport, OpenAITransport, Request
@@ -209,3 +210,31 @@ def test_a_bad_request_the_fallback_cannot_fix_raises_the_original_and_is_not_re
 
     assert transport.parse(REQUEST).output.city == "Paris"  # native parse is still tried
     assert len(sdk.parse_calls) == 2
+
+
+def _validation_error():
+    try:
+        Capital.model_validate({"town": "P"})
+    except ValidationError as exc:
+        return exc
+    raise AssertionError("expected a ValidationError")
+
+
+@pytest.mark.unit
+def test_an_sdk_side_validation_failure_is_an_invalid_output_for_both_providers():
+    anthropic_sdk = StubAnthropic(parse=[_validation_error()])
+    openai_sdk = StubOpenAI([_validation_error()])
+
+    with pytest.raises(LLMOutputInvalid):
+        AnthropicTransport(anthropic_sdk, sleep=no_sleep).parse(REQUEST)
+    with pytest.raises(LLMOutputInvalid):
+        OpenAITransport(openai_sdk, sleep=no_sleep).parse(REQUEST)
+    assert len(anthropic_sdk.parse_calls) == len(openai_sdk.calls) == 1  # not retried
+
+
+@pytest.mark.unit
+def test_an_openai_answer_cut_off_by_the_token_limit_is_an_invalid_output():
+    sdk = StubOpenAI([openai.LengthFinishReasonError(completion=SimpleNamespace(usage=None))])
+
+    with pytest.raises(LLMOutputInvalid, match="Length"):
+        OpenAITransport(sdk, sleep=no_sleep).parse(REQUEST)
