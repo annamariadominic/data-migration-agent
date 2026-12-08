@@ -1,0 +1,553 @@
+{
+  "change_log": [
+    {
+      "approval_ids": [],
+      "spec_version": 1,
+      "summary": "Hand-written nested spec: orders and their exploded items."
+    }
+  ],
+  "design": {
+    "design_version": 1,
+    "entities": [
+      {
+        "columns": [
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "order_id",
+            "nullable": false,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "status",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "created_at",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "timestamp"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "ship_line",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "post_code",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "source_system",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "score",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "double"
+          }
+        ],
+        "dedup": {
+          "keep": "first_by_src_ordinal",
+          "keys": null
+        },
+        "description": "One row per order.",
+        "foreign_keys": [],
+        "grain": "one row per order id",
+        "name": "order",
+        "primary_key": [
+          "order_id"
+        ],
+        "row_source": {
+          "kind": "root"
+        }
+      },
+      {
+        "columns": [
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "order_id",
+            "nullable": false,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "sku",
+            "nullable": false,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "sku_number",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "bigint"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "qty",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "bigint"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "unit_price",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "double"
+          }
+        ],
+        "dedup": {
+          "keep": "first_by_src_ordinal",
+          "keys": null
+        },
+        "description": "One row per item of an order.",
+        "foreign_keys": [
+          {
+            "columns": [
+              "order_id"
+            ],
+            "name": "fk_order",
+            "ref_columns": [
+              "order_id"
+            ],
+            "ref_entity": "order"
+          }
+        ],
+        "grain": "one row per order id and sku",
+        "name": "order_item",
+        "primary_key": [
+          "order_id",
+          "sku"
+        ],
+        "row_source": {
+          "kind": "explode",
+          "path": "items[]"
+        }
+      }
+    ],
+    "gold": [],
+    "rejected_gold": [],
+    "unanswered_questions": [],
+    "validation": null
+  },
+  "mappings": [
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-001",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "id"
+      ],
+      "target": "order.order_id",
+      "transform": [
+        {
+          "op": "trim"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-002",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "`Status`"
+      ],
+      "target": "order.status",
+      "transform": [
+        {
+          "mapping": {
+            "ACTIVE": "active",
+            "PAUSED": "paused"
+          },
+          "op": "map_values"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-003",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "meta.`created-at`"
+      ],
+      "target": "order.created_at",
+      "transform": [
+        {
+          "formats": [
+            "yyyy-MM-dd'T'HH:mm:ssX"
+          ],
+          "op": "parse_timestamp"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-004",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "`ship-to`.line2",
+        "`ship-to`.line1"
+      ],
+      "target": "order.ship_line",
+      "transform": [
+        {
+          "op": "coalesce"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-005",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "`ship-to`.`post-code`"
+      ],
+      "target": "order.post_code",
+      "transform": [],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-006",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "meta"
+      ],
+      "target": "order.source_system",
+      "transform": [
+        {
+          "op": "get_field",
+          "path": [
+            "source",
+            "system"
+          ]
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-007",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "v2_score"
+      ],
+      "target": "order.score",
+      "transform": [],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-008",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "id"
+      ],
+      "target": "order_item.order_id",
+      "transform": [
+        {
+          "op": "trim"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-009",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "@elem.sku"
+      ],
+      "target": "order_item.sku",
+      "transform": [],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-010",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "@elem.sku"
+      ],
+      "target": "order_item.sku_number",
+      "transform": [
+        {
+          "op": "regex_extract",
+          "pattern": "^SKU-(\\d+)$"
+        },
+        {
+          "op": "cast",
+          "to": "bigint"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-011",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "@elem.qty"
+      ],
+      "target": "order_item.qty",
+      "transform": [],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-012",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "@elem.unit_price"
+      ],
+      "target": "order_item.unit_price",
+      "transform": [],
+      "unsupported": null
+    }
+  ],
+  "model_version": 1,
+  "objective_ref": null,
+  "origin": "hand_written",
+  "parent_version": null,
+  "rules": [
+    {
+      "allow_null": false,
+      "kind": "not_null",
+      "origin": "hand_written",
+      "params": {},
+      "rationale": "an order without an id cannot be loaded",
+      "rule_id": "r-001",
+      "severity": "quarantine",
+      "target": "order.order_id"
+    },
+    {
+      "allow_null": true,
+      "kind": "accepted_values",
+      "origin": "hand_written",
+      "params": {
+        "values": [
+          "active",
+          "paused"
+        ]
+      },
+      "rationale": "the source has two order states",
+      "rule_id": "r-002",
+      "severity": "quarantine",
+      "target": "order.status"
+    },
+    {
+      "allow_null": true,
+      "kind": "regex",
+      "origin": "hand_written",
+      "params": {
+        "pattern": "SKU-\\d{3}"
+      },
+      "rationale": "skus are SKU- and three digits",
+      "rule_id": "r-003",
+      "severity": "quarantine",
+      "target": "order_item.sku"
+    },
+    {
+      "allow_null": true,
+      "kind": "range",
+      "origin": "hand_written",
+      "params": {
+        "max": 3,
+        "min": 1
+      },
+      "rationale": "a line above three units needs manual approval",
+      "rule_id": "r-004",
+      "severity": "quarantine",
+      "target": "order_item.qty"
+    }
+  ],
+  "source": {
+    "contract_id": "unpinned",
+    "record_format": "jsonl",
+    "schema_fingerprint": "unpinned",
+    "source_id": "unpinned"
+  },
+  "source_dispositions": [
+    {
+      "path": "status",
+      "reason": "a lower-case duplicate of Status",
+      "status": "excluded"
+    },
+    {
+      "path": "`3d_model`",
+      "reason": "not needed downstream",
+      "status": "excluded"
+    },
+    {
+      "path": "legacy_code",
+      "reason": "always null",
+      "status": "excluded"
+    },
+    {
+      "path": "notes",
+      "reason": "always null",
+      "status": "excluded"
+    },
+    {
+      "path": "items[].tags",
+      "reason": "a nested explode comes later",
+      "status": "unsupported"
+    }
+  ],
+  "spec_version": 1,
+  "status": "approved"
+}

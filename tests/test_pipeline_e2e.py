@@ -329,3 +329,129 @@ def test_unusual_field_names_reach_the_right_columns(tmp_path):
     (row,) = report.tables["business"].preview
     assert {c: row[c] for c in ODD_KEYS.values()} == {c: f"v:{k}" for k, c in ODD_KEYS.items()}
     assert row["business_id"] == "b1" and row["_ingest_id"] != "v:_ingest_id"
+
+
+# --- nested and embedded data (#18) ------------------------------------------------------------
+
+ORDERS = REPO / "examples" / "fixtures" / "generic_nested_20.jsonl"
+ORDERS_SPEC = REPO / "examples" / "specs" / "orders_nested_dev.json"
+ATTRIBUTES_SPEC = REPO / "examples" / "specs" / "business_attributes_dev.json"
+
+
+@pytest.fixture(scope="module")
+def orders(tmp_path_factory):
+    from dma.service import open_service
+
+    root = tmp_path_factory.mktemp("orders")
+    service = open_service(_config(root, dev_spec=ORDERS_SPEC), env_file=None)
+    migration, _, run = _run(service, ORDERS)
+    assert run.status == "published", run.error
+    report = service.get_report(migration.migration_id, run.run_id)
+    assert report is not None
+    return report
+
+
+def _rows(spark, path: str | None) -> list:
+    from dma.runtime.io import read_table
+
+    assert path is not None
+    return read_table(spark, path, "delta").collect()
+
+
+def test_orders_publish_one_item_row_per_array_element(orders, spark):
+    item = orders.tables["order_item"]
+    assert orders.tables["order"].status == item.status == "published"
+    # 18 items in 12 orders; the 7 lines above three units are quarantined by r-004
+    assert item.quarantine is not None
+    assert (item.row_count, item.quarantine.row_count) == (11, 7)
+    assert item.quarantine.reasons == {"r-004": 7}
+
+    rows = {(r["order_id"], r["sku"]): r for r in _rows(spark, item.path)}
+    first = rows[("gen_0006", "SKU-897")]
+    assert (first["sku_number"], first["qty"], first["unit_price"]) == (897, 3, 57.5)
+    assert (first["_src_pos"], rows[("gen_0006", "SKU-466")]["_src_pos"]) == (0, 2)
+
+
+def test_order_columns_come_from_nested_and_mixed_case_fields(orders, spark):
+    rows = {r["order_id"]: r for r in _rows(spark, orders.tables["order"].path)}
+    assert len(rows) == 20
+    assert {r["status"] for r in rows.values()} == {"active", "paused"}  # mapped from Status
+    seven = rows["gen_0007"]
+    assert seven["ship_line"] == "9 Elm Rd"  # line2 is null, so coalesce falls back to line1
+    assert rows["gen_0001"]["ship_line"] == "Unit 4"
+    assert (seven["post_code"], seven["source_system"]) == ("79775", "pos")
+    assert seven["created_at"].strftime("%Y-%m-%d") == "2026-08-15"
+
+
+def test_the_item_ledger_expects_nothing_from_null_and_empty_arrays(orders, spark):
+    assert orders.ledger is not None
+    ledger = [r for r in _rows(spark, orders.ledger.path) if r["target_table"] == "order_item"]
+    order_of = {
+        r["_ingest_id"]: json.loads(r["_raw"])["id"]
+        for r in _rows(spark, orders.tables["bronze"].path)
+    }
+    by_order = {order_of[r["ingest_id"]]: r for r in ledger}
+    assert len(by_order) == 20
+
+    for order in ("gen_0001", "gen_0007", "gen_0014"):  # [], null, null
+        assert (by_order[order]["expected_rows"], by_order[order]["outcome"]) == (
+            0,
+            "none_expected",
+        ), order
+    mixed = by_order["gen_0006"]
+    assert (mixed["expected_rows"], mixed["loaded_rows"], mixed["quarantined_rows"]) == (3, 2, 1)
+    assert mixed["outcome"] == "mixed"
+    assert by_order["gen_0015"]["outcome"] == "all_quarantined"
+    assert by_order["gen_0003"]["outcome"] == "all_loaded"
+
+
+def test_a_child_is_blocked_when_its_parent_does_not_publish(tmp_path):
+    from dma.service import open_service
+
+    spec = json.loads(ORDERS_SPEC.read_text())
+    status = next(r for r in spec["rules"] if r["rule_id"] == "r-002")
+    status.update(params={"values": ["active"]}, severity="fail")
+    spec_path = tmp_path / "strict_status.json"
+    spec_path.write_text(json.dumps(spec))
+
+    service = open_service(_config(tmp_path / "svc", dev_spec=spec_path), env_file=None)
+    migration, _, run = _run(service, ORDERS)
+
+    assert run.status == "failed", run.error
+    report = service.get_report(migration.migration_id, run.run_id)
+    assert report is not None
+    parent, child = report.tables["order"], report.tables["order_item"]
+    assert parent.status == "failed" and parent.reason is not None and "r-002" in parent.reason
+    assert child.status == "blocked"
+    assert child.reason == "order did not publish; not processed: 20 records"
+
+
+def test_python_literal_attributes_run_standalone_from_another_folder(tmp_path, spark):
+    from dma.service import open_service
+
+    service = open_service(_config(tmp_path / "svc", dev_spec=ATTRIBUTES_SPEC), env_file=None)
+    migration, _, run = _run(service, FIXTURE)
+    assert run.status == "published", run.error
+    first = service.get_report(migration.migration_id, run.run_id)
+    assert first is not None
+
+    rows = {r["business_id"]: r for r in _rows(spark, first.tables["business"].path)}
+    parked = rows["fx_biz_0006"]  # WiFi u'no'; {'garage': True, ..., 'lot': False}
+    assert (parked["wifi"], parked["parking_garage"], parked["parking_lot"]) == ("no", True, False)
+    assert parked["_unknown_keys"] == [
+        "m-004:street",
+        "m-004:validated",
+        "m-005:street",
+        "m-005:validated",
+    ]
+    assert rows["fx_biz_0040"]["wifi"] is None  # the literal None
+    assert (first.tables["business_category"].row_count or 0) > 0
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    package = service.workspace.run_dir(migration.migration_id, run.run_id) / "generated"
+    code, report, stderr = _rerun(package, tmp_path / "again", cwd=elsewhere)
+
+    assert code == 0, stderr
+    for name in ("bronze", "business", "business_category"):
+        assert report["tables"][name]["content_hash"] == first.tables[name].content_hash
