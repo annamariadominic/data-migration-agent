@@ -52,15 +52,15 @@ def _dead_pid():
 
 @pytest.fixture
 def no_spawn(monkeypatch):
-    """Detached jobs that never start: the launcher returns a live PID (this process) and the
-    job stays queued, as if its runner were still busy."""
+    """Detached jobs whose runner is still busy: the launcher returns a live PID (this
+    process) and the job stays queued."""
     monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: os.getpid())
 
 
-def test_a_job_runs_inline_and_records_its_result(service, migration):
+def test_a_job_records_its_result_and_log(service, migration, inline_jobs):
     mid, batch = migration([proposal("Ratings by city")])
 
-    job = service.start_frame_objective(mid, batch, "ratings", detach=False)
+    job = service.start_frame_objective(mid, batch, "ratings")
 
     assert job.status == "succeeded" and job.error is None
     assert job.started_at is not None and job.finished_at is not None
@@ -71,12 +71,12 @@ def test_a_job_runs_inline_and_records_its_result(service, migration):
     assert "frame_objective" in log and "succeeded" in log
 
 
-def test_a_failed_job_records_the_error(service, migration, monkeypatch):
+def test_a_failed_job_records_the_error(service, migration, monkeypatch, inline_jobs):
     mid, batch = migration()
     keyless = default_transports(None, None)  # L1 fails: a live call with no API key
     monkeypatch.setattr("dma.service.core.default_transports", lambda *_: keyless)
 
-    job = service.start_frame_objective(mid, batch, "ratings", detach=False)
+    job = service.start_frame_objective(mid, batch, "ratings")
 
     assert job.status == "failed"
     assert "objective framing failed" in job.error
@@ -95,33 +95,51 @@ def test_a_second_job_is_refused_while_one_runs(service, migration, no_spawn):
     assert service.get_job(mid, first.job_id).status == "queued"
 
 
-def test_a_dead_runner_frees_the_lock_and_fails_its_job(service, migration, monkeypatch):
+def _runner_dies(service, mid, job_id):
+    service.workspace.write_job_pid(mid, job_id, _dead_pid())
+
+
+def test_a_dead_runner_frees_the_lock_and_fails_its_job(service, migration, monkeypatch, request):
     mid, batch = migration([proposal("Ratings by city")])
-    dead = _dead_pid()
-    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: dead)
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: os.getpid())
     stale = service.start_frame_objective(mid, batch, "ratings")
-    monkeypatch.undo()
-    mid_transport = ScriptedTransport([proposal("Ratings by city")])
-    monkeypatch.setattr(
-        "dma.service.core.default_transports", lambda *_: {"anthropic": mid_transport}
-    )
+    _runner_dies(service, mid, stale.job_id)
+    request.getfixturevalue("inline_jobs")
 
-    fresh = service.start_frame_objective(mid, batch, "ratings", detach=False)
+    fresh = service.start_frame_objective(mid, batch, "ratings")
 
-    old = service.get_job(mid, stale.job_id)
-    assert old.status == "failed" and old.error == "process died"
+    old = service.workspace.read_job(mid, stale.job_id)
+    assert old["status"] == "failed" and old["error"] == "process died"
     assert fresh.status == "succeeded"
 
 
-def test_polling_a_job_whose_runner_died_reports_it_failed(service, migration, monkeypatch):
+def test_polling_a_job_whose_runner_died_reports_it_failed(service, migration, no_spawn):
     mid, batch = migration()
-    dead = _dead_pid()
-    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: dead)
     job = service.start_frame_objective(mid, batch, "ratings")
+    _runner_dies(service, mid, job.job_id)
 
     polled = service.get_job(mid, job.job_id)
 
     assert polled.status == "failed" and polled.error == "process died"
+    assert "process died" in service.job_log(mid, job.job_id)
+    assert service.active_job(mid) is None
+
+
+def test_a_refused_start_leaves_no_job_behind(service, migration, no_spawn):
+    mid, batch = migration()
+    first = service.start_frame_objective(mid, batch, "ratings")
+    with pytest.raises(JobRunning):
+        service.start_frame_objective(mid, batch, "ratings")
+    assert [j.job_id for j in service.list_jobs(mid)] == [first.job_id]
+
+
+def test_a_runner_that_never_started_is_reported_failed(service, migration, monkeypatch):
+    mid, batch = migration()
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: _dead_pid())
+
+    job = service.start_frame_objective(mid, batch, "ratings")
+
+    assert job.status == "failed" and job.error == "process died"
     assert service.active_job(mid) is None
 
 
@@ -139,14 +157,14 @@ def test_job_status_is_written_atomically(service, migration, no_spawn, monkeypa
         service.workspace.write_job(mid, job.job_id, {"status": "running"})
 
     assert (jobs_dir / f"{job.job_id}.json").read_text() == before
-    assert sorted(p.name for p in jobs_dir.iterdir()) == [f"{job.job_id}.json", f"{job.job_id}.log"]
+    assert not [p.name for p in jobs_dir.iterdir() if p.suffix == ".tmp"]
     assert json.loads(before)["status"] == "queued"
 
 
-def test_jobs_are_listed_newest_first(service, migration):
+def test_jobs_are_listed_newest_first(service, migration, inline_jobs):
     mid, batch = migration([proposal("One"), proposal("Two")])
-    first = service.start_frame_objective(mid, batch, "one", detach=False)
-    second = service.start_frame_objective(mid, batch, "two", detach=False)
+    first = service.start_frame_objective(mid, batch, "one")
+    second = service.start_frame_objective(mid, batch, "two")
 
     assert [j.job_id for j in service.list_jobs(mid)] == sorted(
         [first.job_id, second.job_id], reverse=True

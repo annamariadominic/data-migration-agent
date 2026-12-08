@@ -10,6 +10,7 @@ import secrets
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from dma import profile as profiler
 from dma.agent.objective import frame_objective
@@ -23,6 +24,7 @@ from dma.service.errors import (
     MigrationNotFound,
     ObjectiveFramingFailed,
     RunNotFound,
+    ServiceError,
     SpecNotFound,
     SpecNotReady,
 )
@@ -30,6 +32,7 @@ from dma.service.models import (
     Batch,
     Dataset,
     Job,
+    JobKind,
     Migration,
     MigrationSummary,
     Profile,
@@ -293,28 +296,22 @@ class Service:
         ]
 
     def start_frame_objective(
-        self,
-        migration_id: str,
-        batch_id: str,
-        objective_text: str | None,
-        *,
-        detach: bool = True,
+        self, migration_id: str, batch_id: str, objective_text: str | None
     ) -> Job:
-        """`frame_objective` as a job: detached by default, or run here with detach=False.
-        Its result is read with `objective_drafts`. Raises JobRunning while the migration
-        has another job running."""
+        """`frame_objective` as a detached job; its drafts are read with `objective_drafts`
+        once it has succeeded. Raises JobRunning while the migration has a job running."""
         self.get_batch(migration_id, batch_id)  # fail now, not in the job, for a bad id
         params = {
             "migration_id": migration_id,
             "batch_id": batch_id,
             "objective_text": objective_text,
         }
-        return jobs.start(self, migration_id, "frame_objective", params, detach=detach)
+        return self.start_job(migration_id, "frame_objective", params)
 
     def objective_drafts(self, job: Job) -> tuple[ObjectiveDraft, ...]:
         """The drafts a succeeded frame_objective job proposed."""
         if job.kind != "frame_objective" or job.status != "succeeded":
-            raise ValueError(f"job {job.job_id} is a {job.status} {job.kind} job")
+            raise ServiceError(f"job {job.job_id} is a {job.status} {job.kind} job")
         return tuple(ObjectiveDraft.model_validate(d) for d in job.result)
 
     def _llm(self, migration_id: str) -> LLMClient:
@@ -335,6 +332,12 @@ class Service:
         )
 
     # --- jobs ---------------------------------------------------------------------------------
+
+    def start_job(self, migration_id: str, kind: JobKind, params: dict[str, Any]) -> Job:
+        """Start a long stage as a detached job of the migration (ADR-0013): one at a time,
+        so this raises JobRunning while another job of the migration is alive."""
+        self._require(migration_id)
+        return jobs.start(self, migration_id, kind, params)
 
     def get_job(self, migration_id: str, job_id: str) -> Job:
         """A job's status. A job whose process died is reported failed ("process died")."""

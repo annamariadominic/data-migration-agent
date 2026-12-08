@@ -211,34 +211,62 @@ class Workspace:
         path = self.job_log_path(migration_id, job_id)
         return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
-    def create_lock(self, migration_id: str, record: dict) -> bool:
-        """Take the migration's lock: written whole, and only if no lock exists (False)."""
-        text = json.dumps(record, sort_keys=True) + "\n"
+    def remove_job(self, migration_id: str, job_id: str) -> None:
+        """Delete a job that never took the lock (its start was refused)."""
+        for path in (self.job_path(migration_id, job_id), self.job_pid_path(migration_id, job_id)):
+            path.unlink(missing_ok=True)
+
+    def job_pid_path(self, migration_id: str, job_id: str) -> Path:
+        return self.job_path(migration_id, job_id).with_suffix(".pid")
+
+    def write_job_pid(self, migration_id: str, job_id: str, pid: int) -> None:
+        """The PID of the process that runs the job; only ever about this one job."""
+        write_json(self.job_pid_path(migration_id, job_id), pid)
+
+    def read_job_pid(self, migration_id: str, job_id: str) -> int | None:
         try:
-            write_new(self.migration_dir(migration_id) / LOCK_FILE, text)
+            pid = read_json(self.job_pid_path(migration_id, job_id))
+        except (FileNotFoundError, ValueError):
+            return None
+        return pid if isinstance(pid, int) and not isinstance(pid, bool) else None
+
+    def create_lock(self, migration_id: str, job_id: str) -> bool:
+        """Take the migration's lock for `job_id`: written whole, and only if no lock exists
+        (False)."""
+        try:
+            write_new(self.migration_dir(migration_id) / LOCK_FILE, job_id + "\n")
         except FileExistsError:
             return False
         return True
 
-    def replace_lock(self, migration_id: str, record: dict) -> None:
-        write_json(self.migration_dir(migration_id) / LOCK_FILE, record)
-
-    def read_lock(self, migration_id: str) -> dict | None:
-        """The lock's record; None when there is none. A lock that does not parse reads as
-        an empty record, which holds no job."""
+    def read_lock(self, migration_id: str) -> str | None:
+        """The job id the lock holds ("" for a lock that names no job); None when unlocked."""
         try:
-            record = read_json(self.migration_dir(migration_id) / LOCK_FILE)
+            text = (self.migration_dir(migration_id) / LOCK_FILE).read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
-        except ValueError:
-            return {}
-        return record if isinstance(record, dict) else {}
+        job_id = text.strip()
+        return job_id if _is_id(job_id, JOB_ID) else ""
 
-    def remove_lock(self, migration_id: str, job_id: str | None) -> None:
-        """Release the lock if it is still held for `job_id` (None: a lock that holds no job)."""
-        lock = self.read_lock(migration_id)
-        if lock is not None and lock.get("job_id") == job_id:
-            (self.migration_dir(migration_id) / LOCK_FILE).unlink(missing_ok=True)
+    def remove_lock(self, migration_id: str, job_id: str) -> None:
+        """Release the lock if it still holds `job_id` ("" for a lock that names no job).
+
+        The lock is first renamed aside, which only one process can do, then checked: a lock
+        some other job took meanwhile is put back, so it is never deleted by mistake."""
+        lock = self.migration_dir(migration_id) / LOCK_FILE
+        aside = lock.with_name(f".{LOCK_FILE}.{os.getpid()}.{threading.get_ident()}")
+        try:
+            os.rename(lock, aside)
+        except FileNotFoundError:
+            return
+        held = aside.read_text(encoding="utf-8").strip()
+        held = held if _is_id(held, JOB_ID) else ""
+        if held != job_id:
+            try:
+                os.link(aside, lock)  # put it back, unless a new lock was taken meanwhile
+            except FileExistsError:
+                pass
+        aside.unlink()
 
     # --- runs ---------------------------------------------------------------------------------
 

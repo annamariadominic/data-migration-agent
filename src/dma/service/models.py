@@ -212,6 +212,7 @@ class Upload(_Model):
 
 
 JobStatus = Literal["queued", "running", "succeeded", "failed"]
+JobKind = Literal["frame_objective"]  # one per entry of service.jobs.KINDS
 
 
 class Job(_Model):
@@ -222,7 +223,7 @@ class Job(_Model):
 
     job_id: str
     migration_id: str
-    kind: str
+    kind: JobKind
     params: dict[str, Any]
     status: JobStatus
     created_at: datetime
