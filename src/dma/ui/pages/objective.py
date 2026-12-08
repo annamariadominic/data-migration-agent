@@ -81,17 +81,55 @@ text = st.text_area(
     key=f"objective_text_{migration_id}",
     help="Leave empty and L1 proposes three candidates to pick from.",
 )
-drafts_key = f"objective_drafts:{migration_id}:{batch_id}"
+
+
+def _drafts_key(migration_id: str, batch: str) -> str:
+    return f"objective_drafts:{migration_id}:{batch}"
+
+
+drafts_key = _drafts_key(migration_id, batch_id)
 generation_key = f"{drafts_key}:generation"
-if st.button("Frame objective", key="frame", type="primary"):
-    try:
-        with st.spinner("Framing the objective (L1)..."):
-            st.session_state[drafts_key] = service.frame_objective(migration_id, batch_id, text)
+# L1 runs as a detached job (ADR-0013), so it survives reruns and reloads: the page polls it.
+# A job someone else started (another tab, `dma objective frame --detach`) is followed too.
+job_key = f"objective_job:{migration_id}"
+active = service.active_job(migration_id)
+if active is not None and active.kind == "frame_objective":
+    st.session_state[job_key] = active.job_id
+
+
+@st.fragment(run_every=2)
+def _poll(migration_id: str, job_id: str) -> None:
+    job = service.get_job(migration_id, job_id)
+    if not job.done:
+        st.info(f"Framing the objective (L1) as job {job.job_id}: {job.status}...")
+        return
+    st.session_state.pop(f"objective_job:{migration_id}", None)
+    if job.status == "succeeded":
+        drafts_of = _drafts_key(migration_id, job.params["batch_id"])
+        st.session_state[drafts_of] = service.objective_drafts(job)
         # New editor widgets for every framing, so edits to the last proposal never carry over.
-        st.session_state[generation_key] = st.session_state.get(generation_key, 0) + 1
+        st.session_state[f"{drafts_of}:generation"] = (
+            st.session_state.get(f"{drafts_of}:generation", 0) + 1
+        )
+    else:
+        st.session_state.pop(_drafts_key(migration_id, job.params["batch_id"]), None)
+        st.session_state["objective_job_error"] = job.error
+    st.rerun()
+
+
+if st.button("Frame objective", key="frame", type="primary", disabled=job_key in st.session_state):
+    try:
+        job = service.start_frame_objective(migration_id, batch_id, text)
     except ServiceError as error:
-        st.session_state.pop(drafts_key, None)
         st.error(str(error))
+    else:
+        st.session_state[job_key] = job.job_id
+        st.rerun()  # draw the page again with the button disabled while the job runs
+if error := st.session_state.pop("objective_job_error", None):
+    st.error(error)
+if job_key in st.session_state:
+    _poll(migration_id, st.session_state[job_key])
+    st.stop()
 
 drafts: tuple[ObjectiveDraft, ...] = st.session_state.get(drafts_key) or ()
 if not drafts:

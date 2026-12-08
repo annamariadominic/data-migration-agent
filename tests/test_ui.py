@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -427,6 +428,7 @@ def framed(service, monkeypatch):
         monkeypatch.setattr(
             "dma.service.core.default_transports", lambda *_: {"anthropic": transport}
         )
+        monkeypatch.setattr("dma.service.jobs.spawn_runner", _inline_runner)
         fields = [("city", "string", False), ("id", "string", False), ("stars", "double", False)]
         data = b'{"id": "a", "stars": 4.5, "city": "X"}\n{"id": "b", "stars": 3.0, "city": "Y"}\n'
         m, batch = _register_with_contract(service, monkeypatch, data, fields)
@@ -437,6 +439,15 @@ def framed(service, monkeypatch):
         return m, batch, transport
 
     return make
+
+
+def _inline_runner(settings, migration_id, job_id):
+    """The detached runner, run here, so the scripted transport answers: a framing job has
+    ended by the time the page polls it."""
+    from dma.service import Service
+
+    Service(settings).run_job(migration_id, job_id)
+    return os.getpid()
 
 
 def _editor(widgets, label):
@@ -572,3 +583,37 @@ def test_a_framing_failure_is_shown(app, framed):
     app.button(key="frame").click().run()
     assert not app.exception
     assert "3 to 7 key questions" in app.error[0].value
+
+
+def test_framing_runs_as_a_job_the_page_polls(app, service, framed, monkeypatch):
+    m, _, _ = framed([_objective_proposal("Ratings by city")], objective="ratings")
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: os.getpid())  # still busy
+    app.switch_page("pages/objective.py").run()
+
+    app.button(key="frame").click().run()
+
+    assert not app.exception
+    (job,) = service.list_jobs(m.migration_id)
+    assert job.status == "queued" and job.job_id in _texts(app)
+    assert not [w for w in app.text_area if w.label.startswith("Statement")]
+    assert app.button(key="frame").disabled
+
+    service.run_job(m.migration_id, job.job_id)  # the runner finishes between two polls
+    app.run()
+
+    assert not app.exception and not app.error
+    assert _editor(app.text_area, "Statement").value == "Ratings by city"
+    assert not app.button(key="frame").disabled
+
+
+def test_a_running_job_is_shown_after_a_reload(app, service, framed, config_path, monkeypatch):
+    m, batch, _ = framed([], objective="ratings")
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: os.getpid())
+    job = service.start_frame_objective(m.migration_id, batch.batch_id, "ratings")
+
+    fresh = AppTest.from_file(str(APP), default_timeout=30)
+    fresh.run()
+    fresh.switch_page("pages/objective.py").run()
+
+    assert not fresh.exception
+    assert job.job_id in _texts(fresh) and fresh.button(key="frame").disabled
