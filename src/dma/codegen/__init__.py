@@ -189,7 +189,7 @@ def _checked(call: OperatorCall, input_expr: str) -> str:
     """A step's input as its failure check sees it: text holding a null literal is null, since
     parsing it to null is what it asks for."""
     if isinstance(call, ParseEmbedded):
-        return f"embedded.explicit({input_expr}, {literal(call.format)})"
+        return f"embedded.without_null_literal({input_expr}, {literal(call.format)})"
     return input_expr
 
 
@@ -231,6 +231,8 @@ def _explode_plan(entity: Entity) -> ExplodePlan | None:
     array = _source_expr(SpecPath(source.path.segments[:-1]))
     if source.pre_transform is None:
         return ExplodePlan(array, None, None)
+    if REGISTRY[source.pre_transform.op].produces_null_on_purpose(source.pre_transform):
+        return ExplodePlan(_call(source.pre_transform, [array]), None, None)
     reason = f"transform_failed:row_source:{source.pre_transform.op}"
     return ExplodePlan(
         _call(source.pre_transform, [array]), _checked(source.pre_transform, array), reason

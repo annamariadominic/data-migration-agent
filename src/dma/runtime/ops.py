@@ -64,7 +64,7 @@ def split_to_array(col: Column, delimiter: str) -> Column:
 def parse_embedded(col: Column, format: str, ddl: str) -> Column:
     """A string holding JSON or a Python literal, read as the Spark type `ddl`. A string that
     does not parse, or does not fit `ddl`, becomes null. Python literals go through a
-    length-capped literal evaluator (`embedded.literal_to_json`), never `eval`."""
+    length-capped literal evaluator (`embedded.canonical_json`), never `eval`."""
     return embedded.parse(col, format, ddl)
 
 
@@ -89,8 +89,10 @@ def map_values(col: Column, mapping: Mapping[str, object], default: object | Non
 
 
 def regex_extract(col: Column, pattern: str, group: int = 1) -> Column:
-    """The group of the first match; null when the pattern does not match."""
-    return F.when(col.rlike(pattern), F.regexp_extract(col, pattern, group))
+    """The group of the first match; null when the pattern does not match or the group takes
+    no part in the match (Spark gives "" for both, so an empty capture is null too)."""
+    found = F.regexp_extract(col, pattern, group)
+    return F.when(col.rlike(pattern) & (found != F.lit("")), found)
 
 
 def coalesce(col: Column, *others: Column) -> Column:

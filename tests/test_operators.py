@@ -137,6 +137,7 @@ def test_chain_types(source, calls, expected):
         ("string", [MapValues(mapping={"a": True}, default="x")], "must all be strings"),
         ("string", [RegexExtract(pattern="(")], "does not compile"),
         ("string", [RegexExtract(pattern="(a)", group=2)], "pattern has 1 groups"),
+        ("string", [RegexExtract(pattern="(?P<n>a)")], "Python-only syntax"),
         (["string", "string"], [Trim()], "multi-input first step"),
         (["string", "string"], [], "multi-input first step"),
         (["string", "bigint"], [Coalesce()], "must share a type"),
@@ -276,9 +277,11 @@ def test_a_null_literal_is_an_explicit_null_not_a_failed_parse(spark):
     from dma.runtime import embedded
 
     values = ["None", "u'no'", "not python", None]
-    seen = lambda c: embedded.explicit(c, "python_literal")  # noqa: E731
+    seen = lambda c: embedded.without_null_literal(c, "python_literal")  # noqa: E731
     assert _run(spark, values, "string", seen) == [None, "u'no'", "not python", None]
-    assert _run(spark, ["null", "1"], "string", lambda c: embedded.explicit(c, "json")) == [
+    assert _run(
+        spark, ["null", "1"], "string", lambda c: embedded.without_null_literal(c, "json")
+    ) == [
         None,
         "1",
     ]
@@ -295,6 +298,8 @@ def test_python_literal_reading_refuses_what_json_cannot_hold():
         assert canonical_json(text, "python_literal") is None, text
     assert canonical_json('{"a": NaN}', "json") is None
     assert canonical_json("{'a': 1}", "json") is None
+    assert canonical_json("{1: 'x', '1': 'y'}", "python_literal") is None  # keys collide
+    assert canonical_json("{1: 'x'}", "python_literal") == '{"1": "x"}'
 
 
 @pytest.mark.spark
@@ -334,6 +339,8 @@ def test_map_values_maps_listed_values_and_defaults_the_rest(spark):
 def test_regex_extract_is_null_when_nothing_matches(spark):
     digits = lambda c: ops.regex_extract(c, r"SKU-(\d+)", 1)  # noqa: E731
     assert _run(spark, ["SKU-198", "sku198", None], "string", digits) == ["198", None, None]
+    optional = lambda c: ops.regex_extract(c, r"SKU(-\d+)?", 1)  # noqa: E731
+    assert _run(spark, ["SKU", "SKU-1"], "string", optional) == [None, "-1"]
 
 
 @pytest.mark.spark

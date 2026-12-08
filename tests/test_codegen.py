@@ -258,3 +258,28 @@ def test_each_gold_table_is_generated_as_a_plan_of_literals(tmp_path):
 def test_a_spec_without_gold_generates_no_gold_tables():
     gold = generate_package(_spec(lambda d: d["design"].update(gold=[])), SCHEMA)["gold.py"]
     assert "TABLES: tuple[str, ...] = ()" in gold.decode()
+
+
+ORDERS_SPEC = Path(__file__).resolve().parents[1] / "examples" / "specs" / "orders_nested_dev.json"
+
+
+def _orders(edit) -> str:
+    data = json.loads(ORDERS_SPEC.read_text())
+    edit(data["design"]["entities"][1]["row_source"])
+    return generate_package(MigrationSpec.model_validate(data), SCHEMA)["silver.py"].decode()
+
+
+def test_an_explode_pre_transform_is_checked_unless_its_null_is_intended():
+    def parsed(source):
+        source.update(
+            path="notes[]",
+            pre_transform={"op": "parse_embedded", "format": "json", "ddl": "array<string>"},
+        )
+
+    def field(source):
+        source.update(path="meta[]", pre_transform={"op": "get_field", "path": ["items"]})
+
+    checked = _orders(parsed)
+    assert "transform_failed:row_source:parse_embedded" in checked
+    assert "input=embedded.without_null_literal(" in checked and "import embedded" in checked
+    assert "transform_failed:row_source" not in _orders(field)

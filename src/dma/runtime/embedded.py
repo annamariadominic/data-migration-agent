@@ -50,7 +50,7 @@ def parse(col: Column, format: str, ddl: str) -> Column:
     return F.when(parsed[_CORRUPT].isNull(), parsed["v"])
 
 
-def explicit(col: Column, format: str) -> Column:
+def without_null_literal(col: Column, format: str) -> Column:
     """`col`, or null when its text holds a null literal (JSON `null`, Python `None`): a value
     that parses to null on purpose, so its null output is not a failed step."""
     holds_null = F.coalesce(_canonical(col, format) == F.lit("null"), F.lit(False))
@@ -108,6 +108,9 @@ def _jsonable(value: Any) -> Any:
         for key, item in value.items():
             if not isinstance(key, str | int | float | bool) and key is not None:
                 raise TypeError(f"a {type(key).__name__} key is not JSON")
-            out[key] = _jsonable(item)
+            name = key if isinstance(key, str) else json.dumps(key)
+            if name in out:  # 1 and "1" would collapse into one JSON key
+                raise ValueError(f"the keys collide as JSON key {name!r}")
+            out[name] = _jsonable(item)
         return out
     raise TypeError(f"a {type(value).__name__} is not JSON")
