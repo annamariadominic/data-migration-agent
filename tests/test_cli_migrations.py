@@ -1,0 +1,85 @@
+"""`dma migration`, `dma batch` and `dma run` call the service and print what it returns."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from typer.testing import CliRunner
+
+from dma.cli import app
+
+pytestmark = pytest.mark.unit
+
+runner = CliRunner()
+LINES = b'{"a": 1}\n{"a": 2}\nbad\n'
+
+
+def _run(config_path, *args):
+    return runner.invoke(app, [*args, "--config", str(config_path)])
+
+
+def test_migration_new_and_list(config_path, service):
+    result = _run(config_path, "migration", "new", "Yelp businesses", "--objective", "one row")
+    assert result.exit_code == 0, result.output
+    (migration,) = service.list_migrations()
+    assert migration.migration_id in result.output
+    assert migration.objective_text == "one row"
+
+    listed = _run(config_path, "migration", "list")
+    assert listed.exit_code == 0
+    assert migration.migration_id in listed.output and "Yelp businesses" in listed.output
+
+
+def test_migration_list_when_empty(config_path):
+    result = _run(config_path, "migration", "list")
+    assert result.exit_code == 0 and "no migrations" in result.output
+
+
+def test_batch_add_references_files_and_is_idempotent(config_path, service, tmp_path):
+    m = service.create_migration("cli")
+    path = tmp_path / "datadir" / "one.jsonl"
+    path.write_bytes(LINES)
+
+    first = _run(config_path, "batch", "add", m.migration_id, str(path))
+    assert first.exit_code == 0, first.output
+    (batch,) = service.list_batches(m.migration_id)
+    assert batch.batch_id in first.output
+    assert "3 records" in first.output and "1 parse error" in first.output
+    assert batch.files[0].origin == "referenced"
+
+    again = _run(config_path, "batch", "add", m.migration_id, str(path))
+    assert again.exit_code == 0 and "already registered" in again.output
+
+
+def test_batch_add_copy(config_path, service, tmp_path):
+    m = service.create_migration("cli")
+    path = tmp_path / "datadir" / "one.jsonl"
+    path.write_bytes(LINES)
+    result = _run(config_path, "batch", "add", m.migration_id, str(path), "--copy")
+    assert result.exit_code == 0, result.output
+    assert service.list_batches(m.migration_id)[0].files[0].origin == "copied"
+
+
+def test_errors_are_messages_not_tracebacks(config_path, tmp_path):
+    result = _run(config_path, "batch", "add", "nope", str(tmp_path / "x.jsonl"))
+    assert result.exit_code == 1
+    assert "nope" in result.output and "Traceback" not in result.output
+
+    result = _run(config_path, "run", "list", "nope")
+    assert result.exit_code == 1 and "nope" in result.output
+
+
+def test_run_list(config_path, service, tmp_path):
+    m = service.create_migration("runs")
+    empty = _run(config_path, "run", "list", m.migration_id)
+    assert empty.exit_code == 0 and "no runs" in empty.output
+
+    run_dir = tmp_path / "ws" / "migrations" / m.migration_id / "runs" / "20261208T100000Z-aaaa"
+    run_dir.mkdir()
+    (run_dir / "run.json").write_text(
+        json.dumps({"run_id": "20261208T100000Z-aaaa", "status": "published"})
+    )
+    listed = _run(config_path, "run", "list", m.migration_id)
+    assert listed.exit_code == 0
+    assert "20261208T100000Z-aaaa" in listed.output and "published" in listed.output
