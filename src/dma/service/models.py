@@ -23,12 +23,15 @@ __all__ = [
     "CandidateKey",
     "ContractField",
     "Dataset",
+    "DriftReport",
     "Embedded",
     "Migration",
     "MigrationSummary",
     "PathProfile",
+    "PathChange",
     "PatternCount",
     "Profile",
+    "RenameCandidate",
     "RunSummary",
     "SourceContract",
     "Upload",
@@ -208,3 +211,48 @@ class Upload(_Model):
 
     name: str
     data: bytes
+
+
+DriftVerdict = Literal["compatible", "compatible_with_warnings", "requires_remap", "incompatible"]
+
+
+class PathChange(_Model):
+    """One path whose type or presence differs between the approved contract and a batch's."""
+
+    path: str
+    change: Literal["added", "removed", "widened", "type_changed"]
+    old_type: str | None  # None when added
+    new_type: str | None  # None when removed (absent from the batch's contract)
+    newly_all_null: bool = False  # removed because no record holds a value there any more
+    mappings: tuple[str, ...] = ()  # executable mappings that read the path or inside it
+    row_source_of: tuple[str, ...] = ()  # entities exploding the path
+    impact: Literal["none", "unmapped", "warning", "blocked"]
+    detail: str = ""
+
+
+class RenameCandidate(_Model):
+    """A removed and an added path with compatible types. Reported only; remapping is T35."""
+
+    removed: str
+    added: str
+    old_type: str
+    new_type: str
+    similarity: float | None  # 0 to 1 between their profiles; None when not assessed
+
+
+class DriftReport(_Model):
+    """A batch's `drift_report.json`: its contract diffed against the approved spec's
+    (ADR-0019, contract J)."""
+
+    batch_id: str
+    baseline_batch_id: str  # the batch whose contract the approved spec is pinned to
+    spec_version: int
+    schema_fingerprint: str
+    baseline_fingerprint: str
+    verdict: DriftVerdict
+    reasons: tuple[str, ...] = ()  # why the verdict is incompatible
+    changes: tuple[PathChange, ...] = ()
+    rename_candidates: tuple[RenameCandidate, ...] = ()
+    blocked_tables: dict[str, str] = {}  # table -> why it is blocked
+    warnings: tuple[str, ...] = ()
+    parse_failure_rate: float = 0.0
