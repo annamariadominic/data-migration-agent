@@ -198,7 +198,7 @@ def _parse_embedded(text: str) -> tuple[str, Any] | None:
         return None
     try:
         value = json.loads(stripped)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: nesting deeper than the stack
         pass
     else:
         return ("json", value) if isinstance(value, dict | list) else None

@@ -281,3 +281,11 @@ def test_the_summary_keeps_a_rare_null_visible():
     records = [{"c": "x"}] * 299 + [{"c": None}]
     profile = profile_records(records, [ContractPath("c", "string", False)])
     assert "nulls 0.3%" in profile.summary()
+
+
+def test_a_deeply_nested_string_is_not_embedded_and_does_not_abort_the_profile():
+    deep = "[" * 100_000 + "]" * 100_000
+    records = [{"e": deep}, {"e": "x"}]
+    _, by_path = _by_path(records, [ContractPath("e", "string", False)])
+    assert by_path["e"].embedded is None
+
