@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from dma.llm import LLMCache, PromptStore, stale_cassettes
-from dma.llm.prompts import PROMPTS_DIR
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CASSETTES = REPO_ROOT / "tests" / "cassettes"
@@ -87,14 +86,3 @@ def test_committed_cassettes_match_their_prompt_versions():
     folders = sorted({p.parent for p in CASSETTES.rglob("*.json")}) if CASSETTES.exists() else []
     problems = [p for folder in folders for p in stale_cassettes(LLMCache(folder), PromptStore())]
     assert problems == []
-
-
-@pytest.mark.unit
-def test_no_prompt_mentions_the_evaluation_suite():
-    """Prompts never see reference designs, mappings or golden records (ADR-0021)."""
-    offenders = [
-        str(path.relative_to(PROMPTS_DIR))
-        for path in sorted(PROMPTS_DIR.rglob("*"))
-        if path.is_file() and ("eval/" in (text := path.read_text()) or "golden" in text)
-    ]
-    assert offenders == []

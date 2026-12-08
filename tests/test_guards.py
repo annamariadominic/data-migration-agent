@@ -213,3 +213,34 @@ def test_the_ui_process_does_not_load_spark():
         check=True,
     )
     assert probe.stdout.strip() == "[]"
+
+
+# --- Prompts never read the evaluation suite (ADR-0014, ADR-0021) ---------------------------
+
+PROMPTS = SRC / "llm" / "prompts"
+# Prompts render with a loader that refuses every file (tests/test_llm_prompts.py); this also
+# keeps references to the suite out of the prompt text itself.
+_EVAL_REFERENCE = re.compile(r"\beval/|golden_records", re.IGNORECASE)
+
+
+def prompt_eval_violations(root: Path) -> list[str]:
+    return [
+        str(path.relative_to(root))
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and _EVAL_REFERENCE.search(path.read_text(encoding="utf-8"))
+    ]
+
+
+@pytest.mark.unit
+def test_no_prompt_refers_to_the_evaluation_suite():
+    assert PROMPTS.is_dir()
+    assert prompt_eval_violations(PROMPTS) == []
+
+
+@pytest.mark.unit
+def test_the_prompt_eval_guard_flags_a_reference(tmp_path):
+    (tmp_path / "frame").mkdir()
+    (tmp_path / "frame" / "v1.md").write_text("See eval/yelp/reference.yaml\n")
+    (tmp_path / "frame" / "v2.md").write_text("Use the golden_records.\n")
+    (tmp_path / "frame" / "v3.md").write_text("Evaluate the medieval/ source.\n")
+    assert prompt_eval_violations(tmp_path) == ["frame/v1.md", "frame/v2.md"]
