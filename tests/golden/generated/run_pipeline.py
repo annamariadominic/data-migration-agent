@@ -134,7 +134,7 @@ def _run(
                 tables[name] = {
                     "layer": "gold",
                     "status": "blocked",
-                    "reason": f"{plan.source} did not publish; not processed",
+                    "reason": f"{plan.source} did not publish; not processed: {records} records",
                 }
                 continue
             try:

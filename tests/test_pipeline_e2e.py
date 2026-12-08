@@ -230,7 +230,7 @@ def test_without_dedup_a_duplicate_key_fails_the_table_and_blocks_its_dependants
     assert blocked.reason == "business did not publish; not processed: 50 records"
     gold = report.tables["open_business_by_state"]
     assert (gold.layer, gold.status) == ("gold", "blocked")
-    assert gold.reason == "business did not publish; not processed"
+    assert gold.reason == "business did not publish; not processed: 50 records"
     assert report.tables["bronze"].status == "published"
 
 
@@ -313,6 +313,7 @@ def test_unusual_field_names_reach_the_right_columns(tmp_path):
     ]
     spec["source_dispositions"] = []
     spec["rules"] = []
+    spec["design"]["gold"] = []
     spec_path = tmp_path / "odd_spec.json"
     spec_path.write_text(json.dumps(spec))
     record = {"business_id": "b1", **{k: f"v:{k}" for k in ODD_KEYS}}
