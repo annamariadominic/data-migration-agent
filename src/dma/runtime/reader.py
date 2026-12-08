@@ -45,7 +45,8 @@ def ingest_id(source_id: str, file_sha256: str, position: str) -> str:
 def record_hash(record: dict) -> str:
     """sha256 of the record's canonical JSON (sorted keys, no whitespace)."""
     canonical = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    # surrogatepass: a "\ud800" escape parses to a lone surrogate, which strict UTF-8 refuses
+    return hashlib.sha256(canonical.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def read_jsonl(files: Sequence[SourceFile], source_id: str) -> Iterator[dict]:

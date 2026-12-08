@@ -114,3 +114,19 @@ def test_the_yelp_like_fixture_reads_as_its_sidecar_says():
     dup = [r for r in rows if cases["exact_duplicate_line"]["raw_contains"] in r["_raw"]]
     assert len(dup) == 2 and dup[0]["_record_hash"] == dup[1]["_record_hash"]
     assert len({r["_ingest_id"] for r in rows}) == len(rows)
+
+
+@pytest.mark.unit
+def test_a_lone_surrogate_escape_parses_and_gets_a_record_hash(tmp_path):
+    source = _source(tmp_path, "a.jsonl", '{"a": "\\ud800"}\n')
+    (row,) = read_jsonl([source], source_id="mig-1")
+    assert row["_parse_error"] is None and row["_record_hash"]
+    assert row["_raw"] == '{"a": "\\ud800"}'
+
+
+@pytest.mark.unit
+def test_record_hash_of_non_ascii_text_is_unchanged_by_the_surrogate_fix():
+    from dma.runtime.reader import record_hash
+
+    expected = hashlib.sha256('{"a":"café"}'.encode()).hexdigest()
+    assert record_hash({"a": "café"}) == expected
