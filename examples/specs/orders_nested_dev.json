@@ -216,6 +216,7 @@
       "target": "order.status",
       "transform": [
         {
+          "default": "unknown",
           "mapping": {
             "ACTIVE": "active",
             "PAUSED": "paused"
@@ -490,7 +491,7 @@
       "target": "order.status"
     },
     {
-      "allow_null": true,
+      "allow_null": false,
       "kind": "regex",
       "origin": "hand_written",
       "params": {
