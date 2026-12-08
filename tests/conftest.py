@@ -97,3 +97,26 @@ def hand_written_spec() -> dict:
             {"path": "hours", "status": "unsupported", "reason": "struct-to-rows is P1"}
         ],
     }
+
+
+@pytest.fixture
+def config_path(tmp_path):
+    """A dma.yaml whose workspace and data_dir point into a temp folder."""
+    import re
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / "dma.yaml").read_text()
+    for key, folder in (("workspace", "ws"), ("data_dir", "datadir")):
+        text, swaps = re.subn(rf"^{key}:.*$", f"{key}: {tmp_path / folder}", text, flags=re.M)
+        assert swaps == 1, f"dma.yaml has no single top-level {key} line"
+    (tmp_path / "datadir").mkdir()
+    path = tmp_path / "dma.yaml"
+    path.write_text(text)
+    return path
+
+
+@pytest.fixture
+def service(config_path):
+    from dma.service import open_service
+
+    return open_service(config_path)
