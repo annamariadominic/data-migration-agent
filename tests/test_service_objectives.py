@@ -130,6 +130,16 @@ def test_an_llm_failure_is_a_service_error(make):
         service.frame_objective(mid, bid, "ratings")
 
 
+def test_a_provider_error_is_a_service_error(make):
+    import anthropic
+    import httpx2 as httpx
+
+    down = anthropic.APIConnectionError(request=httpx.Request("POST", "https://example.invalid"))
+    service, mid, bid, _ = make([down])
+    with pytest.raises(ObjectiveFramingFailed, match="Connection error"):
+        service.frame_objective(mid, bid, "ratings")
+
+
 def test_a_missing_api_key_is_a_service_error(make):
     from dma.config import Secrets, Settings
 

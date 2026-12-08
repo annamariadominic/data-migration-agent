@@ -1,6 +1,12 @@
 """The LLM layer: one call path, versioned prompts, a full-identity cache (ADR-0016)."""
 
-from dma.llm.adapters import Completion, Request, Transport, default_transports
+from dma.llm.adapters import (
+    PROVIDER_ERRORS,
+    Completion,
+    Request,
+    Transport,
+    default_transports,
+)
 from dma.llm.cassettes import stale_cassettes
 from dma.llm.client import LLMClient, cache_identity, cache_key, parallel_map
 from dma.llm.fake import ScriptedTransport
@@ -16,6 +22,7 @@ from dma.llm.prompts import Prompt, PromptStore
 from dma.workspace import LLMCache
 
 __all__ = [
+    "PROVIDER_ERRORS",
     "CacheMiss",
     "Completion",
     "LLMCache",

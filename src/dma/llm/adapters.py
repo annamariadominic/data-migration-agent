@@ -70,6 +70,11 @@ def with_retries(request_fn: Callable[[], R], sleep: Callable[[float], None]) ->
     raise AssertionError("unreachable")
 
 
+PROVIDER_ERRORS: tuple[type[Exception], ...] = (anthropic.APIError, openai.APIError)
+"""What a provider call raises once retries are spent, so callers outside `dma.llm` can catch
+it without importing an SDK."""
+
+
 # Raised inside the SDKs' own parse helpers when the answer is not a valid output model.
 _SDK_INVALID_OUTPUT = (
     ValidationError,

@@ -11,13 +11,10 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-import anthropic
-import openai
-
 from dma import profile as profiler
 from dma.agent.objective import frame_objective
 from dma.config import Settings, load_config
-from dma.llm import LLMClient, LLMError, Transport, default_transports
+from dma.llm import PROVIDER_ERRORS, LLMClient, LLMError, Transport, default_transports
 from dma.service import batches, objectives, runs
 from dma.service.errors import (
     BatchNotFound,
@@ -254,7 +251,7 @@ class Service:
                 batch_id=batch_id,
                 profile_id=profile.profile_id,
             )
-        except (LLMError, anthropic.APIError, openai.APIError) as exc:
+        except (LLMError, *PROVIDER_ERRORS) as exc:
             raise ObjectiveFramingFailed(f"objective framing failed: {exc}") from exc
 
     def confirm_objective(
