@@ -1,0 +1,89 @@
+"""The record reader: the only place records get their positions and ids (ADR-0005, contract B).
+
+Pure Python and deterministic, so positions never depend on DataFrame ordering. It runs at batch
+registration (the app writes its rows to the Parquet landing) and inside generated bronze as a
+fallback when no matching landing exists. Both paths produce identical ids.
+
+`json.loads` is the only authority for `_parse_error`: a line that fails to parse, or parses to
+something other than a JSON object, keeps its raw text and gets an error message instead of a
+record hash.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+LANDING_COLUMNS = (
+    "_source_file",
+    "_source_position",
+    "_src_ordinal",
+    "_ingest_id",
+    "_raw",
+    "_record_hash",
+    "_parse_error",
+)
+
+
+@dataclass(frozen=True)
+class SourceFile:
+    """One input file of a batch, as its manifest describes it."""
+
+    path: Path
+    relative: str  # path relative to the manifest root; becomes _source_file
+    sha256: str  # content hash of the whole file
+
+
+def ingest_id(source_id: str, file_sha256: str, position: str) -> str:
+    """sha256 of source id, file content hash and source position."""
+    return hashlib.sha256(f"{source_id}\x1f{file_sha256}\x1f{position}".encode()).hexdigest()
+
+
+def record_hash(record: dict) -> str:
+    """sha256 of the record's canonical JSON (sorted keys, no whitespace)."""
+    canonical = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def read_jsonl(files: Sequence[SourceFile], source_id: str) -> Iterator[dict]:
+    """Yield one landing row per non-blank line, files in the given order.
+
+    Positions are 1-based line numbers (`L000123`); blank lines are not records but still count
+    towards line numbers. `_src_ordinal` is a numeric sort key across the whole batch.
+    """
+    ordinal = 0
+    for source in files:
+        with source.path.open("rb") as handle:
+            for line_no, raw_bytes in enumerate(handle, start=1):
+                raw_bytes = raw_bytes.rstrip(b"\r\n")
+                if not raw_bytes.strip():
+                    continue
+                position = f"L{line_no:06d}"
+                raw, record_digest, error = _parse(raw_bytes)
+                yield {
+                    "_source_file": source.relative,
+                    "_source_position": position,
+                    "_src_ordinal": ordinal,
+                    "_ingest_id": ingest_id(source_id, source.sha256, position),
+                    "_raw": raw,
+                    "_record_hash": record_digest,
+                    "_parse_error": error,
+                }
+                ordinal += 1
+
+
+def _parse(raw_bytes: bytes) -> tuple[str, str | None, str | None]:
+    try:
+        raw = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return raw_bytes.decode("utf-8", errors="replace"), None, f"invalid UTF-8: {exc.reason}"
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return raw, None, f"invalid JSON: {exc.msg} at column {exc.colno}"
+    if not isinstance(value, dict):
+        return raw, None, f"not a JSON object: got {type(value).__name__}"
+    return raw, record_hash(value), None

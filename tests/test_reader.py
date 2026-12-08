@@ -1,0 +1,116 @@
+"""The record reader (vendored runtime): positions, ids and parse errors (ADR-0005, contract B)."""
+
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from dma.runtime.reader import LANDING_COLUMNS, SourceFile, read_jsonl
+
+FIXTURES = Path(__file__).resolve().parents[1] / "examples" / "fixtures"
+
+
+def _source(tmp_path: Path, name: str, text: str) -> SourceFile:
+    path = tmp_path / name
+    path.write_bytes(text.encode("utf-8"))
+    return SourceFile(
+        path=path, relative=name, sha256=hashlib.sha256(path.read_bytes()).hexdigest()
+    )
+
+
+@pytest.mark.unit
+def test_positions_and_ordinals_follow_the_files_in_order(tmp_path):
+    a = _source(tmp_path, "a.jsonl", '{"x": 1}\n{"x": 2}\n')
+    b = _source(tmp_path, "b.jsonl", '{"x": 3}\n')
+
+    rows = list(read_jsonl([a, b], source_id="mig-1"))
+
+    assert [r["_source_file"] for r in rows] == ["a.jsonl", "a.jsonl", "b.jsonl"]
+    assert [r["_source_position"] for r in rows] == ["L000001", "L000002", "L000001"]
+    assert [r["_src_ordinal"] for r in rows] == [0, 1, 2]
+    assert [r["_raw"] for r in rows] == ['{"x": 1}', '{"x": 2}', '{"x": 3}']
+    assert all(set(r) == set(LANDING_COLUMNS) for r in rows)
+
+
+@pytest.mark.unit
+def test_two_identical_records_share_record_hash_but_not_ingest_id(tmp_path):
+    src = _source(tmp_path, "dup.jsonl", '{"id": "a", "v": 1}\n{"id": "a", "v": 1}\n')
+
+    first, second = read_jsonl([src], source_id="mig-1")
+
+    assert first["_record_hash"] == second["_record_hash"]
+    assert first["_ingest_id"] != second["_ingest_id"]
+
+
+@pytest.mark.unit
+def test_record_hash_ignores_key_order_and_whitespace(tmp_path):
+    src = _source(tmp_path, "k.jsonl", '{"a": 1, "b": [1, 2]}\n{"b":[1,2],"a":1}\n')
+
+    first, second = read_jsonl([src], source_id="mig-1")
+
+    assert first["_record_hash"] == second["_record_hash"]
+    assert first["_raw"] != second["_raw"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("line", "error_start"),
+    [
+        ('{"id": "a", "v":', "invalid JSON"),
+        ("[1, 2, 3]", "not a JSON object"),
+        ('"just a string"', "not a JSON object"),
+        ("null", "not a JSON object"),
+    ],
+)
+def test_unparseable_lines_keep_their_raw_text_and_get_a_parse_error(tmp_path, line, error_start):
+    src = _source(tmp_path, "bad.jsonl", line + "\n")
+
+    (row,) = read_jsonl([src], source_id="mig-1")
+
+    assert row["_raw"] == line
+    assert row["_record_hash"] is None
+    assert row["_parse_error"].startswith(error_start)
+
+
+@pytest.mark.unit
+def test_blank_lines_are_skipped_but_still_numbered_and_crlf_is_stripped(tmp_path):
+    src = _source(tmp_path, "crlf.jsonl", '{"x": 1}\r\n\r\n   \n{"x": 2}\r\n')
+
+    rows = list(read_jsonl([src], source_id="mig-1"))
+
+    assert [r["_source_position"] for r in rows] == ["L000001", "L000004"]
+    assert [r["_raw"] for r in rows] == ['{"x": 1}', '{"x": 2}']
+    assert [r["_src_ordinal"] for r in rows] == [0, 1]
+
+
+@pytest.mark.unit
+def test_ingest_id_changes_with_source_id_and_file_content(tmp_path):
+    src = _source(tmp_path, "a.jsonl", '{"x": 1}\n')
+    edited = SourceFile(path=src.path, relative=src.relative, sha256="0" * 64)
+
+    (base,) = read_jsonl([src], source_id="mig-1")
+    (other_source,) = read_jsonl([src], source_id="mig-2")
+    (other_file,) = read_jsonl([edited], source_id="mig-1")
+
+    assert len({base["_ingest_id"], other_source["_ingest_id"], other_file["_ingest_id"]}) == 3
+
+
+@pytest.mark.unit
+def test_the_yelp_like_fixture_reads_as_its_sidecar_says():
+    import yaml
+
+    path = FIXTURES / "yelp_like_50.jsonl"
+    sidecar = yaml.safe_load((FIXTURES / "yelp_like_50.cases.yaml").read_text())
+    src = SourceFile(
+        path=path, relative=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest()
+    )
+    cases = {c["case"]: c for c in sidecar["cases"]}
+
+    rows = list(read_jsonl([src], source_id="mig-1"))
+
+    assert len(rows) == sidecar["records"]
+    errors = [r for r in rows if r["_parse_error"]]
+    assert len(errors) == 1 and cases["malformed_json"]["raw_contains"] in errors[0]["_raw"]
+    dup = [r for r in rows if cases["exact_duplicate_line"]["raw_contains"] in r["_raw"]]
+    assert len(dup) == 2 and dup[0]["_record_hash"] == dup[1]["_record_hash"]
+    assert len({r["_ingest_id"] for r in rows}) == len(rows)
