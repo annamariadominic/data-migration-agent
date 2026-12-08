@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 from typer.testing import CliRunner
@@ -132,3 +133,62 @@ def test_show_without_an_objective(config_path, setup):
     mid, _ = setup([])
     result = _run(config_path, "objective", "show", mid)
     assert result.exit_code == 1 and "no confirmed objective" in result.output
+
+
+# --- jobs (T12b): --wait (default) runs the job here, --detach leaves it running -------------
+
+
+def test_framing_runs_as_a_job_and_waits_for_it(config_path, service, setup):
+    mid, _ = setup([proposal("Ratings by city")], objective="ratings")
+
+    result = _run(config_path, "objective", "frame", mid)
+
+    assert result.exit_code == 0, result.output
+    (job,) = service.list_jobs(mid)
+    assert job.kind == "frame_objective" and job.status == "succeeded"
+
+
+def test_detach_starts_the_job_and_returns(config_path, service, setup, monkeypatch):
+    mid, _ = setup([proposal("Ratings by city")], objective="ratings")
+    started = []
+    monkeypatch.setattr(
+        "dma.service.jobs.spawn_runner", lambda _s, m, j: started.append((m, j)) or os.getpid()
+    )
+
+    result = _run(config_path, "objective", "frame", mid, "--detach")
+
+    assert result.exit_code == 0, result.output
+    (job,) = service.list_jobs(mid)
+    assert started == [(mid, job.job_id)]
+    assert f"started job {job.job_id}" in result.output
+    assert f"dma job show {mid} {job.job_id}" in result.output
+
+
+def test_detach_cannot_confirm(config_path, service, setup):
+    mid, _ = setup([proposal("Ratings by city")], objective="ratings")
+    result = _run(config_path, "objective", "frame", mid, "--detach", "--accept-objective")
+    assert result.exit_code == 1 and "--accept-objective" in result.output
+    assert service.list_jobs(mid) == []
+
+
+def test_framing_is_refused_while_a_job_runs(config_path, service, setup, monkeypatch):
+    mid, _ = setup([proposal("Ratings by city")], objective="ratings")
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: os.getpid())
+    _run(config_path, "objective", "frame", mid, "--detach")
+
+    result = _run(config_path, "objective", "frame", mid)
+
+    assert result.exit_code == 1 and "already has a job running" in result.output
+
+
+def test_job_list_and_show(config_path, service, setup):
+    mid, _ = setup([proposal("Ratings by city")], objective="ratings")
+    _run(config_path, "objective", "frame", mid)
+    (job,) = service.list_jobs(mid)
+
+    listed = _run(config_path, "job", "list", mid)
+    shown = _run(config_path, "job", "show", mid, job.job_id)
+
+    assert listed.exit_code == 0 and f"{job.job_id}  frame_objective  succeeded" in listed.output
+    assert shown.exit_code == 0, shown.output
+    assert "succeeded" in shown.output and "running frame_objective" in shown.output

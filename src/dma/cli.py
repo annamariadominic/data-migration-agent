@@ -13,7 +13,7 @@ import typer
 from dma import __version__, runtime
 
 if TYPE_CHECKING:
-    from dma.service import Service
+    from dma.service import Job, Service
     from dma.spec.objective import CriticalField, Framing, MigrationObjective, ObjectiveDraft
 
 app = typer.Typer(help="Data migration agent.", no_args_is_help=True)
@@ -21,10 +21,12 @@ migration_app = typer.Typer(help="Create and list migrations.", no_args_is_help=
 batch_app = typer.Typer(help="Register input batches.", no_args_is_help=True)
 run_app = typer.Typer(help="List runs.", no_args_is_help=True)
 objective_app = typer.Typer(help="Frame and confirm the objective.", no_args_is_help=True)
+job_app = typer.Typer(help="Follow long stages run as jobs.", no_args_is_help=True)
 app.add_typer(migration_app, name="migration")
 app.add_typer(batch_app, name="batch")
 app.add_typer(objective_app, name="objective")
 app.add_typer(run_app, name="run")
+app.add_typer(job_app, name="job")
 
 ConfigOption = Annotated[Path, typer.Option(help="Path to dma.yaml.")]
 
@@ -208,16 +210,36 @@ def objective_frame(
     pick: Annotated[
         int | None, typer.Option(help="Which candidate to confirm when there is no text.")
     ] = None,
+    wait: Annotated[
+        bool, typer.Option("--wait/--detach", help="Wait for the job, or leave it running.")
+    ] = True,
     config: ConfigOption = Path("dma.yaml"),
 ) -> None:
     """Frame the objective with L1 (three candidates when there is no text); confirm with
-    --accept-objective. Rerunning replays the answer from the LLM cache."""
+    --accept-objective. Rerunning replays the answer from the LLM cache.
+
+    Framing runs as a job of the migration. --detach starts it and returns; follow it with
+    `dma job show`, then rerun without --detach to confirm from the cache."""
+    if not wait and accept_objective:
+        typer.echo("error: --detach cannot --accept-objective; confirm once it is done", err=True)
+        raise typer.Exit(1)
     with _service(config) as service:
         migration = service.get_migration(migration_id)
         batch = batch_id or service.latest_batch(migration_id).batch_id
-        drafts = service.frame_objective(
-            migration_id, batch, migration.objective_text if text is None else text
+        job = service.start_frame_objective(
+            migration_id,
+            batch,
+            migration.objective_text if text is None else text,
+            detach=not wait,
         )
+        if not wait:
+            typer.echo(f"started job {job.job_id}; follow it with:")
+            typer.echo(f"  dma job show {migration_id} {job.job_id}")
+            return
+        if job.status != "succeeded":
+            typer.echo(f"error: {job.error}", err=True)
+            raise typer.Exit(1)
+        drafts = service.objective_drafts(job)
         for n, draft in enumerate(drafts, start=1):
             _echo_draft(draft, f"candidate {n}" if len(drafts) > 1 else "proposal")
         if not accept_objective:
@@ -287,6 +309,38 @@ def _echo_parts(
     typer.echo("  assumptions:")
     for assumption in assumptions or ("none stated",):
         typer.echo(f"    - {assumption}")
+
+
+@job_app.command("list")
+def job_list(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """List a migration's jobs, newest first."""
+    with _service(config) as service:
+        jobs = service.list_jobs(migration_id)
+        if not jobs:
+            typer.echo("no jobs yet")
+        for job in jobs:
+            typer.echo(_job_line(job))
+
+
+@job_app.command("show")
+def job_show(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    job_id: Annotated[str, typer.Argument(metavar="JOB")],
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Show a job's status and its log."""
+    with _service(config) as service:
+        job = service.get_job(migration_id, job_id)
+        typer.echo(_job_line(job))
+        typer.echo(service.job_log(migration_id, job_id).rstrip())
+
+
+def _job_line(job: Job) -> str:
+    line = f"{job.job_id}  {job.kind}  {job.status}"
+    return f"{line}: {job.error}" if job.error else line
 
 
 @run_app.command("list")
