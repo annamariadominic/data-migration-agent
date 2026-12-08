@@ -21,7 +21,7 @@ replay_only` and no API key (ADR-0014, ADR-0016).
 | `output.schema_sha256` | sha256 of the output model's JSON schema |
 | `settings` | `temperature` and `max_tokens` from the stage config (null = provider default) |
 | `input_artifact_ids` | The ids of the artifacts the call was built from, sorted |
-| `variables_sha256` | sha256 of the canonical JSON of the template variables |
+| `rendered_prompt_sha256` | sha256 of the prompt as rendered with its variables (so an in-place prompt edit misses the cache) |
 
 ## Entry format (`format: 1`)
 
@@ -57,4 +57,9 @@ Each call, live or replayed, appends one line to
 `workspace/migrations/<migration_id>/llm_calls.jsonl` with the stage, `source` (`live` or
 `replayed`), cache key, provider, requested and resolved model, prompt name and version,
 output model and version, settings, input artifact ids, tokens, cost and latency. A replay
-logs `cost_usd: 0` with the recorded `original_cost_usd` and `original_latency_ms`.
+logs `cost_usd: 0` with the recorded `original_cost_usd` and `original_latency_ms`. A live
+call that fails (transport error after retries, or an invalid answer) is logged with an
+`error` and unknown model, tokens and cost, and caches nothing.
+
+Calls run in parallel append in the order they finish, so the log's line order can differ
+between runs; results returned to the stage are always in input order.
