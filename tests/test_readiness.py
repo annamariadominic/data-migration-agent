@@ -219,3 +219,51 @@ def test_element_paths_need_an_explode_entity():
         d["design"]["entities"][0]["columns"][-1]["type"] = "string"
 
     _has(_findings(spec=_spec(element)), "tags[] reaches into an array")
+
+
+def test_key_and_non_nullable_columns_must_be_filled():
+    def unmapped_key(d):
+        _mapping(d, "m-001")["review"]["status"] = "needs_review"
+
+    def unmapped_required(d):
+        d["design"]["entities"][0]["columns"][1]["nullable"] = False  # name
+        _mapping(d, "m-002")["review"]["status"] = "rejected"
+
+    _has(_findings(spec=_spec(unmapped_key)), "business.business_id is a key or non-nullable")
+    _has(_findings(spec=_spec(unmapped_required)), "business.name is a key or non-nullable")
+
+
+def test_a_failed_design_validation_blocks_unless_overridden():
+    def failed(d):
+        d["design"]["validation"] = {"status": "failed", "findings": ["stars out of range"]}
+
+    def overridden(d):
+        d["design"]["validation"] = {"status": "overridden", "reason": "known", "who": "me"}
+
+    _has(_findings(spec=_spec(failed)), "failed its data checks")
+    assert _findings(spec=_spec(overridden)) == []
+
+
+def test_rules_and_foreign_keys_are_refused_until_they_are_built():
+    def ruled(d):
+        d["rules"] = [
+            {
+                "rule_id": "r-001",
+                "target": "business.business_id",
+                "kind": "not_null",
+                "severity": "quarantine",
+            }
+        ]
+
+    def keyed(d):
+        d["design"]["entities"][0]["foreign_keys"] = [
+            {
+                "name": "fk_self",
+                "columns": ["business_id"],
+                "ref_entity": "business",
+                "ref_columns": ["business_id"],
+            }
+        ]
+
+    _has(_findings(spec=_spec(ruled)), "quality rules are enforced from #9")
+    _has(_findings(spec=_spec(keyed)), "foreign keys are checked from #9")

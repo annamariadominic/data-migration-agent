@@ -3,8 +3,10 @@
 A minimal boundary, not the full design and mapping validator (#16, #19 widen it). It checks
 that the batch's contract is its own and agrees with the manifest, that the spec is pinned to
 that contract, and that every executable mapping can run: a known target filled once, source
-paths in the contract and an operator chain that type-checks to the column's type. Features
-that later tickets build (explode entities, gold tables) are refused rather than ignored.
+paths in the contract and an operator chain that type-checks to the column's type, and every
+key or non-nullable column filled. Features that later tickets build (explode entities, gold
+tables, quality rules, foreign keys) are refused rather than ignored. `nullable: false` is not
+yet enforced on values: the not_null rule arrives with the quality checks (#9).
 """
 
 from __future__ import annotations
@@ -80,9 +82,17 @@ def _design_findings(spec: MigrationSpec) -> list[str]:
     design = spec.design
     if design.gold:
         findings.append("gold tables are built from #10 on; this spec declares some")
+    if design.validation is not None and design.validation.status == "failed":
+        findings.append(
+            "the design failed its data checks; re-run them, or record an override (ADR-0020)"
+        )
+    if spec.rules:
+        findings.append("quality rules are enforced from #9 on; this spec declares some")
     for entity in design.entities:
         if entity.name == "bronze":
             findings.append("entity bronze: that name is the bronze table's; rename the entity")
+        if entity.foreign_keys:
+            findings.append(f"entity {entity.name}: foreign keys are checked from #9 on")
         if not isinstance(entity.row_source, RootRowSource):
             findings.append(f"entity {entity.name}: explode entities are built from #18 on")
         columns = {c.name for c in entity.columns}
@@ -114,6 +124,14 @@ def _mapping_findings(spec: MigrationSpec, contract: SourceContract) -> list[str
     for entity in design.entities:
         if not any(t.split(".")[0] == entity.name for t in by_target):
             findings.append(f"entity {entity.name} has no executable mapping")
+            continue
+        required = set(entity.primary_key) | {c.name for c in entity.columns if not c.nullable}
+        for column in sorted(required):
+            if f"{entity.name}.{column}" not in by_target:
+                findings.append(
+                    f"{entity.name}.{column} is a key or non-nullable column, but no "
+                    "executable mapping fills it"
+                )
 
     for mapping in runs:
         where = mapping.mapping_id
