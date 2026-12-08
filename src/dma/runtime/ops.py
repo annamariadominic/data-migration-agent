@@ -9,10 +9,13 @@ test keeps the two in step.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
+from collections.abc import Mapping, Sequence
 
 from pyspark.sql import Column
 from pyspark.sql import functions as F
+
+from . import embedded
 
 DEFAULT_TRUE = ("true", "t", "yes", "y", "1")
 DEFAULT_FALSE = ("false", "f", "no", "n", "0")
@@ -50,3 +53,46 @@ def to_boolean(
     trues = [v.strip().lower() for v in (DEFAULT_TRUE if true_values is None else true_values)]
     falses = [v.strip().lower() for v in (DEFAULT_FALSE if false_values is None else false_values)]
     return F.when(word.isin(*trues), F.lit(True)).when(word.isin(*falses), F.lit(False))
+
+
+def split_to_array(col: Column, delimiter: str) -> Column:
+    """Split on the literal `delimiter`; parts are trimmed and empty ones dropped."""
+    parts = F.split(col, re.escape(delimiter))
+    return F.filter(F.transform(parts, trim), lambda part: part != F.lit(""))
+
+
+def parse_embedded(col: Column, format: str, ddl: str) -> Column:
+    """A string holding JSON or a Python literal, read as the Spark type `ddl`. A string that
+    does not parse, or does not fit `ddl`, becomes null. Python literals go through a
+    length-capped literal evaluator (`embedded.literal_to_json`), never `eval`."""
+    return embedded.parse(col, format, ddl)
+
+
+def get_field(col: Column, path: Sequence[str]) -> Column:
+    """The struct field, or map key, at `path`; null when it is absent."""
+    for key in path:
+        col = col[key]
+    return col
+
+
+def parse_timestamp(col: Column, formats: Sequence[str]) -> Column:
+    """The first format that reads the string; null when none does."""
+    return F.coalesce(*[F.try_to_timestamp(col, F.lit(f)) for f in formats])
+
+
+def map_values(col: Column, mapping: Mapping[str, object], default: object | None = None) -> Column:
+    """Each listed string's value, `default` for any other string, null for null."""
+    out = F.when(col.isNull(), F.lit(None))
+    for key in sorted(mapping):
+        out = out.when(col == F.lit(key), F.lit(mapping[key]))
+    return out.otherwise(F.lit(default))
+
+
+def regex_extract(col: Column, pattern: str, group: int = 1) -> Column:
+    """The group of the first match; null when the pattern does not match."""
+    return F.when(col.rlike(pattern), F.regexp_extract(col, pattern, group))
+
+
+def coalesce(col: Column, *others: Column) -> Column:
+    """The first non-null of the inputs (multi-input: one per source path)."""
+    return F.coalesce(col, *others)
