@@ -20,6 +20,12 @@ export JAVA_HOME="$(brew --prefix openjdk@17)"
 
 The Makefile tries `/usr/libexec/java_home -v 17` and then Homebrew's `openjdk@17` when `JAVA_HOME` is unset.
 
+If the repo lives in an iCloud-synced folder (such as Documents), iCloud marks files in `.venv` hidden and Python then skips the `.pth` file that makes `dma` importable (`ModuleNotFoundError: No module named 'dma'`). Keep the environment out of iCloud:
+
+```bash
+mv .venv .venv.nosync && ln -s .venv.nosync .venv && chflags -R nohidden .venv.nosync
+```
+
 ## Commands
 
 | Command | What it does |

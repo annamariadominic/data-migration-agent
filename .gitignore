@@ -1,7 +1,9 @@
 # Python
 __pycache__/
 *.py[cod]
-.venv/
+.venv
+# .venv is a symlink to .venv.nosync: iCloud Drive ignores *.nosync, so it can't hide the env's .pth files
+.venv.nosync/
 .pytest_cache/
 .ruff_cache/
 dist/
