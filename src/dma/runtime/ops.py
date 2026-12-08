@@ -27,8 +27,12 @@ def cast(col: Column, to: str) -> Column:
     return col.try_cast(to)
 
 
+_EDGE_WHITESPACE = r"^\s+|\s+$"
+
+
 def trim(col: Column) -> Column:
-    return F.trim(col)
+    """Strip leading and trailing whitespace: spaces, tabs, CR and LF (F.trim takes only spaces)."""
+    return F.regexp_replace(col, _EDGE_WHITESPACE, "")
 
 
 def null_if(col: Column, values: Sequence[object]) -> Column:
@@ -42,7 +46,7 @@ def to_boolean(
     false_values: Sequence[str] | None = None,
 ) -> Column:
     """Case- and whitespace-insensitive match against the vocabularies; anything else is null."""
-    word = F.lower(F.trim(col))
-    trues = [v.strip().lower() for v in (true_values or DEFAULT_TRUE)]
-    falses = [v.strip().lower() for v in (false_values or DEFAULT_FALSE)]
+    word = F.lower(trim(col))
+    trues = [v.strip().lower() for v in (DEFAULT_TRUE if true_values is None else true_values)]
+    falses = [v.strip().lower() for v in (DEFAULT_FALSE if false_values is None else false_values)]
     return F.when(word.isin(*trues), F.lit(True)).when(word.isin(*falses), F.lit(False))

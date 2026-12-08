@@ -37,6 +37,8 @@ def test_registry_flags():
         ("string", [], "string"),
         ("array<string>", [], "array<string>"),
         ("string", [Identity()], "string"),
+        ("array<string>", [Identity()], "array<string>"),
+        ("bigint", [NullIf(values=(0, 2.0))], "bigint"),
         ("string", [Trim(), Cast(to="double")], "double"),
         (
             "bigint",
@@ -61,7 +63,9 @@ def test_chain_types(source, calls, expected):
         ("struct", [], "struct"),
         ("string", [Cast(to="array<string>")], "cast cannot produce array<string>"),
         ("string", [NullIf(values=(1,))], "null_if values must be strings"),
-        ("bigint", [NullIf(values=("x",))], "null_if values must be numbers"),
+        ("bigint", [NullIf(values=("x",))], "null_if values must be whole numbers"),
+        ("bigint", [NullIf(values=(1.5,))], "null_if values must be whole numbers"),
+        ("double", [NullIf(values=("x",))], "null_if values must be numbers"),
         ("boolean", [NullIf(values=(1,))], "null_if values must be booleans"),
     ],
 )
@@ -89,7 +93,7 @@ def test_cast_returns_null_for_a_bad_value_instead_of_raising(spark):
 
 @pytest.mark.spark
 def test_trim_identity_and_null_if(spark):
-    assert _run(spark, ["  a ", None], "string", ops.trim) == ["a", None]
+    assert _run(spark, ["  a ", None, "\t b\r\n"], "string", ops.trim) == ["a", None, "b"]
     assert _run(spark, ["a", None], "string", ops.identity) == ["a", None]
     assert _run(spark, ["", "n/a", "x", None], "string", lambda c: ops.null_if(c, ["", "n/a"])) == [
         None,
@@ -106,3 +110,9 @@ def test_to_boolean_default_and_custom_vocabularies(spark):
     assert _run(spark, values, "string", ops.to_boolean) == [True, True, False, None, None]
     custom = lambda c: ops.to_boolean(c, ["open"], ["closed"])  # noqa: E731
     assert _run(spark, ["Open", "closed", "true"], "string", custom) == [True, False, None]
+
+
+@pytest.mark.spark
+def test_an_empty_vocabulary_is_empty_not_the_default(spark):
+    only_true = lambda c: ops.to_boolean(c, ["yes"], [])  # noqa: E731
+    assert _run(spark, ["yes", "no", "\tYES\n"], "string", only_true) == [True, None, True]

@@ -60,6 +60,9 @@ _SCALAR = re.compile(rf"string|boolean|date|timestamp|{_NUMERIC.pattern}")
 _ARRAY_OF_SCALAR = re.compile(rf"array<(?:{_SCALAR.pattern})>")
 
 
+_INTEGRAL = frozenset({"tinyint", "smallint", "int", "bigint"})
+
+
 def _scalar(kind: str) -> bool:
     return _SCALAR.fullmatch(kind) is not None
 
@@ -78,6 +81,12 @@ def _null_if_findings(kind: str, call: NullIf) -> list[str]:
         ok, what = all(isinstance(v, str) for v in values), "strings"
     elif kind == "boolean":
         ok, what = all(isinstance(v, bool) for v in values), "booleans"
+    elif kind in _INTEGRAL:
+        ok = all(
+            isinstance(v, int | float) and not isinstance(v, bool) and float(v).is_integer()
+            for v in values
+        )
+        what = "whole numbers"
     elif _NUMERIC.fullmatch(kind):
         ok = all(isinstance(v, int | float) and not isinstance(v, bool) for v in values)
         what = "numbers"
@@ -109,7 +118,7 @@ REGISTRY: dict[str, RegisteredOperator] = {
         RegisteredOperator(
             name="identity",
             args=Identity,
-            accepts=_scalar,
+            accepts=lambda kind: _scalar(kind) or _ARRAY_OF_SCALAR.fullmatch(kind) is not None,
             output_type=_same,
             lossy=False,
             intentional_null=False,
