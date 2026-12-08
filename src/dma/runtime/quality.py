@@ -10,7 +10,7 @@ Generated `silver.py` describes each entity with literal rules and step columns,
 5. severity split: a quarantine- or fail-severity failure (or a failed step) quarantines the
    row with every rule it failed; warn failures are counted and the row stays
 6. dedup on the surviving rows, `first_by_src_ordinal`
-7. table rules, with uniqueness of the primary key as a fail-severity post-condition
+7. table rules, with a non-null, unique primary key as a fail-severity post-condition
 8. counts and the ledger: one row per (run, ingest id, table)
 
 A fail-severity failure, at row or table level, fails the table. Nothing here raises for bad
@@ -75,7 +75,7 @@ def unique(columns: Sequence[str], allow_null: bool = False) -> Column:
         has_null = has_null | F.col(c).isNull()
     holders = F.count(F.lit(1)).over(Window.partitionBy(*[F.col(c) for c in columns]))
     value = F.when(~has_null, key)
-    return valid(value, holders == 1, allow_null)
+    return valid(value, F.when(~has_null, holders == 1), allow_null)
 
 
 # --- an entity's plan, as generated silver.py writes it --------------------------------------
@@ -185,7 +185,7 @@ def build_entity(plan: EntityPlan, parsed: DataFrame) -> EntityResult:
     # 7. table rules, the primary key's uniqueness first
     table_rules = list(plan.table_rules)
     if plan.primary_key:
-        key_valid = unique(plan.primary_key, allow_null=True)
+        key_valid = unique(plan.primary_key, allow_null=False)  # a null key fails too
         pk = Rule(PRIMARY_KEY_RULE, "unique", ", ".join(plan.primary_key), "fail", key_valid)
         table_rules.insert(0, pk)
     # window functions may not sit in a WHERE: evaluate each rule as a column first

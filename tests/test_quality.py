@@ -44,6 +44,9 @@ def test_unique_counts_holders_and_null_keys_follow_allow_null(spark):
     df = spark.createDataFrame(
         [("a", 1), ("a", 2), ("b", 3), (None, 4), (None, 5)], "k string, n int"
     )
+    lone_null = spark.createDataFrame([("a", 1), (None, 2)], "k string, n int")
+    lone = lone_null.select("n", quality.unique(["k"]).alias("ok")).collect()
+    assert {r["n"]: r["ok"] for r in lone} == {1: True, 2: False}  # one null key still fails
 
     def judged(allow_null):
         rows = df.select("n", quality.unique(["k"], allow_null).alias("ok")).collect()
@@ -212,3 +215,9 @@ def test_the_ledger_check_finds_missing_repeated_and_unknown_records(spark):
         "1 bronze records have more than one ledger row for business",
         "1 ledger rows for business name no bronze record",
     ]
+
+
+def test_a_null_primary_key_fails_the_table_even_without_a_not_null_rule(spark):
+    result = quality.build_entity(_plan(row_rules=()), _parsed(spark, RECORDS))
+
+    assert any(f.startswith("primary_key_unique") for f in result.failures)
