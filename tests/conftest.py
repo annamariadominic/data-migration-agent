@@ -9,3 +9,91 @@ def spark():
     session = build_session(app_name="dma-tests", master="local[2]", table_format="delta")
     yield session
     session.stop()
+
+
+@pytest.fixture
+def hand_written_spec() -> dict:
+    """A minimal hand-written spec: only the P0-thin fields, everything else defaulted."""
+    return {
+        "spec_version": 1,
+        "origin": "hand_written",
+        "source": {
+            "source_id": "fixture",
+            "record_format": "jsonl",
+            "contract_id": "c-1",
+            "schema_fingerprint": "abc123",
+        },
+        "design": {
+            "design_version": 1,
+            "entities": [
+                {
+                    "name": "business",
+                    "row_source": {"kind": "root"},
+                    "grain": "one row per business",
+                    "primary_key": ["business_id"],
+                    "dedup": {},
+                    "columns": [
+                        {"name": "business_id", "type": "string", "nullable": False},
+                        {"name": "stars", "type": "double"},
+                        {"name": "is_open", "type": "boolean"},
+                    ],
+                },
+                {
+                    "name": "business_category",
+                    "row_source": {"kind": "explode", "path": "categories[]"},
+                    "primary_key": ["business_id", "category"],
+                    "columns": [
+                        {"name": "business_id", "type": "string", "nullable": False},
+                        {"name": "category", "type": "string", "nullable": False},
+                    ],
+                },
+            ],
+            "gold": [
+                {
+                    "name": "stars_by_city",
+                    "source": "business",
+                    "filters": [{"column": "business.is_open", "op": "eq", "value": True}],
+                    "group_by": [{"column": "business.city"}],
+                    "measures": [{"name": "n", "agg": "count"}],
+                }
+            ],
+        },
+        "mappings": [
+            {
+                "mapping_id": "m-001",
+                "target": "business.business_id",
+                "design_version": 1,
+                "source_paths": ["business_id"],
+                "review": {"status": "approved", "reviewer": "hand_written"},
+            },
+            {
+                "mapping_id": "m-002",
+                "target": "business.stars",
+                "design_version": 1,
+                "source_paths": ["`Stars-Raw`"],
+                "transform": [{"op": "trim"}, {"op": "cast", "to": "double"}],
+                "review": {"status": "approved", "reviewer": "hand_written"},
+            },
+            {
+                "mapping_id": "m-003",
+                "target": "business.is_open",
+                "design_version": 1,
+                "source_paths": ["is_open"],
+                "transform": [{"op": "null_if", "values": ["", "n/a"]}, {"op": "to_boolean"}],
+                "review": {"status": "approved", "reviewer": "hand_written"},
+            },
+        ],
+        "rules": [
+            {
+                "rule_id": "r-001",
+                "target": "business.stars",
+                "kind": "range",
+                "params": {"min": 0, "max": 5},
+                "severity": "quarantine",
+                "allow_null": True,
+            }
+        ],
+        "source_dispositions": [
+            {"path": "hours", "status": "unsupported", "reason": "struct-to-rows is P1"}
+        ],
+    }

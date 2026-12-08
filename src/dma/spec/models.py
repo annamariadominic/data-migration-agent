@@ -1,0 +1,227 @@
+"""The MigrationSpec: a versioned, immutable JSON document (ADR-0006).
+
+The design (`TargetDesign`, frozen per `design_version`) and the mappings are separate
+collections; mappings are a flat list linked to the design by `target` + `design_version`.
+There is no bronze section: bronze is derived from `source` and the contract. Fields that
+P0-core stages fill in are optional with defaults, so a hand-written spec validates.
+
+JSON is the canonical serialisation: `to_json` writes sorted keys, two-space indentation and a
+trailing newline, so a spec read back and written again is byte-identical.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from collections.abc import Iterable
+from typing import Annotated, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+
+from dma.spec.gold import GoldTable, RejectedGold, UnansweredQuestion, validate_gold
+from dma.spec.names import ColumnRef, ColumnType, MappingId, Name, RuleId, TableOrColumnRef
+from dma.spec.operators import OperatorCall
+from dma.spec.paths import SpecPath
+
+MODEL_VERSION = 1
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+# --- Source -----------------------------------------------------------------------------------
+
+
+class Source(_Strict):
+    source_id: str
+    record_format: Literal["jsonl"] = "jsonl"
+    contract_id: str
+    schema_fingerprint: str
+
+
+# --- Design -----------------------------------------------------------------------------------
+
+
+class RootRowSource(_Strict):
+    kind: Literal["root"] = "root"
+
+
+class ExplodeRowSource(_Strict):
+    kind: Literal["explode"] = "explode"
+    path: SpecPath
+    pre_transform: OperatorCall | None = None
+
+
+RowSource = Annotated[RootRowSource | ExplodeRowSource, Field(discriminator="kind")]
+
+
+class Dedup(_Strict):
+    keys: tuple[Name, ...] | None = None
+    """None means the primary key."""
+    keep: Literal["first_by_src_ordinal"] = "first_by_src_ordinal"
+
+
+class ForeignKey(_Strict):
+    name: Name
+    columns: tuple[Name, ...] = Field(min_length=1)
+    ref_entity: Name
+    ref_columns: tuple[Name, ...] = Field(min_length=1)
+
+
+class Column(_Strict):
+    name: Name
+    type: ColumnType
+    nullable: bool = True
+    description: str = ""
+    semantic_role: str | None = None
+    expected_domain: str | None = None
+    source_hints: tuple[SpecPath, ...] = ()
+
+
+class Entity(_Strict):
+    name: Name
+    description: str = ""
+    row_source: RowSource
+    grain: str = ""
+    primary_key: tuple[Name, ...] = Field(min_length=1)
+    dedup: Dedup | None = None
+    foreign_keys: tuple[ForeignKey, ...] = ()
+    columns: tuple[Column, ...] = Field(min_length=1)
+
+
+class DesignValidation(_Strict):
+    status: Literal["passed", "failed", "overridden"]
+    findings: tuple[str, ...] = ()
+    reason: str | None = None
+    who: str | None = None
+
+    @model_validator(mode="after")
+    def _override_has_reason(self) -> Self:
+        if self.status == "overridden" and not self.reason:
+            raise ValueError("an overridden design validation needs a reason")
+        return self
+
+
+class TargetDesign(_Strict):
+    design_version: int = Field(ge=1)
+    validation: DesignValidation | None = None
+    entities: tuple[Entity, ...] = Field(min_length=1)
+    gold: tuple[GoldTable, ...] = ()
+    rejected_gold: tuple[RejectedGold, ...] = ()
+    unanswered_questions: tuple[UnansweredQuestion, ...] = ()
+
+    @model_validator(mode="after")
+    def _gold_within_feature_gate(self) -> Self:
+        findings = [f for table in self.gold for f in validate_gold(table)]
+        if findings:
+            raise ValueError("; ".join(findings))
+        return self
+
+
+# --- Mappings ---------------------------------------------------------------------------------
+
+ReviewStatus = Literal[
+    "needs_review", "provisionally_accepted", "approved", "edited", "rejected", "blocked"
+]
+
+
+class Review(_Strict):
+    status: ReviewStatus = "needs_review"
+    reviewer: str | None = None
+    """Who set the status; `hand_written` for hand-written specs."""
+    note: str | None = None
+
+
+class Alternative(_Strict):
+    source_paths: tuple[SpecPath, ...] = ()
+    transform: tuple[OperatorCall, ...] = ()
+    rationale: str | None = None
+
+
+class Mapping(_Strict):
+    mapping_id: MappingId
+    target: ColumnRef
+    design_version: int = Field(ge=1)
+    source_paths: tuple[SpecPath, ...] = ()
+    transform: tuple[OperatorCall, ...] = ()
+    """Applied in order to `source_paths[0]`; empty means identity (ADR-0008)."""
+    unsupported: str | None = None
+    """Why no executable transform exists, when that is the case."""
+    rationale: str | None = None
+    alternatives: tuple[Alternative, ...] = ()
+    proposer_confidence: Literal["high", "medium", "low"] | None = None
+    evidence: dict[str, JsonValue] | None = None
+    """Sample-execution and verifier evidence; its shape is settled in T14 and T20."""
+    score: int | None = Field(default=None, ge=0, le=100)
+    review: Review = Review()
+
+
+# --- Rules, dispositions, change log ----------------------------------------------------------
+
+RuleKind = Literal[
+    "not_null", "unique", "range", "accepted_values", "regex", "grain", "join_row_count"
+]
+
+
+class QualityRule(_Strict):
+    rule_id: RuleId
+    target: TableOrColumnRef
+    kind: RuleKind
+    params: dict[str, JsonValue] = {}
+    severity: Literal["warn", "quarantine", "fail"]
+    allow_null: bool = False
+    """Whether a null value passes; missing values are judged by `not_null` rules alone."""
+    origin: Literal["hand_written", "agent", "generated"] = "hand_written"
+    rationale: str | None = None
+
+
+class SourceDisposition(_Strict):
+    path: SpecPath
+    status: Literal["unmapped", "excluded", "unsupported"]
+    reason: str
+
+
+class ChangeLogEntry(_Strict):
+    spec_version: int = Field(ge=1)
+    summary: str
+    approval_ids: tuple[str, ...] = ()
+
+
+# --- The spec ---------------------------------------------------------------------------------
+
+
+class MigrationSpec(_Strict):
+    model_version: int = MODEL_VERSION
+    spec_version: int = Field(ge=1)
+    parent_version: int | None = None
+    status: Literal["draft", "in_review", "approved", "superseded"] = "draft"
+    origin: Literal["hand_written", "agent", "reference"]
+    source: Source
+    objective_ref: str | None = None
+    design: TargetDesign
+    mappings: tuple[Mapping, ...] = ()
+    rules: tuple[QualityRule, ...] = ()
+    source_dispositions: tuple[SourceDisposition, ...] = ()
+    change_log: tuple[ChangeLogEntry, ...] = ()
+
+    @model_validator(mode="after")
+    def _ids_are_unique(self) -> Self:
+        _refuse_duplicates("mapping_id", (m.mapping_id for m in self.mappings))
+        _refuse_duplicates("rule_id", (r.rule_id for r in self.rules))
+        return self
+
+    @classmethod
+    def from_json(cls, text: str | bytes) -> MigrationSpec:
+        return cls.model_validate_json(text)
+
+    def to_json(self) -> str:
+        data = self.model_dump(mode="json", by_alias=True)
+        return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def _refuse_duplicates(field: str, values: Iterable[str]) -> None:
+    repeated = sorted(v for v, n in Counter(values).items() if n > 1)
+    if repeated:
+        raise ValueError(f"duplicate {field}: {', '.join(repeated)}")
+

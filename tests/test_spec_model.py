@@ -1,0 +1,131 @@
+"""MigrationSpec through its canonical JSON form (ADR-0006, ADR-0008)."""
+
+import json
+
+import pytest
+from pydantic import ValidationError
+
+from dma.spec.models import MigrationSpec
+from dma.spec.paths import ELEMENT, SpecPath
+
+
+def _load(raw: dict) -> MigrationSpec:
+    return MigrationSpec.from_json(json.dumps(raw))
+
+
+@pytest.mark.unit
+def test_a_hand_written_spec_validates_with_p0_core_fields_defaulted(hand_written_spec):
+    spec = _load(hand_written_spec)
+
+    assert spec.status == "draft"
+    assert spec.objective_ref is None
+    assert spec.design.validation is None
+    assert spec.design.rejected_gold == ()
+    assert spec.design.unanswered_questions == ()
+    assert spec.change_log == ()
+    assert spec.mappings[0].transform == ()
+    assert spec.mappings[0].score is None
+    assert spec.rules[0].severity == "quarantine"
+
+
+@pytest.mark.unit
+def test_paths_in_the_spec_are_segment_lists_written_as_display_strings(hand_written_spec):
+    spec = _load(hand_written_spec)
+
+    assert spec.mappings[1].source_paths == (SpecPath(("Stars-Raw",)),)
+    row_source = spec.design.entities[1].row_source
+    assert row_source.kind == "explode"
+    assert row_source.path.segments == ("categories", ELEMENT)
+    written = json.loads(spec.to_json())
+    assert written["mappings"][1]["source_paths"] == ["`Stars-Raw`"]
+    assert written["design"]["entities"][1]["row_source"]["path"] == "categories[]"
+
+
+@pytest.mark.unit
+def test_operator_calls_are_told_apart_by_op_with_their_own_args(hand_written_spec):
+    spec = _load(hand_written_spec)
+
+    trim, cast = spec.mappings[1].transform
+    assert trim.op == "trim"
+    assert cast.op == "cast" and cast.to == "double"
+    null_if = spec.mappings[2].transform[0]
+    assert null_if.op == "null_if" and null_if.values == ("", "n/a")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "transform",
+    [
+        [{"op": "no_such_op"}],
+        [{"op": "cast"}],
+        [{"op": "trim", "to": "double"}],
+        [{"op": "cast", "to": "not a type"}],
+    ],
+)
+def test_unknown_operators_and_wrong_args_are_refused(transform, hand_written_spec):
+    raw = hand_written_spec
+    raw["mappings"][1]["transform"] = transform
+
+    with pytest.raises(ValidationError):
+        _load(raw)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"severity": "error"},
+        {"kind": "made_up"},
+        {"rule_id": "rule-1"},
+        {"allow_null": "sometimes"},
+    ],
+)
+def test_quality_rules_are_validated(change, hand_written_spec):
+    raw = hand_written_spec
+    raw["rules"][0].update(change)
+
+    with pytest.raises(ValidationError):
+        _load(raw)
+
+
+@pytest.mark.unit
+def test_a_bronze_section_is_refused(hand_written_spec):
+    raw = hand_written_spec
+    raw["bronze"] = {"table": "x"}
+
+    with pytest.raises(ValidationError):
+        _load(raw)
+
+
+@pytest.mark.unit
+def test_duplicate_mapping_ids_are_refused(hand_written_spec):
+    raw = hand_written_spec
+    raw["mappings"][1]["mapping_id"] = "m-001"
+
+    with pytest.raises(ValidationError, match="m-001"):
+        _load(raw)
+
+
+@pytest.mark.unit
+def test_an_overridden_design_validation_needs_a_reason(hand_written_spec):
+    raw = hand_written_spec
+    raw["design"]["validation"] = {"status": "overridden", "findings": ["pk not unique"]}
+
+    with pytest.raises(ValidationError, match="reason"):
+        _load(raw)
+
+
+@pytest.mark.unit
+def test_the_canonical_json_round_trips_byte_for_byte(hand_written_spec):
+    raw = hand_written_spec
+    raw["design"]["validation"] = {
+        "status": "overridden",
+        "findings": ["pk not unique"],
+        "reason": "known duplicates",
+        "who": "anna",
+    }
+    text = _load(raw).to_json()
+
+    assert MigrationSpec.from_json(text).to_json() == text
+    assert text.endswith("}\n")
+    assert json.loads(text)["origin"] == "hand_written"
