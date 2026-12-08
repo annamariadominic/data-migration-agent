@@ -236,3 +236,19 @@ def test_the_code_page_shows_the_generated_package(app, service):
     assert "def build_business" in app.code[0].value
     app.selectbox(key="code_file").set_value("config.yaml").run()
     assert app.code[0].value.strip() == "run_id: x"
+
+
+def test_a_run_without_a_package_says_so(app, service):
+    import json
+
+    m, _ = _with_batch(service)
+    run_dir = service.workspace.migration_dir(m.migration_id) / "runs" / RUN_ID
+    run_dir.mkdir(parents=True)
+    record = {"run_id": RUN_ID, "status": "failed", "error": "the run could not start: boom"}
+    (run_dir / "run.json").write_text(json.dumps(record))
+
+    app.switch_page("pages/generated_code.py").run()
+    assert not app.exception and "generated no package" in _texts(app)
+    app.switch_page("pages/runs_report.py").run()
+    assert not app.exception
+    assert "the run could not start: boom" in app.code[0].value

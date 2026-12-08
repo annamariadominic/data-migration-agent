@@ -33,11 +33,10 @@ def not_built(title: str, what: str) -> None:
 
 def pick_migration(service: Service, key: str) -> str | None:
     """A migration select box, newest first; None (with a hint) when there are none."""
-    migrations = service.list_migrations()
-    if not migrations:
+    names = service.list_migration_names()
+    if not names:
         st.caption("No migrations yet. Create one on the Migrations page.")
         return None
-    names = {m.migration_id: m.name for m in migrations}
     return st.selectbox(
         "Migration", list(names), key=key, format_func=lambda i: f"{names[i]} · {i}"
     )

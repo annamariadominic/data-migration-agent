@@ -23,6 +23,9 @@ run_id = st.selectbox("Run", [r.run_id for r in runs], key="code_run")
 run = service.get_run(migration_id, run_id)
 st.caption(f"Spec v{run.spec_version} · code hash `{run.code_hash}` · generated/ in the run folder")
 files = service.list_generated_files(migration_id, run_id)
+if not files:
+    st.caption("This run generated no package; see its error on the Runs & Report page.")
+    st.stop()
 name = st.selectbox(
     "File", files, key="code_file", index=files.index("silver.py") if "silver.py" in files else 0
 )

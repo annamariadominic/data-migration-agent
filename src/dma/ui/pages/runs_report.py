@@ -47,6 +47,7 @@ with st.container(border=True):
         try:
             with st.spinner("Running the pipeline. Spark takes a minute to start..."):
                 run = service.run_pipeline(migration_id, batch_id)
+            st.session_state["report_run"] = run.run_id  # show the run just finished
             if run.status == "published":
                 st.success(f"Run `{run.run_id}` published every table.")
             else:
@@ -67,11 +68,12 @@ st.markdown(
     f"**{run.status or 'unknown'}** · exit code {run.exit_code} · {duration}"
     f" · spec v{run.spec_version} · batch `{run.batch_id}` · code `{run.code_hash}`"
 )
+if run.error:
+    st.error("The run failed outside its report:")
+    st.code(run.error, language="text")
 report = service.get_report(migration_id, run_id)
 if report is None:
-    st.error("The pipeline stopped before writing its report.")
-    if run.error:
-        st.code(run.error, language="text")
+    st.caption("This run has no readable report.")
     st.stop()
 assert report is not None
 
