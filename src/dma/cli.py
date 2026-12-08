@@ -14,13 +14,16 @@ from dma import __version__, runtime
 
 if TYPE_CHECKING:
     from dma.service import Service
+    from dma.spec.objective import CriticalField, Framing, MigrationObjective, ObjectiveDraft
 
 app = typer.Typer(help="Data migration agent.", no_args_is_help=True)
 migration_app = typer.Typer(help="Create and list migrations.", no_args_is_help=True)
 batch_app = typer.Typer(help="Register input batches.", no_args_is_help=True)
 run_app = typer.Typer(help="List runs.", no_args_is_help=True)
+objective_app = typer.Typer(help="Frame and confirm the objective.", no_args_is_help=True)
 app.add_typer(migration_app, name="migration")
 app.add_typer(batch_app, name="batch")
+app.add_typer(objective_app, name="objective")
 app.add_typer(run_app, name="run")
 
 ConfigOption = Annotated[Path, typer.Option(help="Path to dma.yaml.")]
@@ -187,6 +190,103 @@ def batch_verify(
     with _service(config) as service:
         batch = service.verify_batch(migration_id, batch_id, full_rehash=full_rehash)
         typer.echo(f"batch {batch.batch_id}: {_plural(len(batch.files), 'file')} unchanged")
+
+
+@objective_app.command("frame")
+def objective_frame(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    batch_id: Annotated[
+        str | None, typer.Option("--batch", help="Batch to profile (default: the newest).")
+    ] = None,
+    text: Annotated[
+        str | None,
+        typer.Option(help="Objective text (default: the migration's; empty for candidates)."),
+    ] = None,
+    accept_objective: Annotated[
+        bool, typer.Option("--accept-objective", help="Confirm the proposal as a new version.")
+    ] = False,
+    pick: Annotated[
+        int | None, typer.Option(help="Which candidate to confirm when there is no text.")
+    ] = None,
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Frame the objective with L1 (three candidates when there is no text); confirm with
+    --accept-objective. Rerunning replays the answer from the LLM cache."""
+    with _service(config) as service:
+        migration = service.get_migration(migration_id)
+        batch = batch_id or service.latest_batch(migration_id).batch_id
+        drafts = service.frame_objective(
+            migration_id, batch, migration.objective_text if text is None else text
+        )
+        for n, draft in enumerate(drafts, start=1):
+            _echo_draft(draft, f"candidate {n}" if len(drafts) > 1 else "proposal")
+        if not accept_objective:
+            typer.echo("not confirmed: rerun with --accept-objective to confirm it")
+            return
+        if pick is None and len(drafts) > 1 or pick is not None and not 1 <= pick <= len(drafts):
+            typer.echo(f"error: pass --pick 1-{len(drafts)} to choose a candidate", err=True)
+            raise typer.Exit(1)
+        objective = service.confirm_objective(migration_id, drafts[(pick or 1) - 1])
+        typer.echo(f"confirmed objective v{objective.objective_version:03d}")
+
+
+@objective_app.command("show")
+def objective_show(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    version: Annotated[int | None, typer.Option(help="Version (default: the latest).")] = None,
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Show a confirmed objective version."""
+    with _service(config) as service:
+        _echo_objective(service.get_objective(migration_id, version))
+
+
+def _source(framing: Framing | None) -> str:
+    return "written by hand" if framing is None else framing.source
+
+
+def _echo_draft(draft: ObjectiveDraft, title: str) -> None:
+    typer.echo(f"{title} ({_source(draft.framing)})")
+    typer.echo(f"  {draft.statement}")
+    _echo_parts(
+        draft.use_cases,
+        [f"{n}. {q}" for n, q in enumerate(draft.key_questions, start=1)],
+        draft.critical_fields,
+        draft.assumptions,
+    )
+
+
+def _echo_objective(objective: MigrationObjective) -> None:
+    marks = [_source(objective.framing)]
+    marks += ["inferred"] if objective.inferred else []
+    marks += ["edited"] if objective.edited else []
+    typer.echo(f"objective v{objective.objective_version:03d} ({', '.join(marks)})")
+    typer.echo(f"  {objective.statement}")
+    _echo_parts(
+        objective.use_cases,
+        [f"{q.question_id}  {q.text}" for q in objective.key_questions],
+        objective.critical_fields,
+        objective.assumptions,
+    )
+
+
+def _echo_parts(
+    use_cases: tuple[str, ...],
+    questions: list[str],
+    critical_fields: tuple[CriticalField, ...],
+    assumptions: tuple[str, ...],
+) -> None:
+    if use_cases:
+        typer.echo(f"  use cases: {'; '.join(use_cases)}")
+    typer.echo("  key questions:")
+    for line in questions:
+        typer.echo(f"    {line}")
+    typer.echo("  critical fields (keys and foreign keys are always critical):")
+    for field in critical_fields:
+        typer.echo(f"    {field.path}: {field.reason}")
+    typer.echo("  assumptions:")
+    for assumption in assumptions or ("none stated",):
+        typer.echo(f"    - {assumption}")
 
 
 @run_app.command("list")
