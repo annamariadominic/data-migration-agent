@@ -153,3 +153,14 @@ def test_generic_nested_fixture_has_the_shapes_that_break_naive_pipelines():
     assert case_clashes, "keys differing only in case"
     all_null = [k for k in records[0] if all(r.get(k) is None for r in records)]
     assert all_null, "a field that is null in every record"
+
+
+def test_a_small_yelp_like_batch_still_plants_every_case():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("make_fixtures", GENERATOR)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    _, sidecar = module.yelp_like(size=17)
+    assert {c["case"] for c in sidecar["cases"]} >= REQUIRED_CASES

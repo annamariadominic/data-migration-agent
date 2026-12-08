@@ -28,7 +28,7 @@ cases:
   raw_contains: '{''garage'': False, ''street'':"'
   detail: attributes.BusinessParking is a truncated Python-literal dict
 - case: malformed_value
-  business_id: fx_biz_0010
+  business_id: fx_biz_0003
   raw_contains: '"review_count": "1,204"'
   detail: review_count is the text 1,204, which does not convert to a number
 - case: null_business_id
