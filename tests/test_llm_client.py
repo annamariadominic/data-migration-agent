@@ -406,3 +406,52 @@ def test_the_call_log_reader_skips_a_half_written_last_line(tmp_path, workspace,
     log.write_text(log.read_text() + '{"stage": "L1", "sou')
 
     assert len(workspace.read_llm_calls(MIGRATION)) == 1
+
+
+@pytest.mark.unit
+def test_a_call_after_a_crashed_append_starts_a_fresh_line(tmp_path, workspace, prompts):
+    client, _ = make_client(tmp_path, workspace, prompts)
+    call(client)
+    log = workspace.migration_dir(MIGRATION) / "llm_calls.jsonl"
+    log.write_bytes(log.read_bytes() + b'{"stage": "L1", "city": "S\xc3')  # cut mid-character
+
+    call(client)
+
+    assert [r["source"] for r in workspace.read_llm_calls(MIGRATION)] == ["live", "replayed"]
+
+
+@pytest.mark.unit
+def test_the_call_log_is_written_as_ascii(tmp_path, workspace, prompts):
+    client, _ = make_client(tmp_path, workspace, prompts)
+
+    call(client, input_artifact_ids=["batch:café"])
+
+    log = workspace.migration_dir(MIGRATION) / "llm_calls.jsonl"
+    assert log.read_bytes().isascii()
+    assert workspace.read_llm_calls(MIGRATION)[0]["input_artifact_ids"] == ["batch:café"]
+
+
+@pytest.mark.unit
+def test_a_replay_only_cache_miss_is_logged(tmp_path, workspace, prompts):
+    client, _ = make_client(tmp_path, workspace, prompts, mode="replay_only")
+
+    with pytest.raises(CacheMiss):
+        call(client)
+
+    (record,) = workspace.read_llm_calls(MIGRATION)
+    assert record["source"] == "replayed"
+    assert record["error"].startswith("CacheMiss")
+
+
+@pytest.mark.unit
+def test_an_invalid_cached_answer_is_logged(tmp_path, workspace, prompts):
+    client, _ = make_client(tmp_path, workspace, prompts)
+    key = call(client).cache_key
+    workspace.llm_cache.write(key, {**workspace.llm_cache.read(key), "output": {"town": "P"}})
+
+    with pytest.raises(LLMOutputInvalid):
+        call(client)
+
+    _, failed = workspace.read_llm_calls(MIGRATION)
+    assert failed["source"] == "replayed"
+    assert failed["error"].startswith("LLMOutputInvalid")

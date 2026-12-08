@@ -124,10 +124,13 @@ class LLMClient:
         source: Source = "replayed"
         if entry is None:
             if self.mode == "replay_only":
-                raise CacheMiss(
+                miss = CacheMiss(
                     f"no cached answer for {stage} {template.ref} "
                     f"(cache key {key}) and cache_mode is replay_only"
                 )
+                latency_ms = (self.clock() - started) * 1000
+                self._log(stage, identity, key, None, "replayed", latency_ms, error=miss)
+                raise miss
             request = Request(
                 model=stage_config.model,
                 prompt=rendered,
@@ -151,7 +154,9 @@ class LLMClient:
         try:
             output = output_model.model_validate(entry["output"])
         except ValidationError as exc:
-            raise LLMOutputInvalid(f"cached answer {key} no longer validates: {exc}") from exc
+            invalid = LLMOutputInvalid(f"cached answer {key} no longer validates: {exc}")
+            self._log(stage, identity, key, entry, source, latency_ms, error=invalid)
+            raise invalid from exc
         record = self._log(stage, identity, key, entry, source, latency_ms)
         return LLMResult(output=output, source=source, cache_key=key, record=record)
 
@@ -191,14 +196,16 @@ class LLMClient:
         latency_ms: float,
         error: Exception | None = None,
     ) -> dict[str, Any]:
-        """Append one call-log record. A live call that failed has no entry: its record carries
-        the error, with model, tokens and cost unknown."""
+        """Append one call-log record. A failed call (a live call that raised, or a replay_only
+        cache miss) has no entry: its record carries the error, with model, tokens and cost
+        unknown. A cached answer that no longer validates is logged with its entry and error."""
         replayed = source == "replayed"
         entry = entry or {
             "resolved_model": None,
             "input_tokens": None,
             "output_tokens": None,
             "cost_usd": None,
+            "latency_ms": None,
         }
         record: dict[str, Any] = {
             "at": _now(),
