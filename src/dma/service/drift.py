@@ -213,12 +213,12 @@ def similarity_of(old: PathProfile | None, new: PathProfile | None) -> float:
     if old_rate is not None and new_rate is not None and max(old_rate, new_rate) > 0:
         scores.append(min(old_rate, new_rate) / max(old_rate, new_rate))
     if old.top_values and new.top_values:
-        old_values = _shares((repr(v.value), v.count) for v in old.top_values)
-        new_values = _shares((repr(v.value), v.count) for v in new.top_values)
+        old_values = _shares(((repr(v.value), v.count) for v in old.top_values), old)
+        new_values = _shares(((repr(v.value), v.count) for v in new.top_values), new)
         scores.append(_overlap(old_values, new_values))
     if old.patterns and new.patterns:
-        old_patterns = _shares((p.pattern, p.count) for p in old.patterns)
-        new_patterns = _shares((p.pattern, p.count) for p in new.patterns)
+        old_patterns = _shares(((p.pattern, p.count) for p in old.patterns), old)
+        new_patterns = _shares(((p.pattern, p.count) for p in new.patterns), new)
         scores.append(_overlap(old_patterns, new_patterns))
     return sum(scores) / len(scores)
 
@@ -228,11 +228,11 @@ def _distinct_rate(p: PathProfile) -> float | None:
     return p.distinct_count / values if p.distinct_count is not None and values > 0 else None
 
 
-def _shares(counts: Iterable[tuple[str, int]]) -> dict[str, float]:
-    """Each value's share of the counted values."""
-    items = list(counts)
-    total = sum(n for _, n in items)
-    return {k: n / total for k, n in items} if total else {}
+def _shares(counts: Iterable[tuple[str, int]], profile: PathProfile) -> dict[str, float]:
+    """Each top value's share of all the path's non-null values, not of the top k alone, so
+    a value common in one path and rare in the other does not look alike."""
+    total = profile.count - profile.null_count
+    return {k: n / total for k, n in counts} if total > 0 else {}
 
 
 def _overlap(old: dict[str, float], new: dict[str, float]) -> float:
@@ -266,8 +266,10 @@ class _Lineage:
         ]
 
     def readers(self, path: str) -> tuple[list[tuple[Mapping, SpecPath]], list[str]]:
-        """Executable mappings reading `path` or a value inside it, each with the source path
-        (from the record root) it reads it through, and the entities exploding `path`."""
+        """Executable mappings whose source path is `path` or holds it (an ancestor: a change
+        inside a struct or array changes the value read), each with that source path from the
+        record root, and the entities exploding `path`. A mapping reading a value inside
+        `path` is reached through that value's own row: the contract lists every node."""
         segments = SpecPath.parse(path).segments
         mappings = [
             (m, p)

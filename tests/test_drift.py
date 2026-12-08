@@ -220,8 +220,8 @@ def test_any_other_type_change_is_type_changed(old, new):
 # --- rename candidates -------------------------------------------------------------------------
 
 
-def _profile(**paths: tuple[str, float, list]) -> SampleProfile:
-    """Path -> (type, null rate, top values as (value, count))."""
+def _profile(**paths: tuple) -> SampleProfile:
+    """Path -> (type, null rate, top values as (value, count)[, distinct count])."""
     return SampleProfile(
         record_count=100,
         paths=tuple(
@@ -232,13 +232,13 @@ def _profile(**paths: tuple[str, float, list]) -> SampleProfile:
                 count=100,
                 null_count=int(null_rate * 100),
                 null_rate=null_rate,
-                distinct_count=len(top),
+                distinct_count=distinct[0] if distinct else len(top),
                 top_values=tuple(ValueCount(value=v, count=n) for v, n in top),
                 patterns=(),
                 embedded=None,
                 element_paths=(),
             )
-            for path, (kind, null_rate, top) in paths.items()
+            for path, (kind, null_rate, top, *distinct) in paths.items()
         ),
         candidate_keys=(),
     )
@@ -278,6 +278,16 @@ def test_rename_candidates_are_ranked_by_profile_similarity_and_dissimilar_ones_
     assert [added for added, _ in ranked] == ["rating_value", "score"]
     assert ranked[0][1] == pytest.approx(1.0)
     assert ranked[1][1] is not None and 0.5 <= ranked[1][1] < 1.0
+
+
+def test_top_values_are_compared_as_shares_of_all_values_not_of_the_top_k():
+    # 1.0 is half of the removed path's values but a twentieth of the added path's
+    report = _report(
+        {**_without("stars"), "rating_value": "double"},
+        baseline_profile=_profile(stars=("double", 0.0, [(1.0, 50)], 20)),
+        profile=_profile(rating_value=("double", 0.0, [(1.0, 5)], 100)),
+    )
+    assert report.rename_candidates == ()
 
 
 def test_containers_are_not_rename_candidates():
