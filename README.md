@@ -37,7 +37,13 @@ mv .venv .venv.nosync && ln -s .venv.nosync .venv && chflags -R nohidden .venv.n
 | `make e2e` | Subprocess tests of runnable packages |
 | `make live` | Real API calls (costs money) |
 | `make check` | ruff lint and format check, pyright on `dma.spec` |
+| `uv run python scripts/make_fixtures.py` | Regenerates the synthetic fixtures in `examples/fixtures/` (byte-identical from the seed) |
+| `uv run python scripts/extract_sample.py <file.json>` | Writes a seeded 2,000-record sample and its `.sha256` to `<data_dir>/samples/` |
 
 ## Configuration
 
 `dma.yaml` holds every setting: workspace and data paths, per-stage LLM settings, prices, sample sizes, `table_format` (`delta` or `parquet`), review and cache modes, parallelism and scoring thresholds. API keys live only in `.env`, which is gitignored. A secret-looking key in `dma.yaml` is rejected.
+
+## Data hygiene
+
+Nothing Yelp-derived is committed: samples, golden records, drift batches and cassettes live in `data_dir`. The repo holds only synthetic fixtures (`examples/fixtures/`, ids starting `fx_`), and a guard test fails if a Yelp-looking file is tracked.
