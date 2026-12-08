@@ -107,7 +107,8 @@ def config_path(tmp_path):
 
     text = (Path(__file__).resolve().parents[1] / "dma.yaml").read_text()
     for key, folder in (("workspace", "ws"), ("data_dir", "datadir")):
-        text, swaps = re.subn(rf"^{key}:.*$", f"{key}: {tmp_path / folder}", text, flags=re.M)
+        line = f"{key}: {tmp_path / folder}"  # inserted literally: Windows paths hold backslashes
+        text, swaps = re.subn(rf"^{key}:.*$", lambda _, line=line: line, text, flags=re.M)
         assert swaps == 1, f"dma.yaml has no single top-level {key} line"
     (tmp_path / "datadir").mkdir()
     path = tmp_path / "dma.yaml"
