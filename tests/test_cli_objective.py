@@ -32,7 +32,7 @@ CANDIDATES = {"candidates": [proposal(f"Goal {n}") for n in (1, 2, 3)]}
 
 
 @pytest.fixture
-def setup(config_path, service, monkeypatch):
+def setup(config_path, service, monkeypatch, inline_jobs):
     def infer(landing, out, batch_id):
         fields = [{"path": p, "type": t, "all_null": False} for p, t in (("id", "string"),)]
         fields.append({"path": "stars", "type": "double", "all_null": False})

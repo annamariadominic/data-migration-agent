@@ -218,8 +218,9 @@ def objective_frame(
     """Frame the objective with L1 (three candidates when there is no text); confirm with
     --accept-objective. Rerunning replays the answer from the LLM cache.
 
-    Framing runs as a job of the migration. --detach starts it and returns; follow it with
-    `dma job show`, then rerun without --detach to confirm from the cache."""
+    Framing runs as a detached job of the migration; --wait (the default) waits for it,
+    --detach returns at once. Follow a job with `dma job show`, then rerun without --detach
+    to confirm from the cache."""
     if not wait and accept_objective:
         typer.echo("error: --detach cannot --accept-objective; confirm once it is done", err=True)
         raise typer.Exit(1)
@@ -227,15 +228,17 @@ def objective_frame(
         migration = service.get_migration(migration_id)
         batch = batch_id or service.latest_batch(migration_id).batch_id
         job = service.start_frame_objective(
-            migration_id,
-            batch,
-            migration.objective_text if text is None else text,
-            detach=not wait,
+            migration_id, batch, migration.objective_text if text is None else text
         )
+        follow = f"  dma job show {migration_id} {job.job_id}"
         if not wait:
-            typer.echo(f"started job {job.job_id}; follow it with:")
-            typer.echo(f"  dma job show {migration_id} {job.job_id}")
+            typer.echo(f"started job {job.job_id}; follow it with:\n{follow}")
             return
+        try:
+            job = service.wait_job(migration_id, job.job_id)
+        except KeyboardInterrupt:
+            typer.echo(f"stopped waiting; job {job.job_id} runs on. Follow it with:\n{follow}")
+            raise typer.Exit(130) from None
         if job.status != "succeeded":
             typer.echo(f"error: {job.error}", err=True)
             raise typer.Exit(1)

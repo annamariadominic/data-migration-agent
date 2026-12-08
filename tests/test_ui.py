@@ -419,7 +419,7 @@ def _objective_proposal(statement):
 
 
 @pytest.fixture
-def framed(service, monkeypatch):
+def framed(service, monkeypatch, inline_jobs):
     """A migration with a profiled batch, and L1 answering from a script."""
     from dma.llm import ScriptedTransport
 
@@ -428,7 +428,6 @@ def framed(service, monkeypatch):
         monkeypatch.setattr(
             "dma.service.core.default_transports", lambda *_: {"anthropic": transport}
         )
-        monkeypatch.setattr("dma.service.jobs.spawn_runner", _inline_runner)
         fields = [("city", "string", False), ("id", "string", False), ("stars", "double", False)]
         data = b'{"id": "a", "stars": 4.5, "city": "X"}\n{"id": "b", "stars": 3.0, "city": "Y"}\n'
         m, batch = _register_with_contract(service, monkeypatch, data, fields)
@@ -439,15 +438,6 @@ def framed(service, monkeypatch):
         return m, batch, transport
 
     return make
-
-
-def _inline_runner(settings, migration_id, job_id):
-    """The detached runner, run here, so the scripted transport answers: a framing job has
-    ended by the time the page polls it."""
-    from dma.service import Service
-
-    Service(settings).run_job(migration_id, job_id)
-    return os.getpid()
 
 
 def _editor(widgets, label):

@@ -87,11 +87,16 @@ def _drafts_key(migration_id: str, batch: str) -> str:
     return f"objective_drafts:{migration_id}:{batch}"
 
 
+def _generation_key(drafts_key: str) -> str:
+    return f"{drafts_key}:generation"
+
+
 drafts_key = _drafts_key(migration_id, batch_id)
-generation_key = f"{drafts_key}:generation"
+generation_key = _generation_key(drafts_key)
 # L1 runs as a detached job (ADR-0013), so it survives reruns and reloads: the page polls it.
 # A job someone else started (another tab, `dma objective frame --detach`) is followed too.
 job_key = f"objective_job:{migration_id}"
+error_key = f"objective_job_error:{migration_id}"
 active = service.active_job(migration_id)
 if active is not None and active.kind == "frame_objective":
     st.session_state[job_key] = active.job_id
@@ -103,17 +108,16 @@ def _poll(migration_id: str, job_id: str) -> None:
     if not job.done:
         st.info(f"Framing the objective (L1) as job {job.job_id}: {job.status}...")
         return
-    st.session_state.pop(f"objective_job:{migration_id}", None)
+    st.session_state.pop(job_key, None)
+    framed_key = _drafts_key(migration_id, job.params["batch_id"])
     if job.status == "succeeded":
-        drafts_of = _drafts_key(migration_id, job.params["batch_id"])
-        st.session_state[drafts_of] = service.objective_drafts(job)
+        st.session_state[framed_key] = service.objective_drafts(job)
         # New editor widgets for every framing, so edits to the last proposal never carry over.
-        st.session_state[f"{drafts_of}:generation"] = (
-            st.session_state.get(f"{drafts_of}:generation", 0) + 1
-        )
+        generation = _generation_key(framed_key)
+        st.session_state[generation] = st.session_state.get(generation, 0) + 1
     else:
-        st.session_state.pop(_drafts_key(migration_id, job.params["batch_id"]), None)
-        st.session_state["objective_job_error"] = job.error
+        st.session_state.pop(framed_key, None)
+        st.session_state[error_key] = job.error
     st.rerun()
 
 
@@ -125,7 +129,7 @@ if st.button("Frame objective", key="frame", type="primary", disabled=job_key in
     else:
         st.session_state[job_key] = job.job_id
         st.rerun()  # draw the page again with the button disabled while the job runs
-if error := st.session_state.pop("objective_job_error", None):
+if error := st.session_state.pop(error_key, None):
     st.error(error)
 if job_key in st.session_state:
     _poll(migration_id, st.session_state[job_key])
