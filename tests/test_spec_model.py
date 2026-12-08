@@ -143,3 +143,71 @@ def test_elem_is_refused_where_paths_are_absolute_from_the_record_root(hand_writ
 
     with pytest.raises(ValidationError, match="@elem"):
         _load(hand_written_spec)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"source_paths": []},
+        {"unsupported": "no representable source", "transform": [{"op": "trim"}]},
+    ],
+)
+def test_a_mapping_needs_an_input_unless_it_is_unsupported(hand_written_spec, change):
+    hand_written_spec["mappings"][1].update(change)
+
+    with pytest.raises(ValidationError, match="m-002"):
+        _load(hand_written_spec)
+
+
+@pytest.mark.unit
+def test_an_unsupported_mapping_needs_no_source_path(hand_written_spec):
+    hand_written_spec["mappings"][1].update(
+        source_paths=[], transform=[], unsupported="no representable source"
+    )
+
+    assert _load(hand_written_spec).mappings[1].unsupported == "no representable source"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("change", "named"),
+    [
+        (lambda s: s["design"]["entities"][1].update(name="business"), "business"),
+        (
+            lambda s: s["design"]["entities"][0]["columns"].append(
+                {"name": "stars", "type": "int"}
+            ),
+            "stars",
+        ),
+        (lambda s: s["design"]["gold"].append(dict(s["design"]["gold"][0])), "stars_by_city"),
+    ],
+)
+def test_duplicate_names_in_the_design_are_refused(hand_written_spec, change, named):
+    change(hand_written_spec)
+
+    with pytest.raises(ValidationError, match=named):
+        _load(hand_written_spec)
+
+
+@pytest.mark.unit
+def test_foreign_key_column_lists_must_pair_up(hand_written_spec):
+    hand_written_spec["design"]["entities"][1]["foreign_keys"] = [
+        {
+            "name": "fk_business",
+            "columns": ["business_id", "category"],
+            "ref_entity": "business",
+            "ref_columns": ["business_id"],
+        }
+    ]
+
+    with pytest.raises(ValidationError, match="fk_business"):
+        _load(hand_written_spec)
+
+
+@pytest.mark.unit
+def test_a_spec_from_another_model_version_is_refused(hand_written_spec):
+    hand_written_spec["model_version"] = 2
+
+    with pytest.raises(ValidationError):
+        _load(hand_written_spec)

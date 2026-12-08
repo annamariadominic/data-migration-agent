@@ -24,7 +24,7 @@ from dma.spec.names import ColumnRef, ColumnType, MappingId, Name, RuleId, Table
 from dma.spec.operators import OperatorCall
 from dma.spec.paths import RootPath, SpecPath
 
-MODEL_VERSION = 1
+MODEL_VERSION: Literal[1] = 1
 
 
 # --- Source -----------------------------------------------------------------------------------
@@ -65,6 +65,12 @@ class ForeignKey(StrictModel):
     ref_entity: Name
     ref_columns: tuple[Name, ...] = Field(min_length=1)
 
+    @model_validator(mode="after")
+    def _columns_pair_up(self) -> Self:
+        if len(self.columns) != len(self.ref_columns):
+            raise ValueError(f"foreign key {self.name}: columns and ref_columns differ in length")
+        return self
+
 
 class Column(StrictModel):
     name: Name
@@ -85,6 +91,11 @@ class Entity(StrictModel):
     dedup: Dedup | None = None
     foreign_keys: tuple[ForeignKey, ...] = ()
     columns: tuple[Column, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _column_names_are_unique(self) -> Self:
+        _refuse_duplicates(f"column in entity {self.name}", (c.name for c in self.columns))
+        return self
 
 
 class DesignValidation(StrictModel):
@@ -107,6 +118,12 @@ class TargetDesign(StrictModel):
     gold: tuple[GoldTable, ...] = ()
     rejected_gold: tuple[RejectedGold, ...] = ()
     unanswered_questions: tuple[UnansweredQuestion, ...] = ()
+
+    @model_validator(mode="after")
+    def _names_are_unique(self) -> Self:
+        _refuse_duplicates("entity name", (e.name for e in self.entities))
+        _refuse_duplicates("gold table name", (g.name for g in self.gold))
+        return self
 
     @model_validator(mode="after")
     def _gold_within_feature_gate(self) -> Self:
@@ -153,6 +170,16 @@ class Mapping(StrictModel):
     score: int | None = Field(default=None, ge=0, le=100)
     review: Review = Review()
 
+    @model_validator(mode="after")
+    def _input_unless_unsupported(self) -> Self:
+        if self.unsupported is None and not self.source_paths:
+            raise ValueError(
+                f"mapping {self.mapping_id} needs a source path or an unsupported reason"
+            )
+        if self.unsupported is not None and self.transform:
+            raise ValueError(f"mapping {self.mapping_id} is unsupported, so it takes no transform")
+        return self
+
 
 # --- Rules, dispositions, change log ----------------------------------------------------------
 
@@ -189,7 +216,7 @@ class ChangeLogEntry(StrictModel):
 
 
 class MigrationSpec(StrictModel):
-    model_version: int = MODEL_VERSION
+    model_version: Literal[1] = MODEL_VERSION
     spec_version: int = Field(ge=1)
     parent_version: int | None = None
     status: Literal["draft", "in_review", "approved", "superseded"] = "draft"
