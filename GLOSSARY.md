@@ -29,7 +29,7 @@
 - **Drift report**: a batch artifact classifying path changes against the approved contract, with a verdict and the blocked tables.
 - **Rename candidate**: a removed and an added path with compatible types and similar profiles. Reported, not remapped, in P0-core.
 - **Live / replayed**: whether an LLM output came from a provider call or from the cache.
-- **Cassette**: committed cache entries used to replay LLM stages in tests and the demo.
+- **Cassette**: saved LLM cache entries used to replay LLM stages in tests and the demo. Fixture-derived cassettes are committed; cassettes from real source data stay in `data_dir` (docs/cassettes.md).
 - **Design sample / validation sample**: 2,000 seeded records for profiling and LLM context / the design sample plus selected edge cases for sample execution.
 - **Reference suite**: hand-written labels frozen before prompt tuning: reference design, reference mappings, golden records, faults, drift scenarios.
 - **Record occurrence**: (source file sha256, source position): a migration-independent reference to one record. Evaluation labels use it and resolve it to `_ingest_id` in the current migration.
