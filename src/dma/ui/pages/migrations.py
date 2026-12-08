@@ -11,7 +11,7 @@ st.title("Migrations")
 
 with st.container(border=True):
     st.subheader("New migration")
-    name = st.text_input("Name", key="name", placeholder="Yelp businesses")
+    name = st.text_input("Name", key="name", placeholder="Customer orders")
     objective = st.text_area(
         "Objective (optional)",
         key="objective",

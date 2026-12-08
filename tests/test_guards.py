@@ -107,6 +107,35 @@ def test_the_yelp_guard_flags_each_kind_of_leak(tmp_path):
     assert flagged == set(files) - {"examples/fixtures/ok.jsonl"}
 
 
+SRC = REPO_ROOT / "src" / "dma"
+# The agent must stay source-agnostic: no Yelp name or Yelp field name in shipped code (ADR-0014).
+_YELP_NAMES = re.compile(r"yelp|business_id|review_count|is_open", re.IGNORECASE)
+
+
+def yelp_name_violations(root: Path) -> list[str]:
+    return [
+        f"{path.relative_to(root.parent)}:{line_no}: {match.group(0)}"
+        for path in sorted(root.rglob("*.py"))
+        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
+        if (match := _YELP_NAMES.search(line))
+    ]
+
+
+@pytest.mark.unit
+def test_no_yelp_names_in_src():
+    assert yelp_name_violations(SRC) == []
+
+
+@pytest.mark.unit
+def test_the_yelp_name_guard_flags_names_and_fields(tmp_path):
+    root = tmp_path / "dma"
+    root.mkdir()
+    (root / "a.py").write_text('PLACEHOLDER = "YELP reviews"\nok = "orders"\n')
+    (root / "b.py").write_text("key = 'Business_ID'\n")
+    (root / "c.py").write_text("x = 1\n")
+    assert yelp_name_violations(root) == ["dma/a.py:1: YELP", "dma/b.py:1: Business_ID"]
+
+
 UI = REPO_ROOT / "src" / "dma" / "ui"
 # The UI reaches the rest of dma only through the service and the spec models (ADR-0013).
 _UI_ALLOWED_DMA = ("dma.service", "dma.spec", "dma.ui")
