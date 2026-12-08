@@ -164,7 +164,8 @@ def register(
         raise
 
     if not workspace.publish_batch_dir(staging, migration_id, batch_id):
-        return load(workspace, migration_id, batch_id)  # a concurrent registration won
+        # a concurrent registration won: its batch gets the same checks as any existing one
+        return _reusable(workspace, migration_id, batch_id, inputs)
     return batch.model_copy(update={"created": True})
 
 

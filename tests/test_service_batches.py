@@ -401,3 +401,22 @@ def test_a_batch_missing_an_artifact_is_not_reused(service, artifact):
     shutil.rmtree(target) if target.is_dir() else target.unlink()
     with pytest.raises(BatchIncomplete, match="new migration"):
         service.register_uploads(m.migration_id, [Upload(name="a.jsonl", data=LINES)])
+
+
+def test_losing_a_publish_race_still_checks_the_storage_mode(service, tmp_path, monkeypatch):
+    """The winner referenced the files; a copy request that lost the race must not get it."""
+    path = tmp_path / "datadir" / "one.jsonl"
+    path.write_bytes(LINES)
+    m = service.create_migration("race modes")
+    service.register_files(m.migration_id, [path])
+    seen = {"n": 0}
+    real = service.workspace.batch_exists
+
+    def not_yet_once(migration_id, batch_id):
+        seen["n"] += 1
+        return False if seen["n"] == 1 else real(migration_id, batch_id)
+
+    monkeypatch.setattr(service.workspace, "batch_exists", not_yet_once)
+    monkeypatch.setattr("pathlib.Path.exists", lambda self: False)
+    with pytest.raises(InvalidBatch, match="referenced"):
+        service.register_files(m.migration_id, [path], copy=True)
