@@ -38,6 +38,8 @@ mv .venv .venv.nosync && ln -s .venv.nosync .venv && chflags -R nohidden .venv.n
 | `uv run dma migration list` | Lists migrations with their batch and run counts |
 | `uv run dma batch add MIGRATION FILES... [--copy]` | Registers JSON Lines files as a batch (referenced, or copied with `--copy`), writes its landing and infers its source contract (a Spark subprocess) |
 | `uv run dma batch verify MIGRATION BATCH [--full-rehash]` | Checks a batch's files still match its manifest by size and mtime; `--full-rehash` also compares content hashes |
+| `uv run dma objective frame MIGRATION [--batch B] [--text TEXT] [--accept-objective] [--pick N]` | Frames the objective with L1 on the batch's profile (the newest batch and the migration's text by default; `--text ""` asks for three candidates). Confirms nothing unless `--accept-objective` is given, with `--pick` choosing a candidate. A rerun replays the answer from the LLM cache |
+| `uv run dma objective show MIGRATION [--version N]` | Shows a confirmed objective version |
 | `uv run dma run list MIGRATION` | Lists a migration's runs |
 | `make test` | Unit and Spark tests |
 | `make e2e` | Subprocess tests of runnable packages |

@@ -10,6 +10,9 @@
 - **Parse schema**: the schema silver uses for `from_json` in a run. It's the contract schema, except in drift runs, where widened types from the new batch are applied.
 - **Path**: a list of segments from the record root. `x[]` is an array element; `@elem` is the element of an entity's own explode.
 - **Bronze / silver / gold**: raw records plus metadata / typed, cleaned entity tables / aggregates answering objective questions.
+- **Objective (MigrationObjective)**: the versioned, immutable statement of what the migrated data is for: key questions (`q-001`, …), critical fields, use cases and assumptions. L1 frames it (three candidates when the user gives no text); the user confirms it, which writes `objectives/v<NNN>.json`. A spec points at it through `objective_ref`.
+- **Objective gate**: the one human gate before design (ADR-0017): nothing is designed until the user confirms an objective version.
+- **Critical field**: a source path the objective depends on. Columns mapped from it, and every key and foreign-key column, are critical downstream.
 - **Entity**: a silver table with a row source (`root` or `explode`), grain, primary key and optional dedup policy.
 - **Spec (MigrationSpec)**: the versioned, immutable JSON document holding the design, mappings, rules and source dispositions.
 - **Design (TargetDesign)**: silver entities and gold tables, frozen per `design_version`.
