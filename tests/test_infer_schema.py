@@ -17,7 +17,7 @@ from pyspark.sql.types import (
 )
 
 from dma.jobs.infer_schema import contract_fields, infer_contract, schema_fingerprint
-from dma.runtime.reader import SourceFile, read_jsonl
+from dma.runtime.reader import SourceFile, file_sha256, read_jsonl
 from dma.spec.paths import SpecPath
 from dma.workspace import Workspace
 
@@ -113,7 +113,7 @@ def _landing(tmp_path: Path, data: bytes) -> Path:
     source = tmp_path / "batch.jsonl"
     source.write_bytes(data)
     rows = read_jsonl(
-        [SourceFile(path=source, relative="batch.jsonl", sha256="0" * 64)], source_id="t"
+        [SourceFile(path=source, relative="batch.jsonl", sha256=file_sha256(source))], source_id="t"
     )
     Workspace.write_landing(rows, tmp_path / "landing")
     return tmp_path / "landing"
