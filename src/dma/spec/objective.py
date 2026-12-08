@@ -49,6 +49,20 @@ class Framing(StrictModel):
     repairs: int = Field(default=0, ge=0)
 
 
+class ObjectiveDraft(StrictModel):
+    """An objective before confirmation: what L1 proposes and the user may edit. Confirming
+    numbers its questions in order and writes it as the next objective version."""
+
+    statement: Text
+    inferred: bool
+    objective_text: str | None = None
+    use_cases: tuple[Text, ...] = ()
+    key_questions: tuple[Text, ...] = Field(min_length=1, max_length=MAX_KEY_QUESTIONS)
+    critical_fields: tuple[CriticalField, ...] = ()
+    assumptions: tuple[Text, ...] = ()
+    framing: Framing | None = None
+
+
 class MigrationObjective(StrictModel):
     model_version: Literal[1] = 1
     objective_version: int = Field(ge=1)

@@ -59,6 +59,7 @@ include = [
     "src/dma/spec",
     "src/dma/profile",
     "src/dma/llm",
+    "src/dma/agent",
     "src/dma/config.py",
     "src/dma/service",
     "src/dma/workspace.py",
