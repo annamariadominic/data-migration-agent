@@ -95,6 +95,7 @@ def _run(
     parsed = silver.parse(written, parse_schema)
     published: dict[str, DataFrame] = {}
     ledgers: list[DataFrame] = []
+    results: list[quality.EntityResult] = []
     try:
         for name in silver.ORDER:
             missing = [p for p in silver.PARENTS[name] if p not in published]
@@ -108,6 +109,7 @@ def _run(
                 continue
             try:
                 result = quality.build_entity(silver.PLANS[name](), parsed)
+                results.append(result)
                 quarantine, q_summary = write(name, "quarantine", result.quarantine)
                 breaches = quality.check_ledger(result.ledger, written, name)
                 ledgers.append(result.ledger)
@@ -134,6 +136,8 @@ def _run(
                 fail(name, "gold", exc)
     finally:
         parsed.unpersist()
+        for result in results:
+            result.release()
     return tables, ledger
 
 

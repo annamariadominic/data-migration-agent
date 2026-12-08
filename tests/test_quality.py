@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 
 import pytest
@@ -221,3 +222,22 @@ def test_a_null_primary_key_fails_the_table_even_without_a_not_null_rule(spark):
     result = quality.build_entity(_plan(row_rules=()), _parsed(spark, RECORDS))
 
     assert any(f.startswith("primary_key_unique") for f in result.failures)
+
+
+def test_dedup_groups_keys_as_spark_compares_them(spark):
+    records = [{"id": "a", "stars": 0.0, "count": "1"}, {"id": "a", "stars": -0.0, "count": "2"}]
+    plan = _plan(row_rules=())
+    plan = dataclasses.replace(plan, dedup_keys=("id", "stars"))
+
+    result = quality.build_entity(plan, _parsed(spark, records))
+
+    assert result.counts["deduplicated"] == 1
+
+
+def test_release_unpersists_what_the_build_cached(spark):
+    result = quality.build_entity(_plan(), _parsed(spark, RECORDS))
+    assert result.cached and all(df.is_cached for df in result.cached)
+
+    result.release()
+
+    assert not any(df.is_cached for df in result.cached)

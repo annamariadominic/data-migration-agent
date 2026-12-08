@@ -128,6 +128,12 @@ class EntityResult:
     counts: dict[str, int]
     rules: list[dict]  # one result per rule: id, kind, column, severity, failed rows
     failures: list[str]  # why the table fails; empty when it may publish
+    cached: tuple[DataFrame, ...] = ()
+
+    def release(self) -> None:
+        """Unpersist the frames the build cached, once its outputs are written."""
+        for df in self.cached:
+            df.unpersist()
 
 
 # --- the build -------------------------------------------------------------------------------
@@ -220,7 +226,9 @@ def build_entity(plan: EntityPlan, parsed: DataFrame) -> EntityResult:
     silver = survivors.select(
         *names, *METADATA, *(["_merged_ingest_ids"] if plan.dedup_keys is not None else [])
     )
-    return EntityResult(silver, quarantine, ledger, counts, results, failures)
+    return EntityResult(
+        silver, quarantine, ledger, counts, results, failures, cached=(judged, survivors)
+    )
 
 
 def check_ledger(ledger: DataFrame, bronze: DataFrame, table: str) -> list[str]:
@@ -303,23 +311,18 @@ def _dedup(df: DataFrame, keys: Sequence[str]) -> tuple[DataFrame, DataFrame]:
     complete = F.lit(True)
     for key in keys:
         complete = complete & F.col(key).isNotNull()
-    group = F.when(complete, F.to_json(F.struct(*[F.col(k) for k in keys]))).otherwise(
-        F.concat(F.lit("\u0000"), F.col("_ingest_id"))
+    # typed keys group as Spark compares them (-0.0 = 0.0); a row with a null key part is
+    # its own group, told apart by its ingest id
+    group = Window.partitionBy(
+        *[F.col(k) for k in keys], F.when(~complete, F.col("_ingest_id")).alias("_alone")
     )
-    ranked = (
-        df.withColumn("_group", group)
-        .withColumn(
-            "_rank", F.row_number().over(Window.partitionBy("_group").orderBy("_src_ordinal"))
-        )
-        .withColumn(
-            "_group_ids",
-            F.array_sort(F.collect_list("_ingest_id").over(Window.partitionBy("_group"))),
-        )
+    ranked = df.withColumn("_rank", F.row_number().over(group.orderBy("_src_ordinal"))).withColumn(
+        "_group_ids", F.array_sort(F.collect_list("_ingest_id").over(group))
     )
     survivors = (
         ranked.where(F.col("_rank") == 1)
         .withColumn("_merged_ingest_ids", F.array_remove("_group_ids", F.col("_ingest_id")))
-        .drop("_group", "_rank", "_group_ids")
+        .drop("_rank", "_group_ids")
     )
     losers = ranked.where(F.col("_rank") > 1).select("_ingest_id")
     return survivors, losers
