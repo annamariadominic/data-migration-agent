@@ -459,9 +459,9 @@ def _dedup(
         complete = complete & F.col(key).isNotNull()
     # typed keys group as Spark compares them (-0.0 = 0.0); a row with a null key part is
     # its own group, told apart by its ingest id
-    group = Window.partitionBy(
-        *[F.col(k) for k in keys], F.when(~complete, F.col("_ingest_id")).alias("_alone")
-    )
+    # (with its position too: an exploded record's elements are rows of one ingest id)
+    alone = F.when(~complete, F.struct(*["_ingest_id", *order]))
+    group = Window.partitionBy(*[F.col(k) for k in keys], alone.alias("_alone"))
     ranked = df.withColumn("_rank", F.row_number().over(group.orderBy(*order))).withColumn(
         "_group_ids", F.array_sort(F.collect_list("_ingest_id").over(group))
     )
@@ -528,12 +528,12 @@ def _ledger(
             F.lit(0).cast("long").alias("excluded_rows"),
         )
     )
-    want = F.col("expected_rows")
+    expected_rows = F.col("expected_rows")
     outcome = (
-        F.when(want == 0, F.lit("none_expected"))
-        .when(F.col("loaded_rows") == want, F.lit("all_loaded"))
-        .when(F.col("quarantined_rows") == want, F.lit("all_quarantined"))
-        .when(F.col("deduplicated_rows") == want, F.lit("all_deduplicated"))
+        F.when(expected_rows == 0, F.lit("none_expected"))
+        .when(F.col("loaded_rows") == expected_rows, F.lit("all_loaded"))
+        .when(F.col("quarantined_rows") == expected_rows, F.lit("all_quarantined"))
+        .when(F.col("deduplicated_rows") == expected_rows, F.lit("all_deduplicated"))
         .otherwise(F.lit("mixed"))
     )
     return ledger.withColumn("outcome", outcome).select(*LEDGER_COLUMNS)

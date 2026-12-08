@@ -429,6 +429,18 @@ def test_dedup_groups_keys_as_spark_compares_them(spark):
     assert result.counts["deduplicated"] == 1
 
 
+def test_exploded_rows_with_a_null_key_part_are_never_merged(spark):
+    from pyspark.sql import functions as F
+
+    records = [{"id": "a", "items": [{"sku": None, "qty": "1"}, {"sku": None, "qty": "2"}]}]
+    plan = dataclasses.replace(_item_plan(), row_rules=(), primary_key=())
+
+    result = quality.build_entity(plan, _parsed_orders(spark, records))
+
+    assert result.counts["deduplicated"] == 0
+    assert sorted(r["qty"] for r in result.silver.where(F.col("sku").isNull()).collect()) == [1, 2]
+
+
 def test_release_unpersists_what_the_build_cached(spark):
     result = quality.build_entity(_plan(), _parsed(spark, RECORDS))
     assert result.cached and all(df.is_cached for df in result.cached)
