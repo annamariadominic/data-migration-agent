@@ -292,11 +292,15 @@ class Service:
         ]
 
     def _llm(self, migration_id: str) -> LLMClient:
-        secrets_ = self.settings.secrets
-        transports = self._transports or default_transports(
-            secrets_.anthropic_api_key.get_secret_value() if secrets_.anthropic_api_key else None,
-            secrets_.openai_api_key.get_secret_value() if secrets_.openai_api_key else None,
-        )
+        transports = self._transports
+        if transports is None:  # an injected mapping, even an empty one, is never replaced
+            secrets_ = self.settings.secrets
+            transports = default_transports(
+                secrets_.anthropic_api_key.get_secret_value()
+                if secrets_.anthropic_api_key
+                else None,
+                secrets_.openai_api_key.get_secret_value() if secrets_.openai_api_key else None,
+            )
         return LLMClient(
             self.settings.config,
             workspace=self.workspace,
