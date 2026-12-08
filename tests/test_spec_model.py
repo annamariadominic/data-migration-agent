@@ -63,11 +63,10 @@ def test_operator_calls_are_told_apart_by_op_with_their_own_args(hand_written_sp
     ],
 )
 def test_unknown_operators_and_wrong_args_are_refused(transform, hand_written_spec):
-    raw = hand_written_spec
-    raw["mappings"][1]["transform"] = transform
+    hand_written_spec["mappings"][1]["transform"] = transform
 
     with pytest.raises(ValidationError):
-        _load(raw)
+        _load(hand_written_spec)
 
 
 @pytest.mark.unit
@@ -81,50 +80,50 @@ def test_unknown_operators_and_wrong_args_are_refused(transform, hand_written_sp
     ],
 )
 def test_quality_rules_are_validated(change, hand_written_spec):
-    raw = hand_written_spec
-    raw["rules"][0].update(change)
+    hand_written_spec["rules"][0].update(change)
 
     with pytest.raises(ValidationError):
-        _load(raw)
+        _load(hand_written_spec)
 
 
 @pytest.mark.unit
 def test_a_bronze_section_is_refused(hand_written_spec):
-    raw = hand_written_spec
-    raw["bronze"] = {"table": "x"}
+    hand_written_spec["bronze"] = {"table": "x"}
 
     with pytest.raises(ValidationError):
-        _load(raw)
+        _load(hand_written_spec)
 
 
 @pytest.mark.unit
 def test_duplicate_mapping_ids_are_refused(hand_written_spec):
-    raw = hand_written_spec
-    raw["mappings"][1]["mapping_id"] = "m-001"
+    hand_written_spec["mappings"][1]["mapping_id"] = "m-001"
 
     with pytest.raises(ValidationError, match="m-001"):
-        _load(raw)
+        _load(hand_written_spec)
 
 
 @pytest.mark.unit
 def test_an_overridden_design_validation_needs_a_reason(hand_written_spec):
-    raw = hand_written_spec
-    raw["design"]["validation"] = {"status": "overridden", "findings": ["pk not unique"]}
+    hand_written_spec["design"]["validation"] = {
+        "status": "overridden",
+        "findings": ["pk not unique"],
+    }
 
     with pytest.raises(ValidationError, match="reason"):
-        _load(raw)
+        _load(hand_written_spec)
 
 
 @pytest.mark.unit
 def test_the_canonical_json_round_trips_byte_for_byte(hand_written_spec):
-    raw = hand_written_spec
-    raw["design"]["validation"] = {
+    hand_written_spec["design"]["gold"][0]["group_by"][0]["as"] = "city"
+    hand_written_spec["rules"][0]["params"] = {"min": 0.5, "max": 5, "note": "ünïcode"}
+    hand_written_spec["design"]["validation"] = {
         "status": "overridden",
         "findings": ["pk not unique"],
         "reason": "known duplicates",
         "who": "anna",
     }
-    text = _load(raw).to_json()
+    text = _load(hand_written_spec).to_json()
 
     assert MigrationSpec.from_json(text).to_json() == text
     assert text.endswith("}\n")
