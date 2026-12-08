@@ -134,3 +134,24 @@ def test_a_bad_config_is_a_message_not_a_traceback(tmp_path):
     result = runner.invoke(app, ["migration", "list", "--config", str(broken)])
     assert result.exit_code == 1 and "broken.yaml" in result.output
     assert isinstance(result.exception, SystemExit)
+
+
+@pytest.mark.usefixtures("flat_contracts")
+def test_batch_add_shows_the_drift_from_the_approved_spec(config_path, service, tmp_path):
+    m = service.create_migration("cli")
+    record = {"business_id": "a", "name": "A", "city": "Reno", "stars": 4.5, "is_open": 1}
+    first = tmp_path / "datadir" / "one.jsonl"
+    first.write_text(json.dumps(record) + "\n")
+    batch = service.register_files(m.migration_id, [first])
+    service.use_dev_spec(m.migration_id, batch.batch_id)
+
+    renamed = {**record, "rating_value": record["stars"]}
+    del renamed["stars"]
+    second = tmp_path / "datadir" / "two.jsonl"
+    second.write_text(json.dumps(renamed) + "\n")
+    result = _run(config_path, "batch", "add", m.migration_id, str(second))
+    assert result.exit_code == 0, result.output
+    assert "drift: incompatible" in result.output
+    assert "stars -> rating_value" in result.output
+    assert "blocked: business" in result.output
+    assert "drift_report.json" in result.output
