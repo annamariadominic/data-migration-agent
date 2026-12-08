@@ -185,7 +185,8 @@ def test_without_dedup_a_duplicate_key_fails_the_table_and_blocks_its_dependants
     service = open_service(_config(tmp_path / "svc", dev_spec=spec_path), env_file=None)
     migration, _, run = _run(service, FIXTURE)
 
-    assert run.status == "partially_published" and run.exit_code == 2, run.error
+    # bronze published, but no target table did: the run fails (ADR-0010)
+    assert run.status == "failed" and run.exit_code == 1, run.error
     report = service.get_report(migration.migration_id, run.run_id)
     assert report is not None
     failed, blocked = report.tables["business"], report.tables["business_status"]

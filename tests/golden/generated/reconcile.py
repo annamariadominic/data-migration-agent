@@ -48,11 +48,12 @@ def summarize(spark: SparkSession, path: Path, table_format: str) -> dict:
 
 
 def run_status(tables: dict[str, dict], ledger: dict) -> str:
-    """ADR-0010: failed when bronze failed, the ledger could not be written or no table
-    published; published when every table did; partially published otherwise."""
+    """ADR-0010: failed when bronze failed, the ledger could not be written or no target
+    table (silver or gold) published; published when every table did; partially published
+    otherwise. Bronze is the source, not a target: alone it never makes a run published."""
     if tables.get("bronze", {}).get("status") != "published" or ledger.get("status") == "failed":
         return "failed"
-    statuses = [t["status"] for t in tables.values()]
+    statuses = [t["status"] for name, t in tables.items() if name != "bronze"]
     if all(s == "published" for s in statuses):
         return "published"
     return "partially_published" if "published" in statuses else "failed"
