@@ -30,6 +30,7 @@ from dma.service.errors import (
     BatchFilesChanged,
     BatchNotFound,
     ContractInferenceFailed,
+    ContractNotFound,
     InvalidBatch,
 )
 from dma.service.models import Batch, BatchFile, SourceContract, Upload
@@ -171,7 +172,13 @@ def load(workspace: Workspace, migration_id: str, batch_id: str) -> Batch:
 
 def load_contract(workspace: Workspace, migration_id: str, batch_id: str) -> SourceContract:
     load(workspace, migration_id, batch_id)  # BatchNotFound for an unknown batch
-    return SourceContract.model_validate(workspace.read_contract(migration_id, batch_id))
+    try:
+        contract = workspace.read_contract(migration_id, batch_id)
+    except FileNotFoundError:
+        raise ContractNotFound(
+            f"batch {batch_id} has no source contract; register its files in a new migration"
+        ) from None
+    return SourceContract.model_validate(contract)
 
 
 def run_infer_schema(landing: Path, out: Path, batch_id: str) -> None:

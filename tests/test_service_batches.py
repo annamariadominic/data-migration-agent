@@ -339,3 +339,13 @@ def test_every_registered_batch_has_a_contract(service):
     m = service.create_migration("contract")
     batch = service.register_uploads(m.migration_id, [Upload(name="a.jsonl", data=LINES)])
     assert service.get_contract(m.migration_id, batch.batch_id).batch_id == batch.batch_id
+
+
+def test_a_batch_without_a_contract_is_a_clear_error(service):
+    from dma.service import ContractNotFound
+
+    m = service.create_migration("old batch")
+    batch = service.register_uploads(m.migration_id, [Upload(name="a.jsonl", data=LINES)])
+    (service.workspace.batch_dir(m.migration_id, batch.batch_id) / "contract.json").unlink()
+    with pytest.raises(ContractNotFound, match=batch.batch_id):
+        service.get_contract(m.migration_id, batch.batch_id)
