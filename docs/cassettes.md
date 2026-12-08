@@ -18,7 +18,8 @@ replay_only` and no API key (ADR-0014, ADR-0016).
 The L1 cassettes are recorded with OpenAI (`CASSETTE_L1` in that test), not the Anthropic
 model `dma.yaml` configures for L1, because the provider is part of the cache key and the
 recording needs whichever key is available. The replay test uses the same L1 settings.
-Re-record after bumping a prompt version; the guard below fails until you do.
+Re-record after changing or bumping a prompt: editing a version in place fails the guard below,
+and a bumped version leaves the old cassettes valid but makes the replay test miss the cache.
 
 Validation-repair paths are tested with the scripted fake transport (`dma.llm.ScriptedTransport`)
 rather than cassettes: a cassette holds what a model answered once, and a repair test needs a
