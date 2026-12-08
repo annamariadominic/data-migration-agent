@@ -17,7 +17,7 @@ import anthropic
 import openai
 from pydantic import ValidationError
 
-from dma.llm.models import LLMOutput, LLMOutputInvalid
+from dma.llm.models import LLMOutput, LLMOutputInvalid, MissingAPIKey
 
 RETRIES = 3
 BACKOFF_SECONDS = 1.0
@@ -194,7 +194,7 @@ class _MissingKey:
         self.provider, self.variable = provider, variable
 
     def parse(self, request: Request) -> Completion:
-        raise RuntimeError(f"a live {self.provider} call needs {self.variable} in .env")
+        raise MissingAPIKey(f"a live {self.provider} call needs {self.variable} in .env")
 
 
 def default_transports(

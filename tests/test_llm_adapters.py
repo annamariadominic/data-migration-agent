@@ -238,3 +238,11 @@ def test_an_openai_answer_cut_off_by_the_token_limit_is_an_invalid_output():
 
     with pytest.raises(LLMOutputInvalid, match="Length"):
         OpenAITransport(sdk, sleep=no_sleep).parse(REQUEST)
+
+
+def test_a_provider_without_a_key_fails_with_an_llm_error_naming_the_variable():
+    from dma.llm import MissingAPIKey, default_transports
+
+    transports = default_transports(None, None)
+    with pytest.raises(MissingAPIKey, match="ANTHROPIC_API_KEY"):
+        transports["anthropic"].parse(REQUEST)
