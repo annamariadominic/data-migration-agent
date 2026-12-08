@@ -12,9 +12,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import GetCoreSchemaHandler
+from pydantic import AfterValidator, GetCoreSchemaHandler
 from pydantic_core import core_schema
 
 
@@ -36,6 +36,7 @@ class SpecPath:
     segments: tuple[Segment, ...]
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "segments", tuple(self.segments))
         if not self.segments:
             raise ValueError("a path needs at least one segment")
         first = self.segments[0]
@@ -55,15 +56,11 @@ class SpecPath:
         out: list[str] = []
         for seg in self.segments:
             if seg is ELEMENT:
-                out.append("[]")
+                out.append(ELEMENT.value)
                 continue
             if out:
                 out.append(".")
-            if seg is EXPLODED:
-                out.append("@elem")
-            else:
-                assert isinstance(seg, str)
-                out.append(_display_key(seg))
+            out.append(seg.value if isinstance(seg, Marker) else _display_key(seg))
         return "".join(out)
 
     def __repr__(self) -> str:
@@ -79,6 +76,16 @@ class SpecPath:
             python_schema=core_schema.union_schema([core_schema.is_instance_schema(cls), from_str]),
             serialization=core_schema.plain_serializer_function_ser_schema(str),
         )
+
+
+def _from_record_root(path: SpecPath) -> SpecPath:
+    if path.segments[0] is EXPLODED:
+        raise ValueError(f"{path}: @elem has no meaning here; write the path from the record root")
+    return path
+
+
+RootPath = Annotated[SpecPath, AfterValidator(_from_record_root)]
+"""A path that must start at the record root, such as an explode target or a disposition."""
 
 
 def _display_key(key: str) -> str:
@@ -99,9 +106,9 @@ class _Parser:
         segments: list[Segment] = []
         while True:
             segments.append(self.segment(first=not segments))
-            while self.text.startswith("[]", self.pos):
+            while self.text.startswith(ELEMENT.value, self.pos):
                 segments.append(ELEMENT)
-                self.pos += 2
+                self.pos += len(ELEMENT.value)
             if self.pos == len(self.text):
                 return tuple(segments)
             if self.text[self.pos] != ".":
@@ -111,8 +118,8 @@ class _Parser:
     def segment(self, first: bool) -> Segment:
         if self.text.startswith("`", self.pos):
             return self.quoted()
-        if first and self.text.startswith("@elem", self.pos):
-            self.pos += len("@elem")
+        if first and self.text.startswith(EXPLODED.value, self.pos):
+            self.pos += len(EXPLODED.value)
             return EXPLODED
         match = _BARE_KEY.match(self.text, self.pos)
         if match is None:

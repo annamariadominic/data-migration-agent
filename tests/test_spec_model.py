@@ -129,3 +129,18 @@ def test_the_canonical_json_round_trips_byte_for_byte(hand_written_spec):
     assert MigrationSpec.from_json(text).to_json() == text
     assert text.endswith("}\n")
     assert json.loads(text)["origin"] == "hand_written"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "where",
+    [
+        lambda raw: raw["design"]["entities"][1]["row_source"].update(path="@elem.tags[]"),
+        lambda raw: raw["source_dispositions"][0].update(path="@elem.x"),
+    ],
+)
+def test_elem_is_refused_where_paths_are_absolute_from_the_record_root(hand_written_spec, where):
+    where(hand_written_spec)
+
+    with pytest.raises(ValidationError, match="@elem"):
+        _load(hand_written_spec)

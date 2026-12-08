@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from dma.spec.gold import GoldTable, RejectedGold, UnansweredQuestion, validate_gold
 from dma.spec.names import ColumnRef, ColumnType, MappingId, Name, RuleId, TableOrColumnRef
 from dma.spec.operators import OperatorCall
-from dma.spec.paths import SpecPath
+from dma.spec.paths import RootPath, SpecPath
 
 MODEL_VERSION = 1
 
@@ -49,7 +49,7 @@ class RootRowSource(_Strict):
 
 class ExplodeRowSource(_Strict):
     kind: Literal["explode"] = "explode"
-    path: SpecPath
+    path: RootPath
     pre_transform: OperatorCall | None = None
 
 
@@ -177,7 +177,7 @@ class QualityRule(_Strict):
 
 
 class SourceDisposition(_Strict):
-    path: SpecPath
+    path: RootPath
     status: Literal["unmapped", "excluded", "unsupported"]
     reason: str
 

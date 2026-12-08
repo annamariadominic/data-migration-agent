@@ -63,3 +63,16 @@ def test_keys_differing_only_in_case_stay_distinct():
 def test_malformed_display_strings_are_refused(text):
     with pytest.raises(ValueError):
         SpecPath.parse(text)
+
+
+@pytest.mark.unit
+def test_needless_quoting_is_accepted_and_printed_canonically():
+    assert str(SpecPath.parse("`abc`.`x_1`")) == "abc.x_1"
+
+
+@pytest.mark.unit
+def test_a_path_built_from_a_list_is_an_immutable_hashable_value():
+    path = SpecPath(["a", ELEMENT])
+
+    assert path.segments == ("a", ELEMENT)
+    assert {path: 1}[SpecPath.parse("a[]")] == 1
