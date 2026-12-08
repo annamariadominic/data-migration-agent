@@ -278,6 +278,7 @@ def test_supported_rules_with_valid_params_are_ready():
         (_rule(target="business.name", params={"min": 1}), "range needs a numeric column"),
         (_rule(kind="not_null", params={"x": 1}), "takes no params"),
         (_rule(kind="unique"), "unique is judged on the whole table"),
+        (_rule(kind="not_null", allow_null=True), "can never fail"),
     ],
 )
 def test_rules_that_cannot_run_are_refused(rule, finding):

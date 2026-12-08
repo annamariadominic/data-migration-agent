@@ -32,6 +32,8 @@ def rule_findings(spec: MigrationSpec) -> list[str]:
             findings.append(f"{where}: {rule.target} is not a column of the design")
             continue
         findings += [f"{where}: {f}" for f in _param_findings(rule, columns[rule.target])]
+        if rule.kind == "not_null" and rule.allow_null:
+            findings.append(f"{where}: a not_null rule that allows null can never fail")
         if rule.kind in TABLE_RULES and rule.severity == "quarantine":
             findings.append(
                 f"{where}: unique is judged on the whole table, so it can warn or fail, "
