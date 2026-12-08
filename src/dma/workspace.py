@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
@@ -54,6 +55,9 @@ CONTRACT_FILE = "contract.json"
 LANDING_DIR = "landing"
 LANDING_FILE = "part-00000.parquet"
 PROFILES_DIR = "profiles"
+LLM_CACHE_DIR = "llm_cache"
+LLM_CALLS_FILE = "llm_calls.jsonl"
+CACHE_KEY = re.compile(r"[0-9a-f]{64}")  # llm.cache_key: a full sha256
 
 
 def write_json(path: Path, data: Any) -> None:
@@ -254,6 +258,26 @@ class Workspace:
     def write_profile(self, migration_id: str, profile_id: str, profile: dict) -> None:
         write_json(self.profile_path(migration_id, profile_id), profile)
 
+    # --- LLM cache and call log ---------------------------------------------------------------
+
+    @property
+    def llm_cache(self) -> LLMCache:
+        return LLMCache(self.root / LLM_CACHE_DIR)
+
+    def append_llm_call(self, migration_id: str, record: dict) -> None:
+        """Append one call record to the migration's call log (one JSON object per line)."""
+        path = self.migration_dir(migration_id) / LLM_CALLS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n"
+        with _LOG_LOCK, path.open("a", encoding="utf-8") as handle:
+            handle.write(line)
+
+    def read_llm_calls(self, migration_id: str) -> list[dict]:
+        path = self.migration_dir(migration_id) / LLM_CALLS_FILE
+        if not path.is_file():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
     @staticmethod
     def write_manifest(batch_folder: Path, manifest: dict) -> None:
         write_json(batch_folder / "manifest.json", manifest)
@@ -318,6 +342,36 @@ class Workspace:
             for p in data_dir.rglob("*")
             if p.is_file() and p.suffix in suffixes and not p.name.startswith(".")
         )
+
+
+_LOG_LOCK = threading.Lock()  # parallel calls append whole lines, never interleaved
+
+
+class LLMCache:
+    """Replayable LLM answers, one `<cache_key>.json` per call. The workspace's `llm_cache/`
+    is one; a folder of committed cassettes is another (docs/cassettes.md)."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+
+    def path(self, key: str) -> Path:
+        return self.root / f"{_require_id('cache', key, CACHE_KEY)}.json"
+
+    def read(self, key: str) -> dict | None:
+        try:
+            return read_json(self.path(key))
+        except FileNotFoundError:
+            return None
+
+    def write(self, key: str, entry: dict) -> None:
+        write_json(self.path(key), entry)
+
+    def entries(self) -> Iterator[tuple[str, dict]]:
+        if not self.root.is_dir():
+            return
+        for path in sorted(self.root.glob("*.json")):
+            if _is_id(path.stem, CACHE_KEY):
+                yield path.stem, read_json(path)
 
 
 def _is_id(value: object, pattern: re.Pattern[str]) -> bool:
