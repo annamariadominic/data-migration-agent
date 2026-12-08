@@ -76,3 +76,9 @@ def test_a_path_built_from_a_list_is_an_immutable_hashable_value():
 
     assert path.segments == ("a", ELEMENT)
     assert {path: 1}[SpecPath.parse("a[]")] == 1
+
+
+@pytest.mark.unit
+def test_a_bare_string_is_not_mistaken_for_a_segment_list():
+    with pytest.raises(TypeError, match="SpecPath.parse"):
+        SpecPath("business_id")

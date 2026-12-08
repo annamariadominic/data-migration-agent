@@ -36,6 +36,8 @@ class SpecPath:
     segments: tuple[Segment, ...]
 
     def __post_init__(self) -> None:
+        if isinstance(self.segments, str):
+            raise TypeError("SpecPath takes a sequence of segments; use SpecPath.parse for text")
         object.__setattr__(self, "segments", tuple(self.segments))
         if not self.segments:
             raise ValueError("a path needs at least one segment")
