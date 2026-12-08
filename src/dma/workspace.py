@@ -1,0 +1,203 @@
+"""The workspace on disk: the only module that reads and writes workspace files (ADR-0001).
+
+    workspace/
+      llm_cache/                                  # the only folder shared across migrations
+      migrations/<migration_id>/
+        migration.json  llm_calls.jsonl  approvals.jsonl  lock
+        batches/<batch_id>/{manifest.json, raw/, landing/, contract.json, drift_report.json}
+        profiles/ objectives/ specs/ jobs/
+        runs/<run_id>/{run.json, spec.json, generated/, staging/, report.json, published.json}
+
+JSON is written atomically (temp file + rename), so a reader never sees half a file.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+from collections.abc import Iterable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from dma.runtime.reader import LANDING_COLUMNS
+
+LANDING_SCHEMA = pa.schema(
+    [
+        ("_source_file", pa.string()),
+        ("_source_position", pa.string()),
+        ("_src_ordinal", pa.int64()),
+        ("_ingest_id", pa.string()),
+        ("_raw", pa.string()),
+        ("_record_hash", pa.string()),
+        ("_parse_error", pa.string()),
+    ]
+)
+assert tuple(LANDING_SCHEMA.names) == LANDING_COLUMNS
+
+_HASH_CHUNK = 1 << 20
+
+
+def write_json(path: Path, data: Any) -> None:
+    """Write JSON atomically: a temp file in the same folder, then rename over the target."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2, sort_keys=True, ensure_ascii=False)
+            handle.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def read_json(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(_HASH_CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+class Workspace:
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+
+    # --- migrations ---------------------------------------------------------------------------
+
+    @property
+    def migrations_dir(self) -> Path:
+        return self.root / "migrations"
+
+    def migration_dir(self, migration_id: str) -> Path:
+        return self.migrations_dir / migration_id
+
+    def migration_exists(self, migration_id: str) -> bool:
+        return (self.migration_dir(migration_id) / "migration.json").is_file()
+
+    def create_migration(self, migration_id: str, record: dict) -> None:
+        folder = self.migration_dir(migration_id)
+        (folder / "batches").mkdir(parents=True)
+        (folder / "runs").mkdir()
+        write_json(folder / "migration.json", record)
+
+    def remove_migration(self, migration_id: str) -> None:
+        """Delete a migration folder; used only to undo a migration that failed to start."""
+        shutil.rmtree(self.migration_dir(migration_id))
+
+    def read_migration(self, migration_id: str) -> dict:
+        return read_json(self.migration_dir(migration_id) / "migration.json")
+
+    def list_migration_ids(self) -> list[str]:
+        if not self.migrations_dir.is_dir():
+            return []
+        return sorted(
+            p.name for p in self.migrations_dir.iterdir() if (p / "migration.json").is_file()
+        )
+
+    # --- runs ---------------------------------------------------------------------------------
+
+    def list_run_records(self, migration_id: str) -> list[dict]:
+        runs = self.migration_dir(migration_id) / "runs"
+        return [read_json(p) for p in sorted(runs.glob("*/run.json"))]
+
+    # --- batches ------------------------------------------------------------------------------
+
+    def batch_dir(self, migration_id: str, batch_id: str) -> Path:
+        return self.migration_dir(migration_id) / "batches" / batch_id
+
+    def batch_exists(self, migration_id: str, batch_id: str) -> bool:
+        return (self.batch_dir(migration_id, batch_id) / "manifest.json").is_file()
+
+    def read_manifest(self, migration_id: str, batch_id: str) -> dict:
+        return read_json(self.batch_dir(migration_id, batch_id) / "manifest.json")
+
+    def list_batch_ids(self, migration_id: str) -> list[str]:
+        batches = self.migration_dir(migration_id) / "batches"
+        return sorted(p.parent.name for p in batches.glob("*/manifest.json"))
+
+    @staticmethod
+    def write_manifest(batch_folder: Path, manifest: dict) -> None:
+        write_json(batch_folder / "manifest.json", manifest)
+
+    def staging_batch_dir(self, migration_id: str) -> Path:
+        """A fresh hidden folder for a batch being registered; renamed into place when done."""
+        batches = self.migration_dir(migration_id) / "batches"
+        return Path(tempfile.mkdtemp(dir=batches, prefix=".registering-"))
+
+    def publish_batch_dir(self, staging: Path, migration_id: str, batch_id: str) -> bool:
+        """Move a finished batch into place. False if another registration got there first."""
+        final = self.batch_dir(migration_id, batch_id)
+        if final.exists():
+            shutil.rmtree(staging)
+            return False
+        try:
+            staging.rename(final)
+        except OSError:  # lost a race: renaming onto a non-empty folder fails
+            if not (final / "manifest.json").is_file():
+                raise
+            shutil.rmtree(staging)
+            return False
+        return True
+
+    @staticmethod
+    def discard(staging: Path) -> None:
+        shutil.rmtree(staging, ignore_errors=True)
+
+    @staticmethod
+    def write_bytes(path: Path, data: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    @staticmethod
+    def copy_file(source: Path, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+    @staticmethod
+    def stat(path: Path) -> os.stat_result:
+        return path.stat()
+
+    @staticmethod
+    def write_landing(rows: Iterable[dict], folder: Path, chunk_rows: int = 10_000) -> int:
+        """Write landing rows to one Parquet file, a row group per chunk. Returns the row count."""
+        folder.mkdir(parents=True, exist_ok=True)
+        count = 0
+        with pq.ParquetWriter(folder / "part-00000.parquet", LANDING_SCHEMA) as writer:
+            for chunk in _chunks(rows, chunk_rows):
+                writer.write_table(pa.Table.from_pylist(chunk, schema=LANDING_SCHEMA))
+                count += len(chunk)
+        return count
+
+    # --- data directory -----------------------------------------------------------------------
+
+    @staticmethod
+    def list_data_files(data_dir: Path, suffixes: tuple[str, ...]) -> list[Path]:
+        if not data_dir.is_dir():
+            return []
+        return sorted(
+            p
+            for p in data_dir.rglob("*")
+            if p.is_file() and p.suffix in suffixes and not p.name.startswith(".")
+        )
+
+
+def _chunks(rows: Iterable[dict], size: int) -> Iterator[list[dict]]:
+    chunk: list[dict] = []
+    for row in rows:
+        chunk.append(row)
+        if len(chunk) == size:
+            yield chunk
+            chunk = []
+    if chunk:
+        yield chunk

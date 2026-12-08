@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal, get_args
+from typing import TYPE_CHECKING, Literal, get_args
 
-from pyspark.sql import DataFrame, SparkSession
+if TYPE_CHECKING:  # config imports TableFormat; the UI process must not load pyspark (ADR-0003)
+    from pyspark.sql import DataFrame, SparkSession
 
 TableFormat = Literal["delta", "parquet"]
 TABLE_FORMATS: tuple[str, ...] = get_args(TableFormat)

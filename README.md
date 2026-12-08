@@ -33,10 +33,16 @@ mv .venv .venv.nosync && ln -s .venv.nosync .venv && chflags -R nohidden .venv.n
 | `uv run dma version` | Package and runtime versions |
 | `uv run dma doctor` | Checks Python, Java, Spark, Delta, config and API keys |
 | `uv run dma smoke` | Builds the smoke package and runs it through `python run_pipeline.py` and `run.sh` |
+| `uv run dma ui` | Starts the Streamlit app |
+| `uv run dma migration new NAME [--objective TEXT]` | Creates a migration |
+| `uv run dma migration list` | Lists migrations with their batch and run counts |
+| `uv run dma batch add MIGRATION FILES... [--copy]` | Registers JSON Lines files as a batch (referenced, or copied with `--copy`) and writes its landing |
+| `uv run dma batch verify MIGRATION BATCH [--full-rehash]` | Checks a batch's files still match its manifest by size and mtime; `--full-rehash` also compares content hashes |
+| `uv run dma run list MIGRATION` | Lists a migration's runs |
 | `make test` | Unit and Spark tests |
 | `make e2e` | Subprocess tests of runnable packages |
 | `make live` | Real API calls (costs money) |
-| `make check` | ruff lint and format check, pyright on `dma.spec` |
+| `make check` | ruff lint and format check, pyright |
 | `uv run python scripts/make_fixtures.py` | Regenerates the synthetic fixtures in `examples/fixtures/` (byte-identical from the seed) |
 | `uv run python scripts/extract_sample.py <file.json>` | Writes a seeded 2,000-record sample and its `.sha256` to `<data_dir>/samples/` |
 

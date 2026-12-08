@@ -105,3 +105,111 @@ def test_the_yelp_guard_flags_each_kind_of_leak(tmp_path):
     flagged = {p.split(":")[0] for p in yelp_data_violations(repo, repo / "data")}
 
     assert flagged == set(files) - {"examples/fixtures/ok.jsonl"}
+
+
+SRC = REPO_ROOT / "src" / "dma"
+# The agent must stay source-agnostic: no Yelp name or Yelp field name in shipped code (ADR-0014).
+_YELP_NAMES = re.compile(r"yelp|business_id|review_count|is_open", re.IGNORECASE)
+
+
+def yelp_name_violations(root: Path) -> list[str]:
+    return [
+        f"{path.relative_to(root.parent)}:{line_no}: {match.group(0)}"
+        for path in sorted(root.rglob("*.py"))
+        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
+        if (match := _YELP_NAMES.search(line))
+    ]
+
+
+@pytest.mark.unit
+def test_no_yelp_names_in_src():
+    assert yelp_name_violations(SRC) == []
+
+
+@pytest.mark.unit
+def test_the_yelp_name_guard_flags_names_and_fields(tmp_path):
+    root = tmp_path / "dma"
+    root.mkdir()
+    (root / "a.py").write_text('PLACEHOLDER = "YELP reviews"\nok = "orders"\n')
+    (root / "b.py").write_text("key = 'Business_ID'\n")
+    (root / "c.py").write_text("x = 1\n")
+    assert yelp_name_violations(root) == ["dma/a.py:1: YELP", "dma/b.py:1: Business_ID"]
+
+
+UI = REPO_ROOT / "src" / "dma" / "ui"
+# The UI reaches the rest of dma only through the service and the spec models (ADR-0013).
+_UI_ALLOWED_DMA = ("dma.service", "dma.spec", "dma.ui")
+_UI_ALLOWED_THIRD_PARTY = {"streamlit"}
+
+
+def _imported_modules(path: Path) -> list[tuple[int, str]]:
+    modules = []
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Import):
+            modules += [(node.lineno, alias.name) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                modules.append((node.lineno, "<relative import>"))
+            elif node.module == "dma":
+                modules += [(node.lineno, f"dma.{alias.name}") for alias in node.names]
+            elif node.module:
+                modules.append((node.lineno, node.module))
+    return modules
+
+
+def _ui_import_allowed(module: str) -> bool:
+    root = module.split(".")[0]
+    if root == "dma":
+        return any(module == m or module.startswith(m + ".") for m in _UI_ALLOWED_DMA)
+    return root in _UI_ALLOWED_THIRD_PARTY or root in sys.stdlib_module_names
+
+
+@pytest.mark.unit
+def test_ui_imports_only_the_service_and_spec_modules():
+    files = sorted(UI.rglob("*.py"))
+    assert files, f"no UI modules under {UI}"
+    offenders = [
+        f"{path.relative_to(REPO_ROOT)}:{line} imports {module}"
+        for path in files
+        for line, module in _imported_modules(path)
+        if not _ui_import_allowed(module)
+    ]
+    assert not offenders, "\n".join(offenders)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("module", "allowed"),
+    [
+        ("dma.service", True),
+        ("dma.service.models", True),
+        ("dma.spec.model", True),
+        ("streamlit", True),
+        ("pathlib", True),
+        ("dma.workspace", False),
+        ("dma.runtime.reader", False),
+        ("dma.services", False),
+        ("pyspark.sql", False),
+        ("pandas", False),
+        ("<relative import>", False),
+    ],
+)
+def test_the_ui_import_rule(module, allowed):
+    assert _ui_import_allowed(module) is allowed
+
+
+@pytest.mark.unit
+def test_the_ui_process_does_not_load_spark():
+    """The service and spec modules must import without pyspark (ADR-0003: no JVM in the UI)."""
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, dma.service, dma.spec; "
+            "print(sorted({m.split('.')[0] for m in sys.modules} & {'pyspark', 'py4j', 'delta'}))",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert probe.stdout.strip() == "[]"
