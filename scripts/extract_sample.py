@@ -18,6 +18,8 @@ from pathlib import Path
 
 from dma.config import load_config
 
+REPO_DMA_YAML = Path(__file__).resolve().parents[1] / "dma.yaml"
+
 
 def reservoir(path: Path, size: int, seed: int) -> list[str]:
     """Algorithm R over non-empty lines; returns the chosen lines in source order."""
@@ -57,7 +59,9 @@ def git_would_track(path: Path) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("input", type=Path, help="JSON Lines file to sample")
-    parser.add_argument("--config", type=Path, default=Path("dma.yaml"))
+    parser.add_argument(
+        "--config", type=Path, default=REPO_DMA_YAML, help="default: the repo's dma.yaml"
+    )
     parser.add_argument("--size", type=int, help="records to keep (default: sampling in config)")
     parser.add_argument("--seed", type=int, help="random seed (default: sampling in config)")
     args = parser.parse_args()
@@ -68,19 +72,21 @@ def main() -> int:
     seed = args.seed if args.seed is not None else sampling.seed
 
     out = data_dir / "samples" / f"{args.input.stem}.sample{size}.seed{seed}.jsonl"
-    if git_would_track(out):
-        print(
-            f"refusing to write {out}: it would be tracked by git. "
-            "Point data_dir outside the repo or at a gitignored folder.",
-            file=sys.stderr,
-        )
-        return 1
+    checksum = out.parent / (out.name + ".sha256")
+    for target in (out, checksum):
+        if git_would_track(target):
+            print(
+                f"refusing to write {target}: it would be tracked by git. "
+                "Point data_dir outside the repo or at a gitignored folder.",
+                file=sys.stderr,
+            )
+            return 1
 
     lines = reservoir(args.input, size, seed)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("".join(lines), encoding="utf-8")
     digest = hashlib.sha256(out.read_bytes()).hexdigest()
-    (out.parent / (out.name + ".sha256")).write_text(f"{digest}  {out.name}\n")
+    checksum.write_text(f"{digest}  {out.name}\n")
     print(f"{len(lines)} records -> {out}")
     print(f"sha256 {digest}")
     return 0

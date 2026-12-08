@@ -1,6 +1,7 @@
 """scripts/extract_sample.py, run as a command (ADR-0015)."""
 
 import hashlib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -12,7 +13,10 @@ SCRIPT = REPO_ROOT / "scripts" / "extract_sample.py"
 
 
 def _config(where: Path, data_dir: str) -> Path:
-    text = (REPO_ROOT / "dma.yaml").read_text().replace("data_dir: data ", f"data_dir: {data_dir} ")
+    text, swaps = re.subn(
+        r"^data_dir:.*$", f"data_dir: {data_dir}", (REPO_ROOT / "dma.yaml").read_text(), flags=re.M
+    )
+    assert swaps == 1, "dma.yaml has no single top-level data_dir line to point at a temp folder"
     path = where / "dma.yaml"
     path.write_text(text)
     return path
@@ -24,8 +28,10 @@ def _input(where: Path, n: int) -> Path:
     return path
 
 
-def _extract(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True)
+def _extract(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *args], capture_output=True, text=True, cwd=cwd
+    )
 
 
 @pytest.mark.unit
@@ -73,17 +79,17 @@ def test_a_small_input_is_kept_whole(tmp_path):
     assert sample.read_text() == source.read_text()
 
 
-def _git_repo(path: Path, ignore_data: bool) -> Path:
+def _git_repo(path: Path, ignore: str | None) -> Path:
     path.mkdir()
     subprocess.run(["git", "init", "-q", str(path)], check=True)
-    if ignore_data:
-        (path / ".gitignore").write_text("data/\n")
+    if ignore:
+        (path / ".gitignore").write_text(ignore + "\n")
     return path
 
 
 @pytest.mark.unit
 def test_refuses_a_data_dir_that_git_would_track(tmp_path):
-    repo = _git_repo(tmp_path / "repo", ignore_data=False)
+    repo = _git_repo(tmp_path / "repo", ignore=None)
     config = _config(repo, "data")
     source = _input(tmp_path, 50)
 
@@ -96,7 +102,7 @@ def test_refuses_a_data_dir_that_git_would_track(tmp_path):
 
 @pytest.mark.unit
 def test_allows_a_gitignored_data_dir_inside_a_repo(tmp_path):
-    repo = _git_repo(tmp_path / "repo", ignore_data=True)
+    repo = _git_repo(tmp_path / "repo", ignore="data/")
     config = _config(repo, "data")
     source = _input(tmp_path, 50)
 
@@ -104,3 +110,35 @@ def test_allows_a_gitignored_data_dir_inside_a_repo(tmp_path):
 
     assert proc.returncode == 0, proc.stderr
     assert (repo / "data" / "samples" / "business.sample10.seed42.jsonl").exists()
+
+
+@pytest.mark.unit
+def test_refuses_when_only_the_sha256_would_be_tracked(tmp_path):
+    repo = _git_repo(tmp_path / "repo", ignore="*.jsonl")
+    config = _config(repo, "data")
+    source = _input(tmp_path, 50)
+
+    proc = _extract(str(source), "--config", str(config), "--size", "10")
+
+    assert proc.returncode != 0
+    assert ".sha256" in proc.stderr and "would be tracked by git" in proc.stderr
+    assert not (repo / "data").exists()
+
+
+@pytest.mark.unit
+def test_without_config_it_uses_the_repo_dma_yaml_from_any_folder(tmp_path):
+    from dma.config import load_config
+
+    source = tmp_path / "extract_sample_cwd_probe.json"
+    source.write_text("".join(f'{{"n": {i}}}\n' for i in range(20)))
+    data_dir = load_config(REPO_ROOT / "dma.yaml", env_file=None).config.data_dir
+    sample = data_dir / "samples" / "extract_sample_cwd_probe.sample5.seed42.jsonl"
+    checksum = sample.with_name(sample.name + ".sha256")
+    try:
+        proc = _extract(str(source), "--size", "5", cwd=tmp_path)
+
+        assert proc.returncode == 0, proc.stderr
+        assert len(sample.read_text().splitlines()) == 5
+    finally:
+        sample.unlink(missing_ok=True)
+        checksum.unlink(missing_ok=True)
