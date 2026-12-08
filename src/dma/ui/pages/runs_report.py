@@ -1,3 +1,97 @@
-from dma.ui.common import not_built
+"""Runs & Report: run a spec on a batch, then each run's tables, counts and previews."""
 
-not_built("Runs & Report", "It will start runs and show their reports.")
+import streamlit as st
+
+from dma.service import ServiceError, SpecNotReady
+from dma.ui.common import get_service, pick_migration, spec_label
+
+service = get_service()
+
+st.title("Runs & Report")
+
+migration_id = pick_migration(service, key="run_migration")
+if migration_id is None:
+    st.stop()
+assert migration_id is not None
+
+with st.container(border=True):
+    st.subheader("Run")
+    batches = service.list_batches(migration_id)
+    if not batches:
+        st.caption("This migration has no batch yet.")
+        st.stop()
+    batch_id = st.selectbox(
+        "Batch",
+        [b.batch_id for b in batches],
+        key="run_batch",
+        format_func=lambda i: next(
+            f"{i} · {b.record_count:,} records" for b in batches if b.batch_id == i
+        ),
+    )
+    if st.button("Use hand-written spec (development)", key="use_dev_spec"):
+        try:
+            saved = service.use_dev_spec(migration_id, batch_id)
+            st.success(f"Saved spec v{saved.spec_version}, pinned to batch `{batch_id}`.")
+        except ServiceError as error:
+            st.error(str(error))
+    specs = service.list_specs(migration_id)
+    if specs:
+        st.markdown(f"**Spec v{specs[-1].spec_version}:** {spec_label(specs[-1].origin)}")
+    else:
+        st.caption("No spec yet. Use the hand-written development spec to try a run.")
+
+    findings = service.check_readiness(migration_id, batch_id) if specs else []
+    if findings:
+        st.warning("The spec cannot run on this batch:\n\n" + "\n".join(f"- {f}" for f in findings))
+    if st.button("Run pipeline", key="run", type="primary", disabled=not specs or bool(findings)):
+        try:
+            with st.spinner("Running the pipeline. Spark takes a minute to start..."):
+                run = service.run_pipeline(migration_id, batch_id)
+            if run.status == "published":
+                st.success(f"Run `{run.run_id}` published every table.")
+            else:
+                st.error(f"Run `{run.run_id}` finished {run.status}. See its report below.")
+        except SpecNotReady as error:
+            st.error(str(error))
+
+runs = service.list_runs(migration_id)
+if not runs:
+    st.caption("No runs yet.")
+    st.stop()
+
+st.subheader("Report")
+run_id = st.selectbox("Run", [r.run_id for r in runs], key="report_run")
+run = service.get_run(migration_id, run_id)
+duration = f"{run.duration_seconds:.0f} s" if run.duration_seconds is not None else "-"
+st.markdown(
+    f"**{run.status or 'unknown'}** · exit code {run.exit_code} · {duration}"
+    f" · spec v{run.spec_version} · batch `{run.batch_id}` · code `{run.code_hash}`"
+)
+report = service.get_report(migration_id, run_id)
+if report is None:
+    st.error("The pipeline stopped before writing its report.")
+    if run.error:
+        st.code(run.error, language="text")
+    st.stop()
+assert report is not None
+
+st.table(
+    [
+        {
+            "table": name,
+            "layer": t.layer,
+            "status": t.status,
+            "rows": "-" if t.row_count is None else f"{t.row_count:,}",
+            "parse errors": "" if t.parse_errors is None else t.parse_errors,
+            "transform failed": "" if t.transform_failed is None else t.transform_failed,
+            "deduplicated": "" if t.deduplicated is None else t.deduplicated,
+        }
+        for name, t in report.tables.items()
+    ]
+)
+for name, table in report.tables.items():
+    if table.status != "published":
+        st.error(f"`{name}` {table.status}: {table.error or 'no reason recorded'}")
+        continue
+    st.markdown(f"**{name}** · first {len(table.preview)} of {table.row_count:,} rows")
+    st.dataframe(list(table.preview), hide_index=True)

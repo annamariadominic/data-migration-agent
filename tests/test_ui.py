@@ -53,7 +53,10 @@ def test_migrations_is_the_start_page_and_starts_empty(app):
     assert "No migrations yet." in _texts(app)
 
 
-@pytest.mark.parametrize("path", [p for p, _, _ in PAGES[1:]])
+BUILT = {"pages/migrations.py", "pages/runs_report.py", "pages/generated_code.py"}
+
+
+@pytest.mark.parametrize("path", [p for p, _, _ in PAGES if p not in BUILT])
 def test_unbuilt_pages_say_so(app, path):
     app.switch_page(path).run()
     assert not app.exception
@@ -126,3 +129,110 @@ def test_a_failed_batch_leaves_no_migration(app, service):
     app.button(key="create").click().run()
     assert "appears twice" in app.error[0].value
     assert service.list_migrations() == []
+
+
+# --- Runs & Report and Code (issue #8) ----------------------------------------------------------
+
+RUN_ID = "20261208T100000Z-abcdef"
+
+
+def _with_batch(service):
+    from dma.service import Upload
+
+    m = service.create_migration("run me")
+    batch = service.register_uploads(m.migration_id, [Upload(name="a.jsonl", data=LINES)])
+    return m, batch
+
+
+def _fabricate_run(service, migration_id, tables, status="partially_published"):
+    import json
+
+    run_dir = service.workspace.migration_dir(migration_id) / "runs" / RUN_ID
+    (run_dir / "generated").mkdir(parents=True)
+    (run_dir / "generated" / "silver.py").write_text("def build_business(parsed): ...\n")
+    (run_dir / "generated" / "config.yaml").write_text("run_id: x\n")
+    record = {"run_id": RUN_ID, "status": status, "exit_code": 2, "spec_version": 1}
+    (run_dir / "run.json").write_text(json.dumps(record))
+    report = {"run_id": RUN_ID, "batch_id": "b", "spec_version": 1, "status": status}
+    report |= {"exit_code": 2, "tables": tables}
+    (run_dir / "report.json").write_text(json.dumps(report))
+
+
+def test_the_dev_spec_is_labelled_and_an_unready_spec_cannot_run(app, service):
+    m, _ = _with_batch(service)
+    app.switch_page("pages/runs_report.py").run()
+    assert app.button(key="run").disabled
+
+    app.button(key="use_dev_spec").click().run()
+
+    assert not app.exception
+    assert service.get_spec(m.migration_id).spec_version == 1
+    assert "Hand-written spec (development)" in _texts(app)
+    # the unit-tier contract stub has no fields, so readiness lists every missing path
+    assert "business_id is not in the contract" in app.warning[0].value
+    assert app.button(key="run").disabled
+
+
+def test_run_pipeline_runs_behind_a_spinner_and_reports(app, service, monkeypatch):
+    import subprocess
+
+    m, batch = _with_batch(service)
+    service.use_dev_spec(m.migration_id, batch.batch_id)
+    monkeypatch.setattr("dma.service.core.Service.check_readiness", lambda *a, **k: [])
+
+    def fake(package):
+        import json
+
+        report = {"run_id": package.parent.name, "batch_id": batch.batch_id, "spec_version": 1}
+        report |= {"status": "published", "exit_code": 0, "tables": {}}
+        (package.parent / "report.json").write_text(json.dumps(report))
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr("dma.service.runs._run_package", fake)
+    app.switch_page("pages/runs_report.py").run()
+    app.button(key="run").click().run()
+
+    assert not app.exception
+    (run,) = service.list_runs(m.migration_id)
+    assert run.status == "published" and run.run_id in app.success[0].value
+
+
+def test_the_report_shows_counts_and_previews_of_published_tables_only(app, service):
+    m, _ = _with_batch(service)
+    preview = [{"business_id": f"b{n}"} for n in range(20)]
+    tables = {
+        "bronze": {"layer": "bronze", "status": "published", "row_count": 3, "parse_errors": 1},
+        "business": {
+            "layer": "silver",
+            "status": "published",
+            "row_count": 25,
+            "preview": preview,
+            "transform_failed": 0,
+            "deduplicated": 2,
+        },
+        "orders": {"layer": "silver", "status": "failed", "error": "ValueError: boom"},
+    }
+    _fabricate_run(service, m.migration_id, tables)
+
+    app.switch_page("pages/runs_report.py").run()
+
+    assert not app.exception
+    counts = str(app.table[0].value)
+    assert "bronze" in counts and "business" in counts and "orders" in counts
+    assert len(app.dataframe) == 2  # bronze and business; the failed table has no preview
+    assert len(app.dataframe[1].value) == 20
+    assert "first 20 of 25 rows" in _texts(app)
+    assert "ValueError: boom" in app.error[0].value
+
+
+def test_the_code_page_shows_the_generated_package(app, service):
+    m, _ = _with_batch(service)
+    _fabricate_run(service, m.migration_id, {})
+
+    app.switch_page("pages/generated_code.py").run()
+
+    assert not app.exception
+    assert app.selectbox(key="code_file").options == ["config.yaml", "silver.py"]
+    assert "def build_business" in app.code[0].value
+    app.selectbox(key="code_file").set_value("config.yaml").run()
+    assert app.code[0].value.strip() == "run_id: x"
