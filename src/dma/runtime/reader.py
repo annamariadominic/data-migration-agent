@@ -40,6 +40,28 @@ class SourceFile:
     sha256: str  # content hash of the whole file
 
 
+def file_sha256(path: Path) -> str:
+    """sha256 of a whole file, read in chunks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verified(files: Sequence[SourceFile]) -> list[SourceFile]:
+    """`files`, after checking each one's full content hash against the manifest's.
+
+    Bronze rebuilds a landing from the manifest's files only when they are exactly the files
+    registered, so the ids it gives are the ids registration gave; size and mtime are not
+    enough. Raises ValueError naming every file that differs.
+    """
+    changed = [f"{f.relative} ({f.path})" for f in files if file_sha256(f.path) != f.sha256]
+    if changed:
+        raise ValueError("source files changed since registration: " + ", ".join(changed))
+    return list(files)
+
+
 def ingest_id(source_id: str, file_sha256: str, position: str) -> str:
     """sha256 of source id, file content hash and source position."""
     return hashlib.sha256(f"{source_id}\x1f{file_sha256}\x1f{position}".encode()).hexdigest()

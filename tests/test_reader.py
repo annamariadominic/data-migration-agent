@@ -158,3 +158,14 @@ def test_keys_differing_only_in_case_and_finite_numbers_stay_parseable(tmp_path)
     line = '{"Status": "A", "status": "a", "big": 1e300, "int": 123456789012345678901234567890}'
     (row,) = read_jsonl([_source(tmp_path, "ok.jsonl", line + "\n")], source_id="m")
     assert row["_parse_error"] is None and row["_record_hash"] is not None
+
+
+@pytest.mark.unit
+def test_verified_refuses_a_file_whose_content_changed(tmp_path):
+    from dma.runtime.reader import verified
+
+    src = _source(tmp_path, "a.jsonl", '{"x": 1}\n')
+    assert verified([src]) == [src]
+    src.path.write_text('{"x": 2}\n')  # same size, different content
+    with pytest.raises(ValueError, match="a.jsonl"):
+        verified([src])
