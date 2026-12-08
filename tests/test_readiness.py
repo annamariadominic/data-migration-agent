@@ -386,10 +386,22 @@ def test_gold_tables_that_cannot_run_are_refused(table, finding):
     _has(_findings(spec=_with_gold(table)), finding)
 
 
-@pytest.mark.parametrize(("value", "ready"), [("2026-01-31", True), ("last year", False)])
-def test_a_date_filter_needs_an_iso_date(value, ready):
+@pytest.mark.parametrize(
+    ("kind", "value", "ready"),
+    [
+        ("date", "2026-01-31", True),
+        ("date", "last year", False),
+        ("date", "2026-W05-6", False),  # an ISO week date Spark's cast cannot read
+        ("date", "20260131", False),
+        ("date", "2026-02-30", False),
+        ("timestamp", "2026-01-31 08:30:00", True),
+        ("timestamp", "2026-01-31T08:30:00.123Z", True),
+        ("timestamp", "2026-W05-6T08:30", False),
+    ],
+)
+def test_a_date_or_timestamp_filter_needs_a_value_spark_can_cast(kind, value, ready):
     def edit(d):
-        d["design"]["entities"][0]["columns"].append({"name": "opened", "type": "date"})
+        d["design"]["entities"][0]["columns"].append({"name": "opened", "type": kind})
         flt = {"column": "business.opened", "op": "ge", "value": value}
         d["design"]["gold"] = [_gold(filters=[flt])]
 
@@ -398,7 +410,7 @@ def test_a_date_filter_needs_an_iso_date(value, ready):
         []
         if ready
         else [
-            "gold table business_by_state: filter on business.opened: "
-            "'last year' is not an ISO date"
+            f"gold table business_by_state: filter on business.opened: {value!r} is not an "
+            f"ISO {kind}"
         ]
     )

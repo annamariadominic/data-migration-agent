@@ -14,6 +14,7 @@ are refused rather than ignored.
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from datetime import date, datetime
 
@@ -179,7 +180,18 @@ def _value_problem(column_type: str, value: object) -> str | None:
     return None
 
 
+# The forms Spark's ANSI cast reads; Python's fromisoformat also takes week dates and compact
+# forms such as 2026-W01-1 or 20260131, which Spark refuses.
+_SPARK_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_SPARK_TIMESTAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?)?(?:Z|[+-]\d{2}:\d{2})?"
+)
+
+
 def _iso(column_type: str, value: str) -> bool:
+    form = _SPARK_DATE if column_type == "date" else _SPARK_TIMESTAMP
+    if not form.fullmatch(value):
+        return False
     try:
         (date.fromisoformat if column_type == "date" else datetime.fromisoformat)(value)
     except ValueError:
