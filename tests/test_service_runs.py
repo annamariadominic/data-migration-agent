@@ -184,3 +184,10 @@ def test_a_malformed_report_reads_as_no_report(service):
     (run_dir / "report.json").write_text('{"run_id": ')
 
     assert service.get_report(m.migration_id, run.run_id) is None
+
+
+def test_a_report_from_before_issue_9_keeps_its_failure_text():
+    from dma.service import TableReport
+
+    old = TableReport.model_validate({"layer": "silver", "status": "failed", "error": "boom"})
+    assert old.reason == "boom"

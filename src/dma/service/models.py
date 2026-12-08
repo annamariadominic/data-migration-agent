@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import PureWindowsPath
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from dma.profile.models import (  # re-exported: the UI sees profiles through the service
     CandidateKey,
@@ -100,7 +100,8 @@ class TableReport(_Model):
 
     layer: Literal["bronze", "silver", "gold"]
     status: Literal["published", "failed", "blocked"]
-    reason: str | None = None  # why a table failed or was blocked
+    # why a table failed or was blocked; reports written before #9 called it `error`
+    reason: str | None = Field(default=None, validation_alias=AliasChoices("reason", "error"))
     path: str | None = None
     row_count: int | None = None
     content_hash: str | None = None
