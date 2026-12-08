@@ -607,3 +607,21 @@ def test_a_running_job_is_shown_after_a_reload(app, service, framed, config_path
 
     assert not fresh.exception
     assert job.job_id in _texts(fresh) and fresh.button(key="frame").disabled
+
+
+def test_a_job_on_another_batch_shows_its_drafts_on_that_batch(app, service, framed, monkeypatch):
+    m, first, _ = framed([_objective_proposal("On the second batch")], objective="ratings")
+    second = service.register_uploads(
+        m.migration_id, [Upload(name="b.jsonl", data=b'{"id": "c", "stars": 1.0, "city": "Z"}\n')]
+    )
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: os.getpid())
+    job = service.start_frame_objective(m.migration_id, second.batch_id, "ratings")
+    app.switch_page("pages/objective.py").run()
+    assert app.selectbox(key="batch").value == second.batch_id
+
+    service.run_job(m.migration_id, job.job_id)
+    app.selectbox(key="batch").set_value(first.batch_id).run()  # chosen while it ran
+
+    assert not app.exception
+    assert app.selectbox(key="batch").value == second.batch_id
+    assert _editor(app.text_area, "Statement").value == "On the second batch"

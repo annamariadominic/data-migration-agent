@@ -67,6 +67,19 @@ if not batches:
     st.caption("This migration has no batches yet. L1 frames the objective from a profile.")
     st.stop()
 by_id = {b.batch_id: b for b in batches}
+# L1 runs as a detached job (ADR-0013), so it survives reruns and reloads: the page polls it.
+# A job someone else started (another tab, `dma objective frame --detach`) is followed too,
+# with its own batch selected, so its drafts show where they belong.
+job_key = f"objective_job:{migration_id}"
+error_key = f"objective_job_error:{migration_id}"
+framed_batch_key = f"objective_framed_batch:{migration_id}"  # set when a job ends
+show_batch = st.session_state.pop(framed_batch_key, None)
+active = service.active_job(migration_id)
+if active is not None and active.kind == "frame_objective":
+    st.session_state[job_key] = active.job_id
+    show_batch = active.params["batch_id"]
+if show_batch in by_id:
+    st.session_state["batch"] = show_batch
 batch_id = st.selectbox(
     "Batch to profile",
     list(by_id),
@@ -93,13 +106,6 @@ def _generation_key(drafts_key: str) -> str:
 
 drafts_key = _drafts_key(migration_id, batch_id)
 generation_key = _generation_key(drafts_key)
-# L1 runs as a detached job (ADR-0013), so it survives reruns and reloads: the page polls it.
-# A job someone else started (another tab, `dma objective frame --detach`) is followed too.
-job_key = f"objective_job:{migration_id}"
-error_key = f"objective_job_error:{migration_id}"
-active = service.active_job(migration_id)
-if active is not None and active.kind == "frame_objective":
-    st.session_state[job_key] = active.job_id
 
 
 @st.fragment(run_every=2)
@@ -109,6 +115,7 @@ def _poll(migration_id: str, job_id: str) -> None:
         st.info(f"Framing the objective (L1) as job {job.job_id}: {job.status}...")
         return
     st.session_state.pop(job_key, None)
+    st.session_state[framed_batch_key] = job.params["batch_id"]
     framed_key = _drafts_key(migration_id, job.params["batch_id"])
     if job.status == "succeeded":
         st.session_state[framed_key] = service.objective_drafts(job)
