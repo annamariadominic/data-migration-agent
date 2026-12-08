@@ -78,7 +78,7 @@ def test_a_spec_that_cannot_run_is_refused_before_any_run_folder_exists(service)
 def test_a_run_is_recorded_with_its_exit_code_timings_and_package(service):
     tables = {
         "bronze": {"layer": "bronze", "status": "published", "row_count": 2},
-        "business": {"layer": "silver", "status": "failed", "error": "boom"},
+        "business": {"layer": "silver", "status": "failed", "reason": "boom"},
     }
     m, run = _execute(service, _finished(2, tables))
 
@@ -88,11 +88,11 @@ def test_a_run_is_recorded_with_its_exit_code_timings_and_package(service):
     assert service.list_runs(m.migration_id) == [run]
     assert service.get_run(m.migration_id, run.run_id) == run
     report = service.get_report(m.migration_id, run.run_id)
-    assert report is not None and report.tables["business"].error == "boom"
+    assert report is not None and report.tables["business"].reason == "boom"
     files = service.list_generated_files(m.migration_id, run.run_id)
     assert {"config.yaml", "run_pipeline.py", "silver.py", "dma_runtime/VERSION"} <= set(files)
     silver = service.read_generated_file(m.migration_id, run.run_id, "silver.py")
-    assert "def build_business(" in silver
+    assert "def plan_business(" in silver
     run_dir = service.workspace.run_dir(m.migration_id, run.run_id)
     config = service.read_generated_file(m.migration_id, run.run_id, "config.yaml")
     assert f"run_dir: {run_dir}" in config
