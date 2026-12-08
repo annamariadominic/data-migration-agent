@@ -264,6 +264,11 @@ EXECUTABLE_REVIEW_STATUSES: frozenset[ReviewStatus] = frozenset(
 
 
 def eligible_to_execute(spec: MigrationSpec, mapping: Mapping) -> bool:
-    """The one rule for whether a mapping runs (ADR-0006): an executable review status AND
-    final approval of the spec version holding it. There is no other path to execution."""
-    return mapping.review.status in EXECUTABLE_REVIEW_STATUSES and spec.status == "approved"
+    """The one rule for whether a mapping runs (ADR-0006): a supported mapping with an
+    executable review status AND final approval of the spec version holding it. There is no
+    other path to execution; an unsupported mapping has nothing to run, whatever its review."""
+    return (
+        mapping.unsupported is None
+        and mapping.review.status in EXECUTABLE_REVIEW_STATUSES
+        and spec.status == "approved"
+    )

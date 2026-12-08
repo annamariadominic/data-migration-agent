@@ -142,3 +142,51 @@ def test_without_config_it_uses_the_repo_dma_yaml_from_any_folder(tmp_path):
     finally:
         sample.unlink(missing_ok=True)
         checksum.unlink(missing_ok=True)
+
+
+def _existing_sample(repo: Path) -> Path:
+    sample = repo / "data" / "samples" / "business.sample10.seed42.jsonl"
+    sample.parent.mkdir(parents=True)
+    sample.write_text("old\n")
+    (sample.parent / (sample.name + ".sha256")).write_text("old\n")
+    return sample
+
+
+@pytest.mark.unit
+def test_refuses_to_overwrite_an_existing_sample_that_git_would_track(tmp_path):
+    repo = _git_repo(tmp_path / "repo", ignore=None)
+    sample = _existing_sample(repo)
+
+    proc = _extract(
+        str(_input(tmp_path, 50)), "--config", str(_config(repo, "data")), "--size", "10"
+    )
+
+    assert proc.returncode != 0 and "would be tracked by git" in proc.stderr
+    assert sample.read_text() == "old\n"
+
+
+@pytest.mark.unit
+def test_refuses_an_existing_sample_already_tracked_even_if_now_ignored(tmp_path):
+    repo = _git_repo(tmp_path / "repo", ignore="data/")
+    sample = _existing_sample(repo)
+    subprocess.run(["git", "-C", str(repo), "add", "-f", str(sample)], check=True)
+
+    proc = _extract(
+        str(_input(tmp_path, 50)), "--config", str(_config(repo, "data")), "--size", "10"
+    )
+
+    assert proc.returncode != 0 and "would be tracked by git" in proc.stderr
+    assert sample.read_text() == "old\n"
+
+
+@pytest.mark.unit
+def test_overwrites_an_existing_ignored_sample(tmp_path):
+    repo = _git_repo(tmp_path / "repo", ignore="data/")
+    sample = _existing_sample(repo)
+
+    proc = _extract(
+        str(_input(tmp_path, 50)), "--config", str(_config(repo, "data")), "--size", "10"
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert sample.read_text() != "old\n"

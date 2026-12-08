@@ -3,6 +3,7 @@
 from dma.service.core import Service, open_service
 from dma.service.errors import (
     BatchFilesChanged,
+    BatchIncomplete,
     BatchNotFound,
     ContractInferenceFailed,
     ContractNotFound,
@@ -26,6 +27,7 @@ __all__ = [
     "Batch",
     "BatchFile",
     "BatchFilesChanged",
+    "BatchIncomplete",
     "BatchNotFound",
     "ContractField",
     "ContractInferenceFailed",

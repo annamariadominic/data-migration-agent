@@ -9,6 +9,8 @@
         runs/<run_id>/{run.json, spec.json, generated/, staging/, report.json, published.json}
 
 JSON is written atomically (temp file + rename), so a reader never sees half a file.
+Folders are built only from identifiers in their established formats, so no id can lead
+outside the workspace: an id in another shape has no folder.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 from collections.abc import Iterable, Iterator
@@ -40,8 +43,15 @@ LANDING_SCHEMA = pa.schema(
 )
 assert tuple(LANDING_SCHEMA.names) == LANDING_COLUMNS
 
+# `<slug>-<6 hex>` (service.create_migration, the slug as slugify makes it: dash-separated
+# runs of [a-z0-9], at most 40 chars) and 16 hex chars (batches.batch_id_for).
+MIGRATION_ID = re.compile(r"(?=[a-z0-9-]{1,40}-[0-9a-f]{6}\Z)[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}")
+BATCH_ID = re.compile(r"[0-9a-f]{16}")
+
 _HASH_CHUNK = 1 << 20
 CONTRACT_FILE = "contract.json"
+LANDING_DIR = "landing"
+LANDING_FILE = "part-00000.parquet"
 
 
 def write_json(path: Path, data: Any) -> None:
@@ -81,10 +91,13 @@ class Workspace:
         return self.root / "migrations"
 
     def migration_dir(self, migration_id: str) -> Path:
-        return self.migrations_dir / migration_id
+        return self.migrations_dir / _require_id("migration", migration_id, MIGRATION_ID)
 
     def migration_exists(self, migration_id: str) -> bool:
-        return (self.migration_dir(migration_id) / "migration.json").is_file()
+        return (
+            _is_id(migration_id, MIGRATION_ID)
+            and (self.migration_dir(migration_id) / "migration.json").is_file()
+        )
 
     def create_migration(self, migration_id: str, record: dict) -> None:
         folder = self.migration_dir(migration_id)
@@ -103,7 +116,9 @@ class Workspace:
         if not self.migrations_dir.is_dir():
             return []
         return sorted(
-            p.name for p in self.migrations_dir.iterdir() if (p / "migration.json").is_file()
+            p.name
+            for p in self.migrations_dir.iterdir()
+            if _is_id(p.name, MIGRATION_ID) and (p / "migration.json").is_file()
         )
 
     # --- runs ---------------------------------------------------------------------------------
@@ -115,17 +130,38 @@ class Workspace:
     # --- batches ------------------------------------------------------------------------------
 
     def batch_dir(self, migration_id: str, batch_id: str) -> Path:
-        return self.migration_dir(migration_id) / "batches" / batch_id
+        batches = self.migration_dir(migration_id) / "batches"
+        return batches / _require_id("batch", batch_id, BATCH_ID)
 
     def batch_exists(self, migration_id: str, batch_id: str) -> bool:
-        return (self.batch_dir(migration_id, batch_id) / "manifest.json").is_file()
+        return (
+            _is_id(migration_id, MIGRATION_ID)
+            and _is_id(batch_id, BATCH_ID)
+            and (self.batch_dir(migration_id, batch_id) / "manifest.json").is_file()
+        )
 
     def read_manifest(self, migration_id: str, batch_id: str) -> dict:
         return read_json(self.batch_dir(migration_id, batch_id) / "manifest.json")
 
     def list_batch_ids(self, migration_id: str) -> list[str]:
         batches = self.migration_dir(migration_id) / "batches"
-        return sorted(p.parent.name for p in batches.glob("*/manifest.json"))
+        return sorted(
+            p.parent.name
+            for p in batches.glob("*/manifest.json")
+            if _is_id(p.parent.name, BATCH_ID)  # not a hidden staging folder
+        )
+
+    def missing_batch_artifacts(self, migration_id: str, batch_id: str) -> list[str]:
+        """Which of a registered batch's landing and contract are not on disk."""
+        folder = self.batch_dir(migration_id, batch_id)
+        return [
+            name
+            for name, present in (
+                (LANDING_DIR, (folder / LANDING_DIR / LANDING_FILE).is_file()),
+                (CONTRACT_FILE, (folder / CONTRACT_FILE).is_file()),
+            )
+            if not present
+        ]
 
     def read_contract(self, migration_id: str, batch_id: str) -> dict:
         return read_json(self.batch_dir(migration_id, batch_id) / CONTRACT_FILE)
@@ -177,7 +213,7 @@ class Workspace:
         """Write landing rows to one Parquet file, a row group per chunk. Returns the row count."""
         folder.mkdir(parents=True, exist_ok=True)
         count = 0
-        with pq.ParquetWriter(folder / "part-00000.parquet", LANDING_SCHEMA) as writer:
+        with pq.ParquetWriter(folder / LANDING_FILE, LANDING_SCHEMA) as writer:
             for chunk in _chunks(rows, chunk_rows):
                 writer.write_table(pa.Table.from_pylist(chunk, schema=LANDING_SCHEMA))
                 count += len(chunk)
@@ -194,6 +230,16 @@ class Workspace:
             for p in data_dir.rglob("*")
             if p.is_file() and p.suffix in suffixes and not p.name.startswith(".")
         )
+
+
+def _is_id(value: object, pattern: re.Pattern[str]) -> bool:
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _require_id(kind: str, value: str, pattern: re.Pattern[str]) -> str:
+    if not _is_id(value, pattern):
+        raise ValueError(f"invalid {kind} id {value!r}")
+    return value
 
 
 def _chunks(rows: Iterable[dict], size: int) -> Iterator[list[dict]]:

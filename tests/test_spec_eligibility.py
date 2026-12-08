@@ -30,3 +30,15 @@ def test_a_mapping_executes_only_when_reviewed_ok_and_the_spec_has_final_approva
 
     expected = review_status in _EXECUTABLE and spec_status == "approved"
     assert eligible_to_execute(spec, spec.mappings[0]) is expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("review_status", sorted(_EXECUTABLE))
+def test_an_unsupported_mapping_never_executes(hand_written_spec, review_status):
+    hand_written_spec["status"] = "approved"
+    mapping = hand_written_spec["mappings"][0]
+    mapping.update(source_paths=[], transform=[], unsupported="no representable source")
+    mapping["review"]["status"] = review_status
+    spec = MigrationSpec.from_json(json.dumps(hand_written_spec))
+
+    assert eligible_to_execute(spec, spec.mappings[0]) is False

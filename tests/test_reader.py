@@ -130,3 +130,31 @@ def test_record_hash_of_non_ascii_text_is_unchanged_by_the_surrogate_fix():
 
     expected = hashlib.sha256('{"a":"café"}'.encode()).hexdigest()
     assert record_hash({"a": "café"}) == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("line", "error_start"),
+    [
+        ('{"x": 1, "x": 2}', "duplicate key 'x'"),
+        ('{"a": {"y": 1, "y": 1}}', "duplicate key 'y'"),
+        ('{"items": [{"k": 1, "k": 2}]}', "duplicate key 'k'"),
+        ('{"v": NaN}', "non-finite number NaN"),
+        ('{"v": -Infinity}', "non-finite number -Infinity"),
+        ('{"v": 1e400}', "non-finite number 1e400"),
+    ],
+    ids=["root-dup", "nested-dup", "dup-in-array", "nan", "neg-infinity", "overflow"],
+)
+def test_ambiguous_keys_and_non_finite_numbers_are_parse_errors(tmp_path, line, error_start):
+    """json.loads would keep the last duplicate and turn these numbers into inf or nan, while
+    Spark reads the raw text: the two would disagree, so the record is not parseable."""
+    (row,) = read_jsonl([_source(tmp_path, "bad.jsonl", line + "\n")], source_id="m")
+    assert row["_parse_error"].startswith(error_start)
+    assert row["_raw"] == line and row["_record_hash"] is None
+
+
+@pytest.mark.unit
+def test_keys_differing_only_in_case_and_finite_numbers_stay_parseable(tmp_path):
+    line = '{"Status": "A", "status": "a", "big": 1e300, "int": 123456789012345678901234567890}'
+    (row,) = read_jsonl([_source(tmp_path, "ok.jsonl", line + "\n")], source_id="m")
+    assert row["_parse_error"] is None and row["_record_hash"] is not None

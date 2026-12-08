@@ -44,3 +44,37 @@ def test_smoke_package_vendors_the_runtime_without_the_app(tmp_path):
     sources = "\n".join(p.read_text() for p in package.rglob("*.py"))
     assert "import dma\n" not in sources and "from dma." not in sources
     assert "pyspark==4.0.1" in (package / "requirements.txt").read_text()
+
+
+@pytest.mark.unit
+def test_building_refuses_to_replace_an_unrelated_folder(tmp_path):
+    target = tmp_path / "mine"
+    target.mkdir()
+    (target / "sentinel.txt").write_text("keep me")
+
+    with pytest.raises(FileExistsError, match="not a smoke package"):
+        build_smoke_package(target)
+    assert (target / "sentinel.txt").read_text() == "keep me"
+
+
+@pytest.mark.unit
+def test_building_replaces_an_earlier_smoke_package_or_fills_an_empty_folder(tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert (build_smoke_package(empty) / "run_pipeline.py").is_file()
+
+    package = build_smoke_package(tmp_path / "pkg")
+    (package / "output").mkdir()
+    (package / "output" / "stale.txt").write_text("old run")
+    build_smoke_package(package)
+    assert not (package / "output" / "stale.txt").exists()
+    assert (package / "run_pipeline.py").is_file()
+
+
+@pytest.mark.unit
+def test_building_refuses_a_file_in_the_way(tmp_path):
+    target = tmp_path / "file"
+    target.write_text("keep me")
+    with pytest.raises(FileExistsError):
+        build_smoke_package(target)
+    assert target.read_text() == "keep me"

@@ -101,7 +101,12 @@ def test_the_fingerprint_ignores_field_order_and_tracks_types_and_all_null_marks
 
 FIXTURE = Path(__file__).resolve().parents[1] / "examples" / "fixtures" / "generic_nested_20.jsonl"
 # Lines json.loads refuses (or that are not objects) but Spark would read and add fields from.
-MALFORMED = b'{\'single_quoted\': 1}\n[{"inside_array": 1}]\n{"truncated": \n'
+MALFORMED = (
+    b"{'single_quoted': 1}\n"
+    b'[{"inside_array": 1}]\n'
+    b'{"truncated": \n'
+    b'{"dup": 1, "dup": 2}\n'  # Spark would infer `dup` twice and fail as ambiguous
+)
 
 
 def _landing(tmp_path: Path, data: bytes) -> Path:
@@ -121,7 +126,7 @@ def test_infer_contract_on_the_generic_fixture(spark, tmp_path):
     contract = infer_contract(spark, landing)
 
     fields = {f["path"]: (f["type"], f["all_null"]) for f in contract["fields"]}
-    assert contract["parseable_records"] == 20 and contract["parse_error_records"] == 3
+    assert contract["parseable_records"] == 20 and contract["parse_error_records"] == 4
     # element paths, with their own types
     assert fields["items"] == ("array", False)
     assert fields["items[]"] == ("struct", False)
@@ -138,7 +143,7 @@ def test_infer_contract_on_the_generic_fixture(spark, tmp_path):
     assert fields["meta.source.region_code"] == ("string", True)
     assert fields["meta.source.system"] == ("string", False)
     # malformed records add nothing
-    assert not {"single_quoted", "inside_array", "truncated"} & set(fields)
+    assert not {"single_quoted", "inside_array", "truncated", "dup"} & set(fields)
     assert contract["spark_schema"]["type"] == "struct"
 
 

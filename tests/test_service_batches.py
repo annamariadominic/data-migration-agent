@@ -349,3 +349,74 @@ def test_a_batch_without_a_contract_is_a_clear_error(service):
     (service.workspace.batch_dir(m.migration_id, batch.batch_id) / "contract.json").unlink()
     with pytest.raises(ContractNotFound, match=batch.batch_id):
         service.get_contract(m.migration_id, batch.batch_id)
+
+
+# --- reusing an already registered batch ---------------------------------------------------
+
+
+def test_registering_a_moved_file_again_is_an_error_naming_the_old_place(service, tmp_path):
+    first_dir, second_dir = tmp_path / "datadir" / "a", tmp_path / "datadir" / "b"
+    first_dir.mkdir()
+    second_dir.mkdir()
+    (first_dir / "one.jsonl").write_bytes(LINES)
+    m = service.create_migration("moved")
+    service.register_files(m.migration_id, [first_dir / "one.jsonl"])
+
+    (first_dir / "one.jsonl").rename(second_dir / "one.jsonl")
+    with pytest.raises(BatchFilesChanged, match="new migration") as error:
+        service.register_files(m.migration_id, [second_dir / "one.jsonl"])
+    assert str((first_dir / "one.jsonl").resolve()) in str(error.value)
+
+
+def test_a_copy_cannot_reuse_a_batch_whose_files_are_referenced(service, tmp_path):
+    path = tmp_path / "datadir" / "one.jsonl"
+    path.write_bytes(LINES)
+    m = service.create_migration("modes")
+    service.register_files(m.migration_id, [path])
+    with pytest.raises(InvalidBatch, match="referenced"):
+        service.register_files(m.migration_id, [path], copy=True)
+    with pytest.raises(InvalidBatch, match="referenced"):
+        service.register_uploads(m.migration_id, [Upload(name="one.jsonl", data=LINES)])
+
+
+def test_a_reference_can_reuse_a_batch_whose_files_are_copied(service, tmp_path):
+    path = tmp_path / "datadir" / "one.jsonl"
+    path.write_bytes(LINES)
+    m = service.create_migration("modes")
+    copied = service.register_files(m.migration_id, [path], copy=True)
+    again = service.register_files(m.migration_id, [path])
+    assert again.batch_id == copied.batch_id and not again.created
+    assert again.files[0].origin == "copied"
+
+
+@pytest.mark.parametrize("artifact", ["contract.json", "landing"])
+def test_a_batch_missing_an_artifact_is_not_reused(service, artifact):
+    import shutil
+
+    from dma.service import BatchIncomplete
+
+    m = service.create_migration("incomplete")
+    batch = service.register_uploads(m.migration_id, [Upload(name="a.jsonl", data=LINES)])
+    target = service.workspace.batch_dir(m.migration_id, batch.batch_id) / artifact
+    shutil.rmtree(target) if target.is_dir() else target.unlink()
+    with pytest.raises(BatchIncomplete, match="new migration"):
+        service.register_uploads(m.migration_id, [Upload(name="a.jsonl", data=LINES)])
+
+
+def test_losing_a_publish_race_still_checks_the_storage_mode(service, tmp_path, monkeypatch):
+    """The winner referenced the files; a copy request that lost the race must not get it."""
+    path = tmp_path / "datadir" / "one.jsonl"
+    path.write_bytes(LINES)
+    m = service.create_migration("race modes")
+    service.register_files(m.migration_id, [path])
+    seen = {"n": 0}
+    real = service.workspace.batch_exists
+
+    def not_yet_once(migration_id, batch_id):
+        seen["n"] += 1
+        return False if seen["n"] == 1 else real(migration_id, batch_id)
+
+    monkeypatch.setattr(service.workspace, "batch_exists", not_yet_once)
+    monkeypatch.setattr("pathlib.Path.exists", lambda self: False)
+    with pytest.raises(InvalidBatch, match="referenced"):
+        service.register_files(m.migration_id, [path], copy=True)

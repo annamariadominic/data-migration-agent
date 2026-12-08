@@ -32,4 +32,5 @@
 - **Cassette**: committed cache entries used to replay LLM stages in tests and the demo.
 - **Design sample / validation sample**: 2,000 seeded records for profiling and LLM context / the design sample plus selected edge cases for sample execution.
 - **Reference suite**: hand-written labels frozen before prompt tuning: reference design, reference mappings, golden records, faults, drift scenarios.
+- **Record occurrence**: (source file sha256, source position): a migration-independent reference to one record. Evaluation labels use it and resolve it to `_ingest_id` in the current migration.
 - **Golden record**: a source record with hand-written expected silver rows, scored cell by cell.
