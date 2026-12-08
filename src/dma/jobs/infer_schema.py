@@ -4,7 +4,7 @@ The contract is the Spark schema of the batch's parseable records plus the schem
 Every node of the schema becomes a contract field, element paths (`x[]`) included, with its
 Spark simple type: `struct` and `array` for containers, so a change inside one moves only the
 paths that changed, and Spark's simple-string name (`string`, `bigint`, ...) for the rest.
-A field is `all_null` when it never holds a value in the batch.
+A field is `all_null` when no record holds a non-null value there.
 """
 
 from __future__ import annotations
@@ -15,11 +15,13 @@ from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from pyspark.sql import SparkSession
+from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import ArrayType, DataType, StructType
 
 from dma.spec.paths import ELEMENT, Segment, SpecPath
+
+Path_ = tuple[Segment, ...]
 
 
 @dataclass(frozen=True)
@@ -29,40 +31,47 @@ class ContractField:
     all_null: bool
 
 
+# Inference adds this column when Spark cannot read a record json.loads accepted.
+_UNREADABLE = "_dma_unreadable_record"
+
+
 def infer_contract(spark: SparkSession, landing: Path | str) -> dict:
     """The contract of the landing's parseable rows (`_parse_error` null): `spark.read.json`
     with samplingRatio 1.0 over every one of them. Rows json.loads refused never reach Spark,
-    even ones Spark would accept (single quotes, a top-level array)."""
+    even ones Spark would accept (single quotes, a top-level array). A parseable row Spark
+    cannot read fails the job: json.loads is the only authority on the record boundary."""
     rows = spark.read.parquet(str(landing))
     parseable = rows.where(F.col("_parse_error").isNull()).select("_raw")
     raw = parseable.rdd.map(lambda row: row[0]).cache()
     try:
         total, count = rows.count(), raw.count()
-        schema = present = StructType([])
+        schema, holding = StructType([]), set()
         if count:
-            # DROPMALFORMED: a record Spark still cannot read adds no `_corrupt_record` column
-            reader = spark.read.option("samplingRatio", 1.0).option("mode", "DROPMALFORMED")
-            schema = reader.json(raw).schema
-            present = reader.option("dropFieldIfAllNull", True).json(raw).schema
+            reader = spark.read.option("samplingRatio", 1.0)
+            records = reader.option("columnNameOfCorruptRecord", _UNREADABLE).json(raw)
+            schema = records.schema
+            if _UNREADABLE in schema.fieldNames():
+                raise ValueError("Spark could not read records that json.loads accepted")
+            holding = _paths_holding_a_value(records)
     finally:
         raw.unpersist()
-    fields = contract_fields(schema, present)
+    fields = contract_fields(schema, holding)
     return {
         "spark_schema": schema.jsonValue(),
         "fields": [asdict(f) for f in fields],
         "schema_fingerprint": schema_fingerprint(fields),
         "parseable_records": count,
-        "excluded_records": total - count,
+        "parse_error_records": total - count,
     }
 
 
-def contract_fields(schema: StructType, present: StructType) -> list[ContractField]:
-    """Fields of `schema`, sorted by path. `present` is the schema inferred with all-null
-    fields and empty arrays dropped: a path missing from it never holds a value."""
-    kept = {path for path, _ in _nodes(present, ())}
+def contract_fields(schema: StructType, holding: set[Path_]) -> list[ContractField]:
+    """Fields of `schema`, sorted by path; a path not in `holding` is `all_null`."""
     return sorted(
         (
-            ContractField(path=str(SpecPath(path)), type=_simple(kind), all_null=path not in kept)
+            ContractField(
+                path=str(SpecPath(path)), type=_simple(kind), all_null=path not in holding
+            )
             for path, kind in _nodes(schema, ())
         ),
         key=lambda f: f.path,
@@ -76,9 +85,40 @@ def schema_fingerprint(fields: list[ContractField]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
 
-def _nodes(
-    kind: DataType, prefix: tuple[Segment, ...]
-) -> Iterator[tuple[tuple[Segment, ...], DataType]]:
+def _paths_holding_a_value(records: DataFrame) -> set[Path_]:
+    """Every schema path with a non-null value in some record, in one aggregation pass.
+    An empty array or an object of nulls is a value; its elements or fields may not be."""
+    paths = [path for path, _ in _nodes(records.schema, ())]
+    if not paths:
+        return set()
+    checks = [
+        F.bool_or(F.exists(_values_at(path), lambda v: v.isNotNull())).alias(f"p{i}")
+        for i, path in enumerate(paths)
+    ]
+    found = records.agg(*checks).first()
+    assert found is not None
+    return {path for i, path in enumerate(paths) if found[f"p{i}"]}
+
+
+def _values_at(path: Path_) -> Column:
+    """An array of every value at `path` in one record, arrays on the way flattened."""
+    first, *rest = path
+    assert isinstance(first, str)
+    values = F.array(F.col("`" + first.replace("`", "``") + "`"))
+    for segment in rest:
+        if isinstance(segment, str):
+            values = F.transform(values, _field(segment))
+        else:  # ELEMENT: schema paths hold no @elem
+            values = F.flatten(F.filter(values, lambda v: v.isNotNull()))
+    return values
+
+
+def _field(key: str):
+    """`v -> v.key` for F.transform, which reads a second lambda parameter as the index."""
+    return lambda v: v.getField(key)
+
+
+def _nodes(kind: DataType, prefix: Path_) -> Iterator[tuple[Path_, DataType]]:
     if isinstance(kind, StructType):
         for field in kind.fields:
             path = (*prefix, field.name)

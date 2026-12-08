@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from pyspark.sql.types import (
 
 from dma.jobs.infer_schema import contract_fields, infer_contract, schema_fingerprint
 from dma.runtime.reader import SourceFile, read_jsonl
+from dma.spec.paths import SpecPath
 from dma.workspace import Workspace
 
 
@@ -33,19 +35,31 @@ SCHEMA = _struct(
     ("status", StringType()),
     ("v2_score", DoubleType()),
 )
-# What inference keeps when all-null fields and empty arrays are dropped: no notes, no tags.
-PRESENT = _struct(
-    ("Status", StringType()),
-    ("items", ArrayType(_struct(("sku", StringType())))),
-    ("ship-to", _struct(("post-code", StringType()))),
-    ("status", StringType()),
-    ("v2_score", DoubleType()),
-)
+# Paths holding a value somewhere: everything but notes and the item tags.
+EVERY = {
+    SpecPath.parse(p).segments
+    for p in [
+        "`Status`",
+        "items",
+        "items[]",
+        "items[].sku",
+        "items[].tags",
+        "items[].tags[]",
+        "notes",
+        "`ship-to`",
+        "`ship-to`.`post-code`",
+        "status",
+        "v2_score",
+    ]
+}
+NOT_ALL_NULL = EVERY - {
+    SpecPath.parse(p).segments for p in ["items[].tags", "items[].tags[]", "notes"]
+}
 
 
 @pytest.mark.unit
 def test_contract_fields_list_every_path_with_its_simple_type_and_all_null_mark():
-    fields = [(f.path, f.type, f.all_null) for f in contract_fields(SCHEMA, PRESENT)]
+    fields = [(f.path, f.type, f.all_null) for f in contract_fields(SCHEMA, NOT_ALL_NULL)]
 
     assert fields == [
         ("`Status`", "string", False),
@@ -65,7 +79,7 @@ def test_contract_fields_list_every_path_with_its_simple_type_and_all_null_mark(
 @pytest.mark.unit
 def test_simple_types_are_sparks_names():
     schema = _struct(("n", LongType()), ("b", BooleanType()))
-    assert [(f.path, f.type) for f in contract_fields(schema, schema)] == [
+    assert [(f.path, f.type) for f in contract_fields(schema, set())] == [
         ("b", "boolean"),
         ("n", "bigint"),
     ]
@@ -73,14 +87,14 @@ def test_simple_types_are_sparks_names():
 
 @pytest.mark.unit
 def test_the_fingerprint_ignores_field_order_and_tracks_types_and_all_null_marks():
-    fingerprint = schema_fingerprint(contract_fields(SCHEMA, PRESENT))
+    fingerprint = schema_fingerprint(contract_fields(SCHEMA, NOT_ALL_NULL))
     reordered = StructType(list(reversed(SCHEMA.fields)))
 
-    assert schema_fingerprint(contract_fields(reordered, PRESENT)) == fingerprint
-    assert schema_fingerprint(contract_fields(SCHEMA, SCHEMA)) != fingerprint  # no all_null
+    assert schema_fingerprint(contract_fields(reordered, NOT_ALL_NULL)) == fingerprint
+    assert schema_fingerprint(contract_fields(SCHEMA, EVERY)) != fingerprint  # no all_null
     retyped = _struct(*[(f.name, f.dataType) for f in SCHEMA.fields if f.name != "v2_score"])
     retyped = retyped.add("v2_score", StringType())
-    assert schema_fingerprint(contract_fields(retyped, PRESENT)) != fingerprint
+    assert schema_fingerprint(contract_fields(retyped, NOT_ALL_NULL)) != fingerprint
 
 
 # --- inference on a real landing (spark tier) ------------------------------------------------
@@ -107,7 +121,7 @@ def test_infer_contract_on_the_generic_fixture(spark, tmp_path):
     contract = infer_contract(spark, landing)
 
     fields = {f["path"]: (f["type"], f["all_null"]) for f in contract["fields"]}
-    assert contract["parseable_records"] == 20 and contract["excluded_records"] == 3
+    assert contract["parseable_records"] == 20 and contract["parse_error_records"] == 3
     # element paths, with their own types
     assert fields["items"] == ("array", False)
     assert fields["items[]"] == ("struct", False)
@@ -124,7 +138,9 @@ def test_infer_contract_on_the_generic_fixture(spark, tmp_path):
     assert fields["meta.source.region_code"] == ("string", True)
     assert fields["meta.source.system"] == ("string", False)
     # malformed records add nothing
-    assert not {"single_quoted", "inside_array", "truncated", "_corrupt_record"} & set(fields)
+    assert not {"single_quoted", "inside_array", "truncated", "_dma_unreadable_record"} & set(
+        fields
+    )
     assert contract["spark_schema"]["type"] == "struct"
 
 
@@ -140,3 +156,28 @@ def test_the_fingerprint_is_stable_across_reruns(spark, tmp_path):
 def test_a_batch_with_no_parseable_record_has_an_empty_contract(spark, tmp_path):
     contract = infer_contract(spark, _landing(tmp_path, MALFORMED))
     assert contract["fields"] == [] and contract["parseable_records"] == 0
+
+
+@pytest.mark.spark
+def test_all_null_means_no_record_holds_a_value(spark, tmp_path):
+    lines = [
+        {"empty": [], "obj": {"a": None}, "deep": [{"x": None, "ys": [None]}], "v": None},
+        {"empty": [], "obj": {"a": None}, "deep": None, "v": 1},
+    ]
+    data = "".join(json.dumps(line) + "\n" for line in lines).encode()
+
+    contract = infer_contract(spark, _landing(tmp_path, data))
+
+    all_null = {f["path"]: f["all_null"] for f in contract["fields"]}
+    assert all_null == {
+        "deep": False,
+        "deep[]": False,
+        "deep[].x": True,
+        "deep[].ys": False,
+        "deep[].ys[]": True,
+        "empty": False,  # an empty array is a value; it has no elements
+        "empty[]": True,
+        "obj": False,  # an object whose fields are all null is still a value
+        "obj.a": True,
+        "v": False,
+    }

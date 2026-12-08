@@ -68,7 +68,7 @@ class SourceContract(_Model):
     fields: tuple[ContractField, ...]
     schema_fingerprint: str
     parseable_records: int
-    excluded_records: int  # landing rows with a parse error, left out of inference
+    parse_error_records: int  # landing rows json.loads refused, left out of inference
 
 
 class Dataset(_Model):

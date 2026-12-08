@@ -22,13 +22,22 @@ def test_registration_writes_the_contract_into_the_batch_folder(service):
     assert (service.workspace.batch_dir(m.migration_id, batch.batch_id) / "contract.json").is_file()
     contract = service.get_contract(m.migration_id, batch.batch_id)
     assert contract.batch_id == batch.batch_id
-    assert contract.parseable_records == 20 and contract.excluded_records == 1
+    assert contract.parseable_records == 20 and contract.parse_error_records == 1
     assert len(contract.schema_fingerprint) == 16
     paths = {f.path: f for f in contract.fields}
     assert paths["items[].tags[]"].type == "string"
     assert paths["notes"].all_null and not paths["status"].all_null
     assert "single_quoted" not in paths
     assert contract.spark_schema["type"] == "struct"
+
+
+def test_rerunning_inference_in_a_new_process_gives_the_same_fingerprint(service):
+    fingerprints = set()
+    for name in ("first", "second"):  # separate migrations: separate batches, separate JVMs
+        m = service.create_migration(name)
+        batch = service.register_files(m.migration_id, [FIXTURE])
+        fingerprints.add(service.get_contract(m.migration_id, batch.batch_id).schema_fingerprint)
+    assert len(fingerprints) == 1
 
 
 def test_a_failed_inference_is_a_service_error(tmp_path):

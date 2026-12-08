@@ -13,7 +13,7 @@ def _stub_infer_schema(landing, out, batch_id):
             "fields": [],
             "schema_fingerprint": "0" * 16,
             "parseable_records": 0,
-            "excluded_records": 0,
+            "parse_error_records": 0,
         },
     )
 
