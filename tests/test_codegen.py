@@ -138,7 +138,7 @@ def test_a_mapping_that_cannot_execute_is_not_generated():
 
 
 def test_hostile_names_and_literals_reach_the_code_only_as_literals():
-    hostile_key = 'x"); import os; os.system("boom") #\n"""'
+    hostile_key = 'x`"); import os; os.system("boom") #\n"""'
     hostile_value = "'''\"\"\"\\\nimport os"
 
     def hostile(d):
@@ -166,6 +166,9 @@ def test_the_package_matches_the_golden_files(request):
         if not (name.startswith("dma_runtime/") and name.endswith(".py"))
     }
     if request.config.getoption("--update-golden"):
+        for stale in [p for p in GOLDEN.rglob("*") if p.is_file()]:
+            if stale.relative_to(GOLDEN).as_posix() not in files:
+                stale.unlink()
         for name, data in files.items():
             (GOLDEN / name).parent.mkdir(parents=True, exist_ok=True)
             (GOLDEN / name).write_bytes(data)

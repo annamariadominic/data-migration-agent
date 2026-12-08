@@ -1,7 +1,7 @@
 """Reconcile: per-table status, report.json and published.json. Generated; do not edit.
 
 Each table is `published` when it was written and read back, `failed` when building or
-writing it raised. A content hash covers its sorted rows, leaving out volatile columns, so a
+writing it raised. A content hash covers its rows, whatever their order, leaving out volatile columns, so a
 rerun of the same spec on the same batch gives the same hash. The run's status follows from
 its tables (ADR-0010): exit code 0 when every table published, 2 when some did, 1 when none
 did or bronze failed.
@@ -9,6 +9,7 @@ did or bronze failed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -29,9 +30,15 @@ def summarize(spark: SparkSession, path: Path, table_format: str) -> dict:
     df = read_table(spark, path, table_format)
     columns = [c for c in df.columns if c not in VOLATILE]
     row = F.to_json(F.struct(*[df[c] for c in sorted(columns)]))
-    hashes = F.array_sort(F.collect_list(F.sha2(row, 256)))
-    totals = df.agg(F.count(F.lit(1)).alias("n"), F.sha2(F.concat_ws("\n", hashes), 256).alias("h"))
-    count, digest = totals.first()
+    hashed = df.select(F.sha2(row, 256).alias("h"))
+    # Order-independent and computed by plain sums, so no task ever holds the whole table:
+    # four 60-bit slices of each row's sha256, summed exactly as decimal(38,0).
+    slices = [
+        F.sum(F.conv(F.substring("h", 1 + 16 * i, 15), 16, 10).cast("decimal(38,0)"))
+        for i in range(4)
+    ]
+    count, *sums = hashed.agg(F.count(F.lit(1)), *slices).first()
+    digest = hashlib.sha256(":".join(str(v) for v in (count, *sums)).encode()).hexdigest()
     ordered = df.orderBy("_src_ordinal") if "_src_ordinal" in df.columns else df
     preview = [
         json.loads(r) for r in ordered.select(*columns).limit(PREVIEW_ROWS).toJSON().collect()
