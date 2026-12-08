@@ -8,6 +8,33 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from dma.profile.models import (  # re-exported: the UI sees profiles through the service
+    CandidateKey,
+    Embedded,
+    PathProfile,
+    PatternCount,
+    Profile,
+    ValueCount,
+)
+
+__all__ = [
+    "Batch",
+    "BatchFile",
+    "CandidateKey",
+    "ContractField",
+    "Dataset",
+    "Embedded",
+    "Migration",
+    "MigrationSummary",
+    "PathProfile",
+    "PatternCount",
+    "Profile",
+    "RunSummary",
+    "SourceContract",
+    "Upload",
+    "ValueCount",
+]
+
 
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True)

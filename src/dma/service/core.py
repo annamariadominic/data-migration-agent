@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+from dma import profile as profiler
 from dma.config import Settings, load_config
 from dma.service import batches, runs
 from dma.service.errors import (
@@ -26,6 +27,7 @@ from dma.service.models import (
     Dataset,
     Migration,
     MigrationSummary,
+    Profile,
     RunReport,
     RunSummary,
     SourceContract,
@@ -172,6 +174,41 @@ class Service:
         """The batch's source contract, inferred when it was registered."""
         self._require(migration_id)
         return batches.load_contract(self.workspace, migration_id, batch_id)
+
+    # --- profiles -----------------------------------------------------------------------------
+
+    def get_profile(self, migration_id: str, batch_id: str) -> Profile:
+        """The batch's profile: its contract's paths, profiled on the seeded design sample.
+
+        Cached in `profiles/<profile_id>.json`; the id covers the batch, the profiler version
+        and the sampling config, so a change to any of them profiles again.
+        """
+        contract = self.get_contract(migration_id, batch_id)
+        sampling = self.settings.config.sampling
+        size, seed, top_k = sampling.design_sample_size, sampling.seed, sampling.top_k
+        profile_id = profiler.profile_id(batch_id, size, seed, top_k)
+        cached = self.workspace.read_profile(migration_id, profile_id)
+        if cached is not None:
+            return Profile.model_validate(cached)
+        raws = self.workspace.iter_parseable_raws(migration_id, batch_id)
+        sample = profiler.design_sample(raws, size=size, seed=seed)
+        stats = profiler.profile_records(sample, contract.fields, top_k=top_k)
+        profile = Profile(
+            **stats.model_dump(),
+            profile_id=profile_id,
+            batch_id=batch_id,
+            profiler_version=profiler.PROFILER_VERSION,
+            sample_size=size,
+            seed=seed,
+            top_k=top_k,
+            schema_fingerprint=contract.schema_fingerprint,
+        )
+        self.workspace.write_profile(migration_id, profile_id, profile.model_dump(mode="json"))
+        return profile
+
+    def profile_summary(self, migration_id: str, batch_id: str) -> str:
+        """The profile as one line per path, for LLM prompts."""
+        return self.get_profile(migration_id, batch_id).summary()
 
     def verify_batch(self, migration_id: str, batch_id: str, full_rehash: bool = False) -> Batch:
         """Check the batch's files still match its manifest (size and mtime, or full re-hash).

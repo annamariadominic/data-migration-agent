@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from dma.service import Upload
 from dma.ui.navigation import PAGES
 
 pytestmark = pytest.mark.unit
@@ -53,7 +54,12 @@ def test_migrations_is_the_start_page_and_starts_empty(app):
     assert "No migrations yet." in _texts(app)
 
 
-BUILT = {"pages/migrations.py", "pages/runs_report.py", "pages/generated_code.py"}
+BUILT = {
+    "pages/migrations.py",
+    "pages/source_profile.py",
+    "pages/runs_report.py",
+    "pages/generated_code.py",
+}
 
 
 @pytest.mark.parametrize("path", [p for p, _, _ in PAGES if p not in BUILT])
@@ -252,3 +258,83 @@ def test_a_run_without_a_package_says_so(app, service):
     app.switch_page("pages/runs_report.py").run()
     assert not app.exception
     assert "the run could not start: boom" in app.code[0].value
+
+
+def _register_with_contract(service, monkeypatch, data, fields):
+    import json
+
+    def infer(landing, out, batch_id):
+        contract = {
+            "batch_id": batch_id,
+            "spark_schema": {"type": "struct", "fields": []},
+            "fields": [{"path": p, "type": t, "all_null": n} for p, t, n in fields],
+            "schema_fingerprint": "f" * 16,
+            "parseable_records": 0,
+            "parse_error_records": 0,
+        }
+        out.write_text(json.dumps(contract))
+
+    monkeypatch.setattr("dma.service.batches.run_infer_schema", infer)
+    m = service.create_migration("profile me")
+    batch = service.register_uploads(m.migration_id, [Upload(name="a.jsonl", data=data)])
+    return m, batch
+
+
+def test_source_and_profile_without_migrations(app):
+    app.switch_page("pages/source_profile.py").run()
+    assert not app.exception
+    assert app.title[0].value == "Source & Profile"
+    assert "No migrations yet" in _texts(app)
+
+
+def test_source_and_profile_without_a_batch(app, service):
+    service.create_migration("empty")
+    app.switch_page("pages/source_profile.py").run()
+    assert not app.exception
+    assert "no batches yet" in _texts(app)
+
+
+def test_source_and_profile_shows_paths_nulls_embedded_strings_and_keys(app, service, monkeypatch):
+    data = (
+        b'{"id": "a", "attrs": "{\'wifi\': True}", "note": null}\n'
+        b'{"id": "b", "attrs": "{\'lot\': False}", "note": null}\n'
+        b"bad\n"
+    )
+    fields = [("attrs", "string", False), ("id", "string", False), ("note", "string", True)]
+    m, batch = _register_with_contract(service, monkeypatch, data, fields)
+
+    app.switch_page("pages/source_profile.py").run()
+
+    assert not app.exception and not app.error
+    texts = _texts(app)
+    profile = service.get_profile(m.migration_id, batch.batch_id)
+    assert profile.profile_id in texts and "f" * 16 in texts
+    paths = app.dataframe[0].value
+    rows = {r["path"]: r for r in paths.to_dict("records")}
+    assert list(rows) == ["attrs", "id", "note"]
+    assert rows["note"]["null rate"] == 1.0 and rows["note"]["all null"]
+    assert rows["attrs"]["embedded"] == "python_literal"
+    (embedded,) = app.dataframe[1].value.to_dict("records")
+    assert (embedded["path"], embedded["keys"]) == ("attrs", "lot, wifi")
+    keys = app.dataframe[2].value.to_dict("records")
+    assert {"path": "id", "rows": "one per record"} in keys
+
+
+def test_source_data_is_never_rendered_as_markdown(app, service, monkeypatch):
+    data = b'{"x": "{\\"[click](https://evil.example)\\": 1}"}\n' * 2
+    _register_with_contract(service, monkeypatch, data, [("x", "string", False)])
+    app.switch_page("pages/source_profile.py").run()
+    assert not app.exception
+    assert "evil.example" not in " ".join(e.value for e in app.markdown)
+    (embedded,) = app.dataframe[1].value.to_dict("records")
+    assert embedded["keys"] == "[click](https://evil.example)"
+
+
+def test_source_and_profile_reports_a_missing_contract(app, service, monkeypatch):
+    m, batch = _register_with_contract(
+        service, monkeypatch, b'{"a": 1}\n', [("a", "bigint", False)]
+    )
+    (service.workspace.batch_dir(m.migration_id, batch.batch_id) / "contract.json").unlink()
+    app.switch_page("pages/source_profile.py").run()
+    assert not app.exception
+    assert "no source contract" in app.error[0].value
