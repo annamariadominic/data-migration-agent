@@ -81,6 +81,8 @@ def _design_findings(spec: MigrationSpec) -> list[str]:
     if design.gold:
         findings.append("gold tables are built from #10 on; this spec declares some")
     for entity in design.entities:
+        if entity.name == "bronze":
+            findings.append("entity bronze: that name is the bronze table's; rename the entity")
         if not isinstance(entity.row_source, RootRowSource):
             findings.append(f"entity {entity.name}: explode entities are built from #18 on")
         columns = {c.name for c in entity.columns}

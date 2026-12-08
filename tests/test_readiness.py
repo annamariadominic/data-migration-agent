@@ -191,6 +191,15 @@ def test_column_names_may_not_take_reserved_metadata_names():
     _has(_findings(spec=_spec(reserved)), "_ingest_id")
 
 
+def test_an_entity_may_not_take_the_bronze_table_name():
+    def bronze(d):
+        d["design"]["entities"][0]["name"] = "bronze"
+        for m in d["mappings"]:
+            m["target"] = m["target"].replace("business.", "bronze.", 1)
+
+    _has(_findings(spec=_spec(bronze)), "bronze table")
+
+
 def test_an_entity_needs_an_executable_mapping_and_known_key_columns():
     def none_runs(d):
         for m in d["mappings"]:
