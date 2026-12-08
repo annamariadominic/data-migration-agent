@@ -58,6 +58,7 @@ include = [
     "src/dma/service",
     "src/dma/workspace.py",
     "src/dma/runtime/reader.py",
+    "src/dma/jobs",
     "src/dma/ui",
     "src/dma/cli.py",
 ]
