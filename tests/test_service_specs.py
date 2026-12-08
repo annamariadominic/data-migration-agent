@@ -60,3 +60,17 @@ def test_an_invalid_dev_spec_file_is_a_service_error(service, tmp_path):
     )
     with pytest.raises(InvalidSpec, match="bad.json"):
         service.use_dev_spec(m.migration_id, batch.batch_id)
+
+
+def test_spec_versions_ignore_stray_files_and_are_never_overwritten(service):
+    m, batch = _migration_with_batch(service)
+    service.use_dev_spec(m.migration_id, batch.batch_id)
+    specs = service.workspace.migration_dir(m.migration_id) / "specs"
+    (specs / "v001-old.json").write_text("{}")
+    (specs / ".v002.json.abc.tmp").write_text("{")
+
+    assert service.workspace.list_spec_versions(m.migration_id) == [1]
+    with pytest.raises(FileExistsError):
+        service.workspace.write_spec(m.migration_id, 1, "{}")
+    assert service.get_spec(m.migration_id).spec_version == 1
+    assert not list(specs.glob(".v001*"))  # no temp file left behind

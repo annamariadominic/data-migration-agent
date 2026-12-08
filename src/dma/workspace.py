@@ -46,6 +46,7 @@ assert tuple(LANDING_SCHEMA.names) == LANDING_COLUMNS
 # runs of [a-z0-9], at most 40 chars) and 16 hex chars (batches.batch_id_for).
 MIGRATION_ID = re.compile(r"(?=[a-z0-9-]{1,40}-[0-9a-f]{6}\Z)[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}")
 BATCH_ID = re.compile(r"[0-9a-f]{16}")
+SPEC_FILE = re.compile(r"v([0-9]{3,})\.json")
 RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}")  # UTC timestamp + short hash
 
 CONTRACT_FILE = "contract.json"
@@ -119,7 +120,8 @@ class Workspace:
 
     def list_spec_versions(self, migration_id: str) -> list[int]:
         specs = self.migration_dir(migration_id) / "specs"
-        return sorted(int(p.stem[1:]) for p in specs.glob("v[0-9][0-9][0-9]*.json"))
+        names = (SPEC_FILE.fullmatch(p.name) for p in specs.glob("v*.json"))
+        return sorted(int(m.group(1)) for m in names if m)
 
     def read_spec(self, migration_id: str, version: int) -> str:
         return (self.migration_dir(migration_id) / "specs" / f"v{version:03d}.json").read_text(
@@ -130,8 +132,13 @@ class Workspace:
         """Write a new spec version; versions are immutable, so an existing one is refused."""
         path = self.migration_dir(migration_id) / "specs" / f"v{version:03d}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("x", encoding="utf-8") as handle:
-            handle.write(text)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            os.link(tmp, path)  # complete before it appears; FileExistsError if it exists
+        finally:
+            Path(tmp).unlink(missing_ok=True)
 
     # --- runs ---------------------------------------------------------------------------------
 
