@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import PureWindowsPath
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from dma.profile.models import (  # re-exported: the UI sees profiles through the service
     CandidateKey,
@@ -72,6 +72,27 @@ class RunSummary(_Model):
     # a timeout, or a package that could not be generated
 
 
+class RuleResult(_Model):
+    """How many rows failed one rule; a warn failure keeps the row, the others do not."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    rule_id: str
+    kind: str
+    column: str
+    severity: Literal["warn", "quarantine", "fail"]
+    level: Literal["row", "table"]
+    failed: int
+
+
+class QuarantineReport(_Model):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    path: str | None = None
+    row_count: int = 0
+    reasons: dict[str, int] = {}  # rows per rule id; a row failing two rules counts twice
+
+
 class TableReport(_Model):
     """One table of a run, as the generated package's `report.json` describes it."""
 
@@ -79,14 +100,32 @@ class TableReport(_Model):
 
     layer: Literal["bronze", "silver", "gold"]
     status: Literal["published", "failed", "blocked"]
+    # why a table failed or was blocked; reports written before #9 called it `error`
+    reason: str | None = Field(default=None, validation_alias=AliasChoices("reason", "error"))
     path: str | None = None
     row_count: int | None = None
     content_hash: str | None = None
     preview: tuple[dict, ...] = ()
-    error: str | None = None
     parse_errors: int | None = None
+    input: int | None = None
     transform_failed: int | None = None
+    quarantined: int | None = None
     deduplicated: int | None = None
+    loaded: int | None = None
+    rules: tuple[RuleResult, ...] = ()
+    quarantine: QuarantineReport | None = None
+
+
+class LedgerReport(_Model):
+    """The disposition ledger: one row per (run, ingest id, silver table)."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    status: Literal["written", "failed", "not_written"]
+    reason: str | None = None
+    path: str | None = None
+    row_count: int | None = None
+    outcomes: dict[str, int] = {}
 
 
 class RunReport(_Model):
@@ -100,6 +139,7 @@ class RunReport(_Model):
     status: Literal["published", "partially_published", "failed"]
     exit_code: int
     tables: dict[str, TableReport]
+    ledger: LedgerReport | None = None
 
 
 class BatchFile(_Model):

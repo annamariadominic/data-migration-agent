@@ -40,38 +40,45 @@ def _parsed(spark, silver, records):
     return silver.parse(bronze, StructType.fromJson(SCHEMA))
 
 
-def test_a_failed_step_holds_the_row_back_but_null_and_intentional_null_do_not(spark, silver):
+def _build(spark, silver, records):
+    return silver.quality.build_entity(silver.plan_business(), _parsed(spark, silver, records))
+
+
+def test_a_failed_step_is_quarantined_but_null_input_and_intentional_null_are_not(spark, silver):
     records = [
         {"business_id": "ok", "is_open": 1, "name": "  Cafe  "},
         {"business_id": "null-input", "is_open": None},
         {"business_id": "blank-name", "is_open": 0, "name": "   "},  # trim, then null_if ""
         {"business_id": "bad-flag", "is_open": 7},  # "7" is neither true nor false
+        {"business_id": "too-good", "stars": 9.0},  # r-002 range
     ]
-    table, counts = silver.build_business(_parsed(spark, silver, records))
+    result = _build(spark, silver, records)
 
-    rows = {r["business_id"]: r for r in table.collect()}
-    assert counts == {"transform_failed": 1, "deduplicated": 0}
-    assert set(rows) == {"ok", "null-input", "blank-name"}  # the unparseable row never arrives
+    rows = {r["business_id"]: r for r in result.silver.collect()}
+    assert set(rows) == {"ok", "null-input", "blank-name"}
     assert (rows["ok"]["is_open"], rows["ok"]["name"]) == (True, "Cafe")
     assert rows["null-input"]["is_open"] is None
     assert (rows["blank-name"]["is_open"], rows["blank-name"]["name"]) == (False, None)
-    assert not [c for c in table.columns if c.startswith("_m-")]
+    assert not [c for c in result.silver.columns if c.startswith("_m-")]
+    reasons = {r["_ingest_id"]: r["_rule_ids"] for r in result.quarantine.collect()}
+    assert reasons == {
+        "id3": ["transform_failed:m-011:to_boolean"],
+        "id4": ["r-002"],
+        "id-bad": ["parse_error"],
+    }
+    assert result.counts["transform_failed"] == 1 and result.failures == []
 
 
-def test_duplicates_keep_the_first_row_and_list_the_rest_but_null_keys_never_merge(spark, silver):
+def test_duplicates_keep_the_first_row_and_null_keys_are_quarantined(spark, silver):
     records = [
         {"business_id": "a", "name": "first"},
         {"business_id": "a", "name": "second"},
         {"business_id": None, "name": "x"},
-        {"business_id": None, "name": "y"},
     ]
-    table, counts = silver.build_business(_parsed(spark, silver, records))
+    result = _build(spark, silver, records)
 
-    rows = sorted(table.collect(), key=lambda r: r["_src_ordinal"])
-    assert counts["deduplicated"] == 1
-    assert [(r["business_id"], r["name"]) for r in rows] == [
-        ("a", "first"),
-        (None, "x"),
-        (None, "y"),
-    ]
-    assert rows[0]["_merged_ingest_ids"] == ["id1"] and rows[1]["_merged_ingest_ids"] == []
+    (row,) = result.silver.collect()
+    assert (row["business_id"], row["name"], row["_merged_ingest_ids"]) == ("a", "first", ["id1"])
+    assert result.counts["deduplicated"] == 1
+    reasons = {r["_ingest_id"]: r["_rule_ids"] for r in result.quarantine.collect()}
+    assert reasons["id2"] == ["r-001"]

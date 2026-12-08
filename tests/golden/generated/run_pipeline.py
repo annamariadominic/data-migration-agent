@@ -20,6 +20,7 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import StructType
 
+from dma_runtime import quality
 from dma_runtime.io import read_table, write_table
 from dma_runtime.session import build_session
 
@@ -50,10 +51,10 @@ def main(argv: list[str] | None = None) -> int:
 
     spark = build_session(app_name=f"dma-{config['run_id']}", table_format=table_format)
     try:
-        tables = _run(spark, config, base, staging, table_format, parse_schema)
+        tables, ledger = _run(spark, config, base, staging, table_format, parse_schema)
     finally:
         spark.stop()
-    return reconcile.write_reports(config, run_dir, tables)
+    return reconcile.write_reports(config, run_dir, tables, ledger)
 
 
 def _run(
@@ -63,51 +64,116 @@ def _run(
     staging: Path,
     table_format: str,
     parse_schema: StructType,
-) -> dict[str, dict]:
+) -> tuple[dict[str, dict], dict]:
+    """Every table's entry for the report, and the ledger's."""
     tables: dict[str, dict] = {}
 
-    def publish(name: str, layer: str, df: DataFrame, **counts: int) -> DataFrame:
+    def write(name: str, layer: str, df: DataFrame) -> tuple[DataFrame, dict]:
         path = staging / layer / name
         write_table(df, path, table_format)
         summary = reconcile.summarize(spark, path, table_format)
-        tables[name] = {
-            "layer": layer,
-            "status": "published",
-            "path": str(path),
-            **summary,
-            **counts,
-        }
-        return read_table(spark, path, table_format)
+        return read_table(spark, path, table_format), {"path": str(path), **summary}
 
     def fail(name: str, layer: str, exc: BaseException) -> None:
         traceback.print_exc()
-        tables[name] = {"layer": layer, "status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+        tables[name] = {
+            "layer": layer,
+            "status": "failed",
+            "reason": f"{type(exc).__name__}: {exc}",
+        }
 
     try:
-        records = bronze.build_bronze(spark, config, base)
-        written = publish("bronze", "bronze", records)
-        tables["bronze"]["parse_errors"] = written.where(F.col("_parse_error").isNotNull()).count()
+        written, summary = write("bronze", "bronze", bronze.build_bronze(spark, config, base))
+        parse_errors = written.where(F.col("_parse_error").isNotNull()).count()
+        tables["bronze"] = {"layer": "bronze", "status": "published", **summary}
+        tables["bronze"]["parse_errors"] = parse_errors
     except Exception as exc:
         fail("bronze", "bronze", exc)
-        return tables
+        return tables, {"status": "not_written", "reason": "bronze failed"}
 
+    records = tables["bronze"]["row_count"]
     parsed = silver.parse(written, parse_schema)
     published: dict[str, DataFrame] = {}
+    ledgers: list[DataFrame] = []
+    results: list[quality.EntityResult] = []
     try:
-        for name, build in silver.BUILDERS.items():
+        for name in silver.ORDER:
+            missing = [p for p in silver.PARENTS[name] if p not in published]
+            if missing:
+                tables[name] = {
+                    "layer": "silver",
+                    "status": "blocked",
+                    "reason": f"{', '.join(missing)} did not publish; not processed: "
+                    f"{records} records",
+                }
+                continue
             try:
-                table, counts = build(parsed)
-                published[name] = publish(name, "silver", table, **counts)
+                result = quality.build_entity(silver.PLANS[name](), parsed)
+                results.append(result)
+                quarantine, q_summary = write(name, "quarantine", result.quarantine)
+                breaches = quality.check_ledger(result.ledger, written, name)
+                ledgers.append(result.ledger)
+                entry = {
+                    "layer": "silver",
+                    **result.counts,
+                    "rules": result.rules,
+                    "quarantine": {**q_summary, "reasons": _reason_counts(quarantine)},
+                }
+                failures = result.failures + [f"ledger invariant 1: {b}" for b in breaches]
+                if failures:
+                    tables[name] = {**entry, "status": "failed", "reason": "; ".join(failures)}
+                    continue
+                published[name], s_summary = write(name, "silver", result.silver)
+                tables[name] = {**entry, **s_summary, "status": "published"}
             except Exception as exc:
                 fail(name, "silver", exc)
+        ledger = _write_ledger(ledgers, staging, table_format, spark)
         for name, table in gold.build_gold(published).items():
             try:
-                publish(name, "gold", table)
+                _, g_summary = write(name, "gold", table)
+                tables[name] = {"layer": "gold", "status": "published", **g_summary}
             except Exception as exc:
                 fail(name, "gold", exc)
     finally:
         parsed.unpersist()
-    return tables
+        for result in results:
+            result.release()
+    return tables, ledger
+
+
+def _reason_counts(quarantine: DataFrame) -> dict[str, int]:
+    """Quarantined rows per rule id; a row that failed two rules counts under both."""
+    counted = quarantine.select(F.explode("_rule_ids").alias("rule")).groupBy("rule").count()
+    return {r["rule"]: r["count"] for r in counted.orderBy("rule").collect()}
+
+
+def _write_ledger(
+    parts: list[DataFrame], staging: Path, table_format: str, spark: SparkSession
+) -> dict:
+    """The disposition ledger of every silver table that executed. Failing to write it fails
+    the run (contract A)."""
+    if not parts:
+        return {"status": "not_written", "reason": "no silver table executed"}
+    try:
+        ledger = parts[0]
+        for part in parts[1:]:
+            ledger = ledger.unionByName(part)
+        path = staging / "ledger"
+        write_table(ledger, path, table_format)
+        rows = read_table(spark, path, table_format)
+        outcomes = {
+            r["outcome"]: r["count"]
+            for r in rows.groupBy("outcome").count().orderBy("outcome").collect()
+        }
+        return {
+            "status": "written",
+            "path": str(path),
+            "row_count": rows.count(),
+            "outcomes": outcomes,
+        }
+    except Exception as exc:
+        traceback.print_exc()
+        return {"status": "failed", "reason": f"{type(exc).__name__}: {exc}"}
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@
 - **Intentional-null operator**: an operator whose null outputs are not failures (`null_if`, `map_values` with a null default).
 - **Source disposition**: the status of a source path not mapped into silver: `unmapped`, `excluded` or `unsupported`, with a reason.
 - **Quarantine**: per-entity table of rows diverted by `parse_error`, `transform_failed` or quarantine-severity rules, with all failed rule ids.
-- **Disposition ledger**: one row per (run, ingest id, silver table) with expected, loaded, quarantined, deduplicated and excluded counts.
+- **Disposition ledger**: one row per (run, ingest id, silver table) with expected, loaded, quarantined, deduplicated and excluded counts, and an outcome: `all_loaded`, `all_quarantined`, `all_deduplicated` (a duplicate row dropped in favour of an earlier row with the same key; only its ingest id is kept, in the survivor's `_merged_ingest_ids`), `mixed` or `none_expected`.
 - **Published / failed / blocked (table)**: wrote successfully and passed its checks / tripped its own fail rule or an invariant / not run because of drift or an unpublished dependency.
 - **Evidence score**: a 0–100 interpretable heuristic from five signals. Not a probability.
 - **Evidence coverage**: the number of signals assessed out of five.

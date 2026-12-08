@@ -175,6 +175,20 @@ def yelp_like(seed: int = SEED, size: int = 50) -> tuple[list[str], dict]:
     n_normal = size - len(planted) - 2  # the two duplicate cases each add one more line
     normal = [_line(_business(rng, f"fx_biz_{i:04d}")) for i in range(1, n_normal + 1)]
 
+    # A malformed value in a mapped field: one review_count arrives as text. Changed in place,
+    # so no other record moves. Spark then reads review_count as a string column.
+    bad_count = json.loads(normal[2])
+    bad_count["review_count"] = "1,204"
+    normal[2] = _line(bad_count)  # not normal[3]: that line is duplicated below
+    cases.append(
+        {
+            "case": "malformed_value",
+            "business_id": bad_count["business_id"],
+            "raw_contains": '"review_count": "1,204"',
+            "detail": "review_count is the text 1,204, which does not convert to a number",
+        }
+    )
+
     copied = normal[3]
     planted.append(copied)
     cases.append(

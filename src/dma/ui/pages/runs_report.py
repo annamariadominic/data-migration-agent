@@ -77,6 +77,11 @@ if report is None:
     st.stop()
 assert report is not None
 
+
+def _count(value: int | None) -> str:
+    return "" if value is None else f"{value:,}"
+
+
 st.table(
     [
         {
@@ -84,16 +89,53 @@ st.table(
             "layer": t.layer,
             "status": t.status,
             "rows": "-" if t.row_count is None else f"{t.row_count:,}",
-            "parse errors": "" if t.parse_errors is None else t.parse_errors,
-            "transform failed": "" if t.transform_failed is None else t.transform_failed,
-            "deduplicated": "" if t.deduplicated is None else t.deduplicated,
+            "parse errors": _count(t.parse_errors),
+            "transform failed": _count(t.transform_failed),
+            "quarantined": _count(t.quarantined),
+            "deduplicated": _count(t.deduplicated),
         }
         for name, t in report.tables.items()
     ]
 )
 for name, table in report.tables.items():
     if table.status != "published":
-        st.error(f"`{name}` {table.status}: {table.error or 'no reason recorded'}")
+        st.error(f"`{name}` {table.status}: {table.reason or 'no reason recorded'}")
+
+ledger = report.ledger
+if ledger is not None:
+    if ledger.status == "written":
+        outcomes = ", ".join(f"{k} {v:,}" for k, v in ledger.outcomes.items())
+        st.caption(f"Disposition ledger: {_count(ledger.row_count)} rows ({outcomes})")
+    elif ledger.status == "failed":
+        st.error(f"The disposition ledger could not be written: {ledger.reason}")
+
+for name, table in report.tables.items():
+    if table.layer != "silver" or table.status == "blocked":
         continue
+    with st.expander(f"Rules and quarantine · {name}"):
+        if table.rules:
+            st.table(
+                [
+                    {
+                        "rule": r.rule_id,
+                        "kind": r.kind,
+                        "column": r.column,
+                        "severity": r.severity,
+                        "level": r.level,
+                        "failed rows": f"{r.failed:,}",
+                    }
+                    for r in table.rules
+                ]
+            )
+        quarantine = table.quarantine
+        if quarantine is not None and quarantine.reasons:
+            st.markdown(f"**Quarantine reasons** · {quarantine.row_count:,} rows")
+            st.table([{"reason": k, "rows": f"{v:,}"} for k, v in quarantine.reasons.items()])
+        else:
+            st.caption("Nothing was quarantined.")
+
+for name, table in report.tables.items():
+    if table.status != "published" or table.row_count is None:
+        continue  # data only from published tables
     st.markdown(f"**{name}** · first {len(table.preview)} of {table.row_count:,} rows")
     st.dataframe(list(table.preview), hide_index=True)

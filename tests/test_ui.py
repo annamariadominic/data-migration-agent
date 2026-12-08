@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -203,9 +204,17 @@ def test_run_pipeline_runs_behind_a_spinner_and_reports(app, service, monkeypatc
     assert run.status == "published" and run.run_id in app.success[0].value
 
 
-def test_the_report_shows_counts_and_previews_of_published_tables_only(app, service):
+def test_the_report_shows_counts_rules_quarantine_and_previews_of_published_tables_only(
+    app, service
+):
     m, _ = _with_batch(service)
     preview = [{"business_id": f"b{n}"} for n in range(20)]
+    rules = [
+        {"rule_id": "r-002", "kind": "range", "column": "stars", "severity": "quarantine"}
+        | {"level": "row", "failed": 1},
+        {"rule_id": "primary_key_unique", "kind": "unique", "column": "business_id"}
+        | {"severity": "fail", "level": "table", "failed": 0},
+    ]
     tables = {
         "bronze": {"layer": "bronze", "status": "published", "row_count": 3, "parse_errors": 1},
         "business": {
@@ -214,21 +223,41 @@ def test_the_report_shows_counts_and_previews_of_published_tables_only(app, serv
             "row_count": 25,
             "preview": preview,
             "transform_failed": 0,
+            "quarantined": 2,
             "deduplicated": 2,
+            "rules": rules,
+            "quarantine": {"row_count": 2, "reasons": {"parse_error": 1, "r-002": 1}},
         },
-        "orders": {"layer": "silver", "status": "failed", "error": "ValueError: boom"},
+        "orders": {"layer": "silver", "status": "failed", "reason": "r-009 failed for 3 rows"},
+        "lines": {
+            "layer": "silver",
+            "status": "blocked",
+            "reason": "orders did not publish; not processed: 3 records",
+        },
     }
     _fabricate_run(service, m.migration_id, tables)
+    report = json.loads((_run_dir(service, m.migration_id) / "report.json").read_text())
+    report["ledger"] = {"status": "written", "row_count": 6, "outcomes": {"all_loaded": 6}}
+    (_run_dir(service, m.migration_id) / "report.json").write_text(json.dumps(report))
 
     app.switch_page("pages/runs_report.py").run()
 
     assert not app.exception
     counts = str(app.table[0].value)
-    assert "bronze" in counts and "business" in counts and "orders" in counts
-    assert len(app.dataframe) == 2  # bronze and business; the failed table has no preview
+    assert "business" in counts and "orders" in counts and "lines" in counts
+    errors = " ".join(e.value for e in app.error)
+    assert "r-009 failed for 3 rows" in errors and "not processed: 3 records" in errors
+    tables_text = " ".join(str(t.value) for t in app.table)
+    assert "r-002" in tables_text and "primary_key_unique" in tables_text
+    assert "parse_error" in tables_text
+    assert "Disposition ledger: 6 rows (all_loaded 6)" in _texts(app)
+    assert len(app.dataframe) == 2  # bronze and business; failed and blocked show no data
     assert len(app.dataframe[1].value) == 20
     assert "first 20 of 25 rows" in _texts(app)
-    assert "ValueError: boom" in app.error[0].value
+
+
+def _run_dir(service, migration_id):
+    return service.workspace.migration_dir(migration_id) / "runs" / RUN_ID
 
 
 def test_the_code_page_shows_the_generated_package(app, service):

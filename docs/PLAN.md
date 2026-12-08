@@ -136,7 +136,7 @@ One ledger row per `(run_id, ingest_id, target_table)`, built by aggregating chi
 | --- | --- |
 | `expected_rows` | 1 for root entities; array length after pre-transforms for exploded entities; 0 when the path is null or empty |
 | `loaded_rows`, `quarantined_rows`, `deduplicated_rows`, `excluded_rows` | Counts of this record's rows by outcome |
-| `outcome` | Derived: `all_loaded`, `mixed`, `all_quarantined`, `none_expected` (with reason) |
+| `outcome` | Derived: `all_loaded`, `mixed`, `all_quarantined`, `all_deduplicated`, `none_expected` (with reason) |
 
 Invariants checked every run:
 

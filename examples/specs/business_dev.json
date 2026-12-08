@@ -381,7 +381,12 @@
         "review_count"
       ],
       "target": "business.review_count",
-      "transform": [],
+      "transform": [
+        {
+          "op": "cast",
+          "to": "bigint"
+        }
+      ],
       "unsupported": null
     },
     {
@@ -453,7 +458,31 @@
   "objective_ref": null,
   "origin": "hand_written",
   "parent_version": null,
-  "rules": [],
+  "rules": [
+    {
+      "allow_null": false,
+      "kind": "not_null",
+      "origin": "hand_written",
+      "params": {},
+      "rationale": "a business without an id cannot be loaded or deduplicated",
+      "rule_id": "r-001",
+      "severity": "quarantine",
+      "target": "business.business_id"
+    },
+    {
+      "allow_null": true,
+      "kind": "range",
+      "origin": "hand_written",
+      "params": {
+        "max": 5.0,
+        "min": 1.0
+      },
+      "rationale": "Yelp stars run from 1 to 5",
+      "rule_id": "r-002",
+      "severity": "quarantine",
+      "target": "business.stars"
+    }
+  ],
   "source": {
     "contract_id": "unpinned",
     "record_format": "jsonl",
