@@ -388,7 +388,7 @@ Formats (§21):
   - `reference_mappings.yaml`: target, source paths or `no_match`, a coarse transform class, acceptable alternatives,
   - `faults.yaml`: injected by a seeded script,
   - `drift_scenarios.yaml`.
-- Records are keyed by `_ingest_id` of the frozen sample.
+- Records are referenced by occurrence: the frozen file's sha256 plus `_source_position`, resolved to the current migration's `_ingest_id` when evaluating (§21). `_ingest_id` alone would change with each migration's `source_id`, and `_record_hash` alone is shared by identical records.
 - **Yelp golden records** live in `data_dir/eval/yelp/golden_records.yaml`. The freeze commit records their sha256 to prove they predate prompt tuning. Only the synthetic fixture's golden records are committed.
 - **Scoring:**
   - A mapping is correct when the source path (or `no_match`) matches and its operator chain contains the class's required operators.
