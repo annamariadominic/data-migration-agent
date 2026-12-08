@@ -266,16 +266,46 @@ def _map_values_findings(kind: str, call: MapValues) -> list[str]:
     return []
 
 
-# Python-only syntax Java's regex (what Spark runs) refuses: (?P<name>...), (?P=name)
-_PYTHON_ONLY = re.compile(r"\(\?P[<=>]")
+# Spark runs Java regex; patterns are checked with Python's re after rewriting the Java-only
+# named-group syntax, and syntax only Python accepts is refused
+_PYTHON_ONLY = re.compile(r"\(\?P[<=>]|\(\?[a-zA-Z]*[aL][a-zA-Z]*[:)]")
+_JAVA_NAMED_GROUP = re.compile(r"\(\?<([A-Za-z][A-Za-z0-9]*)>")
+_JAVA_BACKREFERENCE = re.compile(r"\\k<([A-Za-z][A-Za-z0-9]*)>")
 
 
 def compile_pattern(pattern: str) -> re.Pattern[str]:
-    """`pattern` compiled, for checking only: Spark runs it with Java's regex, so syntax only
-    Python accepts is refused too. Raises re.error."""
+    """`pattern` compiled, for checking only (its group count, that it parses): Spark runs it
+    with Java's regex, so Java's `(?<name>...)` and `\\k<name>` are read as Python's, and
+    Python-only syntax (`(?P...)`, the `a` and `L` flags) is refused. Raises re.error."""
     if _PYTHON_ONLY.search(pattern):
-        raise re.error("(?P...) is Python-only syntax; Spark runs Java regex, use a plain group")
-    return re.compile(pattern)
+        raise re.error("(?P...) and the a and L flags are Python-only; Spark runs Java regex")
+    rewritten = _JAVA_NAMED_GROUP.sub(r"(?P<\1>", pattern)
+    return re.compile(_JAVA_BACKREFERENCE.sub(r"(?P=\1)", rewritten))
+
+
+# the pattern letters Spark parses with (some only singly or up to three in a row)
+_DATETIME_LETTERS = set("adghkmsvxyzDGHKLMOSXZ")
+_DATETIME_LETTERS_FOUR = set("gvxyzGLMOSXZ")
+
+
+def _datetime_findings(kind: str, call: ParseTimestamp) -> list[str]:
+    """Spark fails the whole job, not a row, on a pattern it cannot read: check each first."""
+    findings = []
+    for fmt in call.formats:
+        unquoted = re.sub(r"'[^']*'", "", fmt)
+        if "'" in unquoted:
+            findings.append(f"parse_timestamp format {fmt!r} has an unclosed quote")
+            continue
+        for run in re.finditer(r"([A-Za-z])\1*", unquoted):
+            letter, count = run.group(1), len(run.group(0))
+            if letter not in _DATETIME_LETTERS or (
+                count >= 4 and letter not in _DATETIME_LETTERS_FOUR
+            ):
+                findings.append(
+                    f"parse_timestamp format {fmt!r}: Spark cannot parse with {run.group(0)!r}"
+                )
+                break
+    return findings
 
 
 def _regex_findings(kind: str, call: RegexExtract) -> list[str]:
@@ -411,6 +441,7 @@ REGISTRY: dict[str, RegisteredOperator] = {
             lossy=True,
             intentional_null=False,
             catalogue="Read a string as a timestamp with the first format that fits.",
+            check_args=_datetime_findings,
             example={"op": "parse_timestamp", "formats": ["yyyy-MM-dd'T'HH:mm:ssXXX"]},
         ),
         RegisteredOperator(
