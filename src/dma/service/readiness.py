@@ -13,16 +13,9 @@ from collections import Counter, defaultdict
 
 from dma.service.models import Batch, SourceContract
 from dma.spec.fingerprint import schema_fingerprint
-from dma.spec.models import Mapping, MigrationSpec, RootRowSource, eligible_to_execute
+from dma.spec.models import MigrationSpec, RootRowSource, executable_mappings
 from dma.spec.operators import chain_type
 from dma.spec.paths import ELEMENT, EXPLODED
-
-
-def executable_mappings(spec: MigrationSpec) -> list[Mapping]:
-    """The mappings that run, in mapping_id order."""
-    return sorted(
-        (m for m in spec.mappings if eligible_to_execute(spec, m)), key=lambda m: m.mapping_id
-    )
 
 
 def readiness_findings(

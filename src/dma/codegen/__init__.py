@@ -27,8 +27,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from ruff.__main__ import find_ruff_bin
 
 from dma import runtime
-from dma.service.readiness import executable_mappings
-from dma.spec.models import Entity, Mapping, MigrationSpec
+from dma.spec.models import Entity, Mapping, MigrationSpec, executable_mappings
 from dma.spec.operators import REGISTRY
 from dma.spec.paths import SpecPath
 
