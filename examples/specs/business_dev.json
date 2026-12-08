@@ -3,7 +3,7 @@
     {
       "approval_ids": [],
       "spec_version": 1,
-      "summary": "Hand-written development spec: one root business entity."
+      "summary": "Hand-written development spec: one root business entity and one gold table."
     }
   ],
   "design": {
@@ -136,7 +136,45 @@
         }
       }
     ],
-    "gold": [],
+    "gold": [
+      {
+        "description": "Open businesses per state: how many, their reviews and their average stars.",
+        "filters": [
+          {
+            "column": "business.is_open",
+            "op": "eq",
+            "value": true
+          }
+        ],
+        "group_by": [
+          {
+            "as": null,
+            "column": "business.state"
+          }
+        ],
+        "join": null,
+        "measures": [
+          {
+            "agg": "count",
+            "column": null,
+            "name": "businesses"
+          },
+          {
+            "agg": "sum",
+            "column": "business.review_count",
+            "name": "total_reviews"
+          },
+          {
+            "agg": "avg",
+            "column": "business.stars",
+            "name": "avg_stars"
+          }
+        ],
+        "name": "open_business_by_state",
+        "serves_questions": [],
+        "source": "business"
+      }
+    ],
     "rejected_gold": [],
     "unanswered_questions": [],
     "validation": null
