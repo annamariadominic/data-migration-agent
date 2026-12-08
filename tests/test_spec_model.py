@@ -211,3 +211,11 @@ def test_a_spec_from_another_model_version_is_refused(hand_written_spec):
 
     with pytest.raises(ValidationError):
         _load(hand_written_spec)
+
+
+@pytest.mark.unit
+def test_parent_version_starts_at_one(hand_written_spec):
+    hand_written_spec["parent_version"] = 0
+
+    with pytest.raises(ValidationError, match="parent_version"):
+        _load(hand_written_spec)

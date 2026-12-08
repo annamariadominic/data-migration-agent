@@ -218,7 +218,7 @@ class ChangeLogEntry(StrictModel):
 class MigrationSpec(StrictModel):
     model_version: Literal[1] = MODEL_VERSION
     spec_version: int = Field(ge=1)
-    parent_version: int | None = None
+    parent_version: int | None = Field(default=None, ge=1)
     status: Literal["draft", "in_review", "approved", "superseded"] = "draft"
     origin: Literal["hand_written", "agent", "reference"]
     source: Source
