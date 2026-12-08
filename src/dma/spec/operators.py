@@ -266,9 +266,21 @@ def _map_values_findings(kind: str, call: MapValues) -> list[str]:
     return []
 
 
+# Python-only syntax Java's regex (what Spark runs) refuses: (?P<name>...), (?P=name)
+_PYTHON_ONLY = re.compile(r"\(\?P[<=>]")
+
+
+def compile_pattern(pattern: str) -> re.Pattern[str]:
+    """`pattern` compiled, for checking only: Spark runs it with Java's regex, so syntax only
+    Python accepts is refused too. Raises re.error."""
+    if _PYTHON_ONLY.search(pattern):
+        raise re.error("(?P...) is Python-only syntax; Spark runs Java regex, use a plain group")
+    return re.compile(pattern)
+
+
 def _regex_findings(kind: str, call: RegexExtract) -> list[str]:
     try:
-        groups = re.compile(call.pattern).groups
+        groups = compile_pattern(call.pattern).groups
     except re.error as exc:
         return [f"regex_extract pattern does not compile: {exc}"]
     if call.group > groups:

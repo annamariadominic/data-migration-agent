@@ -13,7 +13,7 @@ import re
 from collections.abc import Sequence
 
 from dma.spec.models import Entity, MigrationSpec, QualityRule
-from dma.spec.operators import _NUMERIC
+from dma.spec.operators import _NUMERIC, compile_pattern
 
 ROW_RULES = frozenset({"not_null", "range", "accepted_values", "regex"})
 TABLE_RULES = frozenset({"unique"})
@@ -113,7 +113,7 @@ def _regex_findings(params: dict, column_type: str) -> list[str]:
         findings.append("regex needs a pattern")
     else:
         try:
-            re.compile(pattern)
+            compile_pattern(pattern)
         except re.error as exc:
             findings.append(f"regex pattern does not compile: {exc}")
     if column_type != "string":

@@ -386,6 +386,10 @@ def test_supported_rules_with_valid_params_are_ready():
             _rule(target="business.name", kind="regex", params={"pattern": "("}),
             "does not compile",
         ),
+        (
+            _rule(target="business.name", kind="regex", params={"pattern": "(?P<n>x)"}),
+            "Python-only syntax",
+        ),
         (_rule(kind="regex", params={"pattern": "x"}), "regex needs a string column"),
         (_rule(target="business.nope", kind="not_null"), "business.nope is not a column"),
         (_rule(target="business", kind="not_null"), "business is not a column"),
