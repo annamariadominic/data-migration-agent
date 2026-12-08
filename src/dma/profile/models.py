@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -46,7 +47,7 @@ class PathProfile(_Model):
 class CandidateKey(_Model):
     """A path whose values are present and unique on every row of one row level."""
 
-    row_source: str  # `root`, or the array element path whose explode gives the rows
+    row_level: str  # `root` (one row per record), or the element path an explode would give
     path: str
 
 
@@ -74,7 +75,7 @@ class Profile(SampleProfile):
 
 
 def _summary_line(p: PathProfile) -> str:
-    parts = [f"{p.path}: {p.type}", f"nulls {p.null_rate:.0%}"]
+    parts = [f"{p.path}: {p.type}", f"nulls {_percent(p.null_rate)}"]
     if p.all_null:
         parts.append("all_null")
     if p.distinct_count is not None:
@@ -83,7 +84,7 @@ def _summary_line(p: PathProfile) -> str:
         shown = ", ".join(f"{_short(v.value)} ({v.count})" for v in p.top_values[:5])
         parts.append(f"top {shown}")
     if p.patterns:
-        parts.append("patterns " + ", ".join(_short(x.pattern) for x in p.patterns[:3]))
+        parts.append("patterns " + ", ".join(_short(x.pattern) for x in p.patterns[:5]))
     if p.embedded is not None:
         keys = f" keys {', '.join(p.embedded.keys[:10])}" if p.embedded.keys else ""
         parts.append(f"embedded {p.embedded.format} ({p.embedded.share:.0%}){keys}")
@@ -92,8 +93,13 @@ def _summary_line(p: PathProfile) -> str:
     return " | ".join(parts)
 
 
-def _short(value: Any, limit: int = 40) -> str:
-    import json
+def _percent(rate: float) -> str:
+    """Whole percent, except that a rate strictly between 0 and 1 never rounds to 0% or 100%."""
+    if rate in (0.0, 1.0) or 0.01 <= rate <= 0.99:
+        return f"{rate:.0%}"
+    return f"{rate:.1%}"
 
+
+def _short(value: Any, limit: int = 40) -> str:
     text = json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else repr(value)
     return text if len(text) <= limit else text[: limit - 1] + "…"

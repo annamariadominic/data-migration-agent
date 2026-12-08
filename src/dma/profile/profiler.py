@@ -119,8 +119,8 @@ def _profile_path(
         null_rate=(len(values) - len(present)) / len(values) if values else 0.0,
         distinct_count=None if counts is None else len(counts),
         top_values=() if counts is None else _top_values(counts, top_k),
-        patterns=() if container or field.type != "string" else _patterns(strings, top_k),
-        embedded=None if field.type != "string" else _embedded(strings),
+        patterns=() if field.type != "string" else _patterns(strings, top_k),
+        embedded=None if field.type != "string" else _embedded(strings, len(present)),
         element_paths=_element_paths(path, all_paths) if field.type == "array" else (),
     )
 
@@ -164,9 +164,10 @@ def _patterns(strings: list[str], top_k: int) -> tuple[PatternCount, ...]:
     return tuple(PatternCount(pattern=p, count=n) for p, n in ranked)
 
 
-def _embedded(strings: list[str]) -> Embedded | None:
-    """Flag a string path when most non-null values parse as a JSON or Python-literal object
-    or array. Python literals are read with ast.literal_eval only, never eval."""
+def _embedded(strings: list[str], non_null: int) -> Embedded | None:
+    """Flag a string path when most of its `non_null` values are strings that parse as a JSON
+    or Python-literal object or array. Python literals are read with ast.literal_eval only,
+    never eval."""
     if not strings:
         return None
     formats: Counter[str] = Counter()
@@ -180,7 +181,7 @@ def _embedded(strings: list[str]) -> Embedded | None:
         if isinstance(value, dict):
             keys.update(str(k) for k in value)
     parsed_count = sum(formats.values())
-    share = parsed_count / len(strings)
+    share = parsed_count / non_null
     if share < EMBEDDED_MIN_SHARE:
         return None
     kind = "json" if formats["json"] >= formats["python_literal"] else "python_literal"
@@ -236,7 +237,7 @@ def _candidate_keys(
     profiles: list[PathProfile], segments: dict[str, tuple[Segment, ...]]
 ) -> list[CandidateKey]:
     keys = [
-        CandidateKey(row_source=_row_level(segments[p.path]), path=p.path)
+        CandidateKey(row_level=_row_level(segments[p.path]), path=p.path)
         for p in profiles
         if p.type not in CONTAINER_TYPES
         and p.type not in _NON_KEY_TYPES
@@ -244,4 +245,4 @@ def _candidate_keys(
         and p.null_count == 0
         and p.distinct_count == p.count
     ]
-    return sorted(keys, key=lambda k: (k.row_source != "root", k.row_source, k.path))
+    return sorted(keys, key=lambda k: (k.row_level != "root", k.row_level, k.path))

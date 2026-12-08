@@ -51,7 +51,7 @@ def test_the_profile_covers_the_contract_paths_on_parseable_records(service, reg
     assert (profile.sample_size, profile.seed, profile.top_k) == (2000, 42, 5)
     n = {p.path: p for p in profile.paths}["n"]
     assert (n.count, n.null_count) == (3, 2)
-    assert [(k.row_source, k.path) for k in profile.candidate_keys] == [("root", "id")]
+    assert [(k.row_level, k.path) for k in profile.candidate_keys] == [("root", "id")]
 
 
 @pytest.mark.unit
@@ -118,5 +118,5 @@ def test_the_generic_fixture_is_profiled_on_its_inferred_contract(service):
         "items[].tags",
         "items[].unit_price",
     )
-    assert ("root", "id") in {(k.row_source, k.path) for k in profile.candidate_keys}
+    assert ("root", "id") in {(k.row_level, k.path) for k in profile.candidate_keys}
     assert len(profile.summary().splitlines()) == len(contract.fields)

@@ -99,6 +99,6 @@ with right:
     if not profile.candidate_keys:
         st.caption("No path is present and unique on every row of the sample.")
     for key in profile.candidate_keys:
-        rows = "one row per record" if key.row_source == "root" else f"rows of `{key.row_source}`"
+        rows = "one row per record" if key.row_level == "root" else f"rows of `{key.row_level}`"
         st.markdown(f"`{key.path}` ({rows})")
     st.caption("Unique on the design sample only; the design checks confirm keys on more data.")

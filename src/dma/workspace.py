@@ -53,6 +53,7 @@ _HASH_CHUNK = 1 << 20
 CONTRACT_FILE = "contract.json"
 LANDING_DIR = "landing"
 LANDING_FILE = "part-00000.parquet"
+PROFILES_DIR = "profiles"
 
 
 def write_json(path: Path, data: Any) -> None:
@@ -183,7 +184,7 @@ class Workspace:
     # --- profiles -----------------------------------------------------------------------------
 
     def profile_path(self, migration_id: str, profile_id: str) -> Path:
-        profiles = self.migration_dir(migration_id) / "profiles"
+        profiles = self.migration_dir(migration_id) / PROFILES_DIR
         return profiles / f"{_require_id('profile', profile_id, PROFILE_ID)}.json"
 
     def read_profile(self, migration_id: str, profile_id: str) -> dict | None:

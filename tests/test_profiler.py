@@ -150,14 +150,12 @@ def test_array_paths_list_their_element_paths():
 
 def test_candidate_keys_are_unique_non_null_scalar_paths_per_row_level():
     profile, _ = _by_path(GENERIC)
-    keys = {(k.row_source, k.path) for k in profile.candidate_keys}
+    keys = {(k.row_level, k.path) for k in profile.candidate_keys}
     assert ("root", "id") in keys
     # all-null, low-cardinality, floating-point and container paths are never keys
     for path in ("notes", "status", "v2_score", "meta", "items"):
         assert ("root", path) not in keys
-    assert all(
-        k.row_source in ("root", "items[]", "items[].tags[]") for k in profile.candidate_keys
-    )
+    assert all(k.row_level in ("root", "items[]", "items[].tags[]") for k in profile.candidate_keys)
 
 
 def test_element_level_candidate_keys():
@@ -173,7 +171,7 @@ def test_element_level_candidate_keys():
         ContractPath("lines[].x", "string", False),
     ]
     profile, _ = _by_path(records, paths)
-    assert [(k.row_source, k.path) for k in profile.candidate_keys] == [
+    assert [(k.row_level, k.path) for k in profile.candidate_keys] == [
         ("root", "id"),
         ("lines[]", "lines[].n"),
     ]
@@ -270,3 +268,16 @@ def test_the_summary_shows_at_most_five_top_values_and_the_embedded_flag():
     c_line, e_line = profile.summary().splitlines()
     assert c_line.count("(1)") == 5
     assert "embedded json (100%) keys k" in e_line
+
+
+def test_the_embedded_share_counts_every_non_null_value_not_only_strings():
+    # Spark widens a field holding a number and a string to string; the number counts too.
+    records = [{"e": '{"k": 1}'}, {"e": 7}, {"e": 8}, {"e": None}]
+    _, by_path = _by_path(records, [ContractPath("e", "string", False)])
+    assert by_path["e"].embedded is None  # 1 of 3 non-null values
+
+
+def test_the_summary_keeps_a_rare_null_visible():
+    records = [{"c": "x"}] * 299 + [{"c": None}]
+    profile = profile_records(records, [ContractPath("c", "string", False)])
+    assert "nulls 0.3%" in profile.summary()
