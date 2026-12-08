@@ -135,6 +135,9 @@ class Secrets(_Strict):
 class Settings:
     config: Config
     secrets: Secrets
+    # Where they were read from, so a detached job's process can load the same settings.
+    config_path: Path | None = None
+    env_file: Path | None = None
 
 
 def load_config(path: Path | str = "dma.yaml", env_file: Path | str | None = ".env") -> Settings:
@@ -154,7 +157,12 @@ def load_config(path: Path | str = "dma.yaml", env_file: Path | str | None = ".e
             "dev_spec": base / config.dev_spec,
         }
     )
-    return Settings(config=config, secrets=_load_secrets(env_file))
+    return Settings(
+        config=config,
+        secrets=_load_secrets(env_file),
+        config_path=path.resolve(),
+        env_file=Path(env_file).resolve() if env_file is not None else None,
+    )
 
 
 def _refuse_secrets(node: Any, where: str, trail: str = "") -> None:
