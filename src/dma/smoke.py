@@ -78,13 +78,25 @@ exec "$SPARK_SUBMIT" \\
 """
 
 
+_MARKER = ".dma-smoke-package"
+
+
 def build_smoke_package(target: Path | str, table_format: str = "delta") -> Path:
-    """Write the smoke package into `target` (replacing it) and return its path."""
+    """Write the smoke package into `target` and return its path.
+
+    `target` may be missing, an empty folder or an earlier smoke package (which is replaced);
+    anything else raises FileExistsError, so no unrelated folder is ever deleted.
+    """
     target = Path(target)
+    if target.is_dir() and not (target / _MARKER).is_file() and any(target.iterdir()):
+        raise FileExistsError(f"{target} is not empty and not a smoke package; pick another")
+    if target.exists() and not target.is_dir():
+        raise FileExistsError(f"{target} is a file; pick a folder for the smoke package")
     if target.exists():
         shutil.rmtree(target)
     vendored = target / "dma_runtime"
     vendored.mkdir(parents=True)
+    (target / _MARKER).write_text("built by `dma smoke`; safe to replace\n")
     source = Path(runtime.__file__).parent
     for path in sorted(source.glob("*.py")):
         shutil.copy2(path, vendored / path.name)
