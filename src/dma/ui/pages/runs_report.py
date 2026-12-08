@@ -93,6 +93,7 @@ st.table(
             "transform failed": _count(t.transform_failed),
             "quarantined": _count(t.quarantined),
             "deduplicated": _count(t.deduplicated),
+            "filtered": _count(t.filtered),
         }
         for name, t in report.tables.items()
     ]
@@ -110,9 +111,10 @@ if ledger is not None:
         st.error(f"The disposition ledger could not be written: {ledger.reason}")
 
 for name, table in report.tables.items():
-    if table.layer != "silver" or table.status == "blocked":
+    if table.layer == "bronze" or table.status == "blocked":
         continue
-    with st.expander(f"Rules and quarantine · {name}"):
+    title = "Rules and quarantine" if table.layer == "silver" else "Fail rules"
+    with st.expander(f"{title} · {name}"):
         if table.rules:
             st.table(
                 [
@@ -127,6 +129,8 @@ for name, table in report.tables.items():
                     for r in table.rules
                 ]
             )
+        if table.layer != "silver":
+            continue  # gold quarantines nothing: a broken rule fails the whole table
         quarantine = table.quarantine
         if quarantine is not None and quarantine.reasons:
             st.markdown(f"**Quarantine reasons** · {quarantine.row_count:,} rows")

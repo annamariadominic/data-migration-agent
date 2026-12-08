@@ -256,6 +256,40 @@ def test_the_report_shows_counts_rules_quarantine_and_previews_of_published_tabl
     assert "first 20 of 25 rows" in _texts(app)
 
 
+def test_the_report_shows_a_gold_table_with_its_fail_rules_and_a_preview(app, service):
+    m, _ = _with_batch(service)
+    rules = [
+        {"rule_id": "grain_unique", "kind": "unique", "column": "state", "severity": "fail"}
+        | {"level": "table", "failed": 0},
+        {"rule_id": "control_total", "kind": "control_total", "column": "businesses"}
+        | {"severity": "fail", "level": "table", "failed": 0},
+    ]
+    tables = {
+        "bronze": {"layer": "bronze", "status": "published", "row_count": 3},
+        "business": {"layer": "silver", "status": "published", "row_count": 3},
+        "open_business_by_state": {
+            "layer": "gold",
+            "status": "published",
+            "row_count": 2,
+            "preview": [{"state": "AZ", "businesses": 2}, {"state": "NV", "businesses": 1}],
+            "input": 3,
+            "filtered": 3,
+            "loaded": 2,
+            "rules": rules,
+        },
+    }
+    _fabricate_run(service, m.migration_id, tables)
+
+    app.switch_page("pages/runs_report.py").run()
+
+    assert not app.exception
+    assert "filtered" in str(app.table[0].value)
+    tables_text = " ".join(str(t.value) for t in app.table)
+    assert "grain_unique" in tables_text and "control_total" in tables_text
+    assert "first 2 of 2 rows" in _texts(app)
+    assert [r["state"] for r in app.dataframe[-1].value.to_dict("records")] == ["AZ", "NV"]
+
+
 def _run_dir(service, migration_id):
     return service.workspace.migration_dir(migration_id) / "runs" / RUN_ID
 

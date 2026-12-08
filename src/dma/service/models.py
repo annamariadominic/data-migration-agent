@@ -111,6 +111,7 @@ class TableReport(_Model):
     transform_failed: int | None = None
     quarantined: int | None = None
     deduplicated: int | None = None
+    filtered: int | None = None  # gold: source rows left after its filters
     loaded: int | None = None
     rules: tuple[RuleResult, ...] = ()
     quarantine: QuarantineReport | None = None
