@@ -178,10 +178,7 @@ def batch_add(
         report = service.get_drift_report(migration_id, batch.batch_id)
         if report is not None:
             _echo_drift(report)
-            from dma.workspace import DRIFT_REPORT_FILE
-
-            folder = service.workspace.batch_dir(migration_id, batch.batch_id)
-            typer.echo(f"  report: {folder / DRIFT_REPORT_FILE}")
+            typer.echo(f"  report: {service.drift_report_path(migration_id, batch.batch_id)}")
 
 
 def _echo_drift(report: DriftReport) -> None:

@@ -251,15 +251,18 @@ class Workspace:
     def read_contract(self, migration_id: str, batch_id: str) -> dict:
         return read_json(self.batch_dir(migration_id, batch_id) / CONTRACT_FILE)
 
+    def drift_report_path(self, migration_id: str, batch_id: str) -> Path:
+        return self.batch_dir(migration_id, batch_id) / DRIFT_REPORT_FILE
+
     def read_drift_report(self, migration_id: str, batch_id: str) -> dict | None:
         """The batch's drift report, or None if none was written."""
         try:
-            return read_json(self.batch_dir(migration_id, batch_id) / DRIFT_REPORT_FILE)
+            return read_json(self.drift_report_path(migration_id, batch_id))
         except FileNotFoundError:
             return None
 
     def write_drift_report(self, migration_id: str, batch_id: str, report: dict) -> None:
-        write_json(self.batch_dir(migration_id, batch_id) / DRIFT_REPORT_FILE, report)
+        write_json(self.drift_report_path(migration_id, batch_id), report)
 
     def iter_parseable_raws(self, migration_id: str, batch_id: str) -> Iterator[str]:
         """The raw text of the batch's parseable landing rows, in batch order."""

@@ -90,6 +90,14 @@ RootPath = Annotated[SpecPath, AfterValidator(_from_record_root)]
 """A path that must start at the record root, such as an explode target or a disposition."""
 
 
+def from_record_root(path: SpecPath, explode: SpecPath | None) -> SpecPath:
+    """A mapping path from the record root: `@elem.x` on an entity exploding `items[]` is
+    `items[].x`, the form the contract uses. Other paths are returned unchanged."""
+    if path.segments[0] is EXPLODED and explode is not None:
+        return SpecPath(explode.segments + path.segments[1:])
+    return path
+
+
 def _display_key(key: str) -> str:
     if _BARE_KEY.fullmatch(key):
         return key

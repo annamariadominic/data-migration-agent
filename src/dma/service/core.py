@@ -223,6 +223,11 @@ class Service:
         self.workspace.write_drift_report(migration_id, batch_id, report.model_dump(mode="json"))
         return report
 
+    def drift_report_path(self, migration_id: str, batch_id: str) -> Path:
+        """Where the batch's drift report is (or would be) written."""
+        self._require(migration_id)
+        return self.workspace.drift_report_path(migration_id, batch_id)
+
     # --- profiles -----------------------------------------------------------------------------
 
     def get_profile(self, migration_id: str, batch_id: str) -> Profile:

@@ -132,6 +132,7 @@ def _contract(
 
 
 def _report(c2_fields=C1, spec=None, **options):
+    options.setdefault("record_format", "jsonl")
     return drift_report(
         spec or _spec(),
         baseline=_contract(C1, batch_id="1111111111111111"),
@@ -189,6 +190,7 @@ def test_numeric_widenings_are_classed_widened(old, new):
         _spec(),
         baseline=_contract({**C1, "name": old}, batch_id="1111111111111111"),
         contract=_contract({**C1, "name": new}),
+        record_format="jsonl",
     )
     change = _change(report, "name")
     assert (change.change, change.old_type, change.new_type) == ("widened", old, new)
@@ -199,6 +201,7 @@ def test_a_path_that_was_all_null_widens_to_any_type():
         _spec(),
         baseline=_contract(C1, batch_id="1111111111111111", all_null=frozenset({"name"})),
         contract=_contract({**C1, "name": "struct"}),
+        record_format="jsonl",
     )
     assert _change(report, "name").change == "widened"
 
@@ -209,6 +212,7 @@ def test_any_other_type_change_is_type_changed(old, new):
         _spec(),
         baseline=_contract({**C1, "name": old}, batch_id="1111111111111111"),
         contract=_contract({**C1, "name": new}),
+        record_format="jsonl",
     )
     assert _change(report, "name").change == "type_changed"
 
@@ -355,6 +359,18 @@ def test_a_removed_row_source_path_blocks_its_entity_and_its_gold():
     assert _change(report, "categories[]").impact == "blocked"
     assert set(report.blocked_tables) == {"business_category", "businesses_by_category"}
     assert report.verdict == "requires_remap"
+
+
+def test_every_source_path_of_a_mapping_is_in_its_blast_radius():
+    spec = _spec()
+    mappings = [m.model_dump(mode="json") for m in spec.mappings]
+    for m in mappings:
+        if m["mapping_id"] == "m-002":
+            m["source_paths"] = ["city", "name"]
+    report = _report(_without("name"), spec=_spec(mappings=mappings))
+    change = _change(report, "name")
+    assert change.mappings == ("m-002",)
+    assert change.impact == "warning"
 
 
 def test_mappings_that_do_not_run_are_outside_the_blast_radius():

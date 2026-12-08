@@ -213,6 +213,7 @@ class Upload(_Model):
     data: bytes
 
 
+DriftImpact = Literal["none", "unmapped", "warning", "blocked"]
 DriftVerdict = Literal["compatible", "compatible_with_warnings", "requires_remap", "incompatible"]
 
 
@@ -226,7 +227,7 @@ class PathChange(_Model):
     newly_all_null: bool = False  # removed because no record holds a value there any more
     mappings: tuple[str, ...] = ()  # executable mappings that read the path or inside it
     row_source_of: tuple[str, ...] = ()  # entities exploding the path
-    impact: Literal["none", "unmapped", "warning", "blocked"]
+    impact: DriftImpact
     detail: str = ""
 
 

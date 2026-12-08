@@ -17,7 +17,7 @@ from pydantic import Field, StringConstraints, model_validator
 
 from dma.spec.base import StrictModel
 from dma.spec.models import ExplodeRowSource, MigrationSpec
-from dma.spec.paths import EXPLODED, RootPath, SpecPath
+from dma.spec.paths import RootPath, from_record_root
 
 MAX_KEY_QUESTIONS = 7
 
@@ -129,18 +129,10 @@ def critical_targets(spec: MigrationSpec, objective: MigrationObjective | None) 
             m.target
             for m in spec.mappings
             if critical.intersection(
-                _from_root(p, explodes.get(m.target.split(".")[0])) for p in m.source_paths
+                from_record_root(p, explodes.get(m.target.split(".")[0])) for p in m.source_paths
             )
         }
     return targets
-
-
-def _from_root(path: SpecPath, explode: SpecPath | None) -> SpecPath:
-    """A mapping path from the record root: `@elem.x` on an entity exploding `items[]` is
-    `items[].x`, the form the contract and the objective use."""
-    if path.segments[0] is EXPLODED and explode is not None:
-        return SpecPath(explode.segments + path.segments[1:])
-    return path
 
 
 def _normalised(text: str) -> str:

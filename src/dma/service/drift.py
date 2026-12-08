@@ -17,11 +17,11 @@ when a removed path only empties nullable columns; `compatible` otherwise.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Literal
 
 from dma.profile.models import PathProfile, SampleProfile
 from dma.service.models import (
     ContractField,
+    DriftImpact,
     DriftReport,
     DriftVerdict,
     PathChange,
@@ -36,7 +36,7 @@ from dma.spec.models import (
     executable_mappings,
 )
 from dma.spec.operators import chain_type
-from dma.spec.paths import EXPLODED, SpecPath
+from dma.spec.paths import SpecPath, from_record_root
 
 MAX_PARSE_FAILURE_RATE = 0.5
 """More than this share of unparseable records makes a batch incompatible."""
@@ -45,7 +45,6 @@ MIN_RENAME_SIMILARITY = 0.5
 prior, not a tuned value."""
 
 _INTEGRAL_ORDER = ("tinyint", "smallint", "int", "bigint")
-Impact = Literal["none", "unmapped", "warning", "blocked"]
 _CONTAINERS = frozenset({"struct", "array"})
 
 
@@ -54,7 +53,7 @@ def drift_report(
     *,
     baseline: SourceContract,
     contract: SourceContract,
-    record_format: str = "jsonl",
+    record_format: str,
     baseline_profile: SampleProfile | None = None,
     profile: SampleProfile | None = None,
 ) -> DriftReport:
@@ -214,9 +213,13 @@ def similarity_of(old: PathProfile | None, new: PathProfile | None) -> float:
     if old_rate is not None and new_rate is not None and max(old_rate, new_rate) > 0:
         scores.append(min(old_rate, new_rate) / max(old_rate, new_rate))
     if old.top_values and new.top_values:
-        scores.append(_overlap(_shares(old.top_values), _shares(new.top_values)))
+        old_values = _shares((repr(v.value), v.count) for v in old.top_values)
+        new_values = _shares((repr(v.value), v.count) for v in new.top_values)
+        scores.append(_overlap(old_values, new_values))
     if old.patterns and new.patterns:
-        scores.append(_overlap(_shares(old.patterns), _shares(new.patterns)))
+        old_patterns = _shares((p.pattern, p.count) for p in old.patterns)
+        new_patterns = _shares((p.pattern, p.count) for p in new.patterns)
+        scores.append(_overlap(old_patterns, new_patterns))
     return sum(scores) / len(scores)
 
 
@@ -225,14 +228,11 @@ def _distinct_rate(p: PathProfile) -> float | None:
     return p.distinct_count / values if p.distinct_count is not None and values > 0 else None
 
 
-def _shares(counts: Iterable) -> dict[str, float]:
-    items = [(_key(getattr(c, "value", getattr(c, "pattern", None))), c.count) for c in counts]
+def _shares(counts: Iterable[tuple[str, int]]) -> dict[str, float]:
+    """Each value's share of the counted values."""
+    items = list(counts)
     total = sum(n for _, n in items)
     return {k: n / total for k, n in items} if total else {}
-
-
-def _key(value: object) -> str:
-    return repr(value)
 
 
 def _overlap(old: dict[str, float], new: dict[str, float]) -> float:
@@ -255,24 +255,24 @@ class _Lineage:
             if isinstance(e.row_source, ExplodeRowSource)
         }
         self.mappings = [
-            (m, [self._from_root(m.target.split(".")[0], p) for p in m.source_paths])
+            (
+                m,
+                [
+                    from_record_root(p, self.explodes.get(m.target.split(".")[0]))
+                    for p in m.source_paths
+                ],
+            )
             for m in executable_mappings(spec)
         ]
 
-    def _from_root(self, entity: str, path: SpecPath) -> SpecPath:
-        explode = self.explodes.get(entity)
-        if path.segments[0] is EXPLODED and explode is not None:
-            return SpecPath(explode.segments + path.segments[1:])
-        return path
-
     def readers(self, path: str) -> tuple[list[tuple[Mapping, SpecPath]], list[str]]:
-        """Executable mappings reading `path` or a value inside it, each with the path it
-        reads from the record root, and the entities exploding `path`."""
+        """Executable mappings reading `path` or a value inside it, each with the source path
+        (from the record root) it reads it through, and the entities exploding `path`."""
         segments = SpecPath.parse(path).segments
         mappings = [
             (m, p)
             for m, paths in self.mappings
-            for p in paths[:1]  # a chain applies to its first source path (ADR-0008)
+            for p in paths
             if segments[: len(p.segments)] == p.segments
         ]
         explodes = [e for e, p in self.explodes.items() if p.segments == segments]
@@ -361,7 +361,12 @@ def _with_impact(
 
 
 def _accepts(lineage: _Lineage, mapping: Mapping, path: SpecPath, types: dict[str, str]) -> bool:
-    """Whether the mapping's chain still turns the path's new type into its column's type."""
+    """Whether the mapping's chain still turns the path's new type into its column's type.
+    The chain applies to the first source path (ADR-0008); a widening anywhere else is not
+    checked here, so it does not count as accepted."""
+    first = next(paths[0] for m, paths in lineage.mappings if m is mapping)
+    if path != first:
+        return False
     source = _source_type(str(path), types)
     if source is None:
         return False
@@ -377,5 +382,5 @@ def _source_type(path: str, types: dict[str, str]) -> str | None:
     return kind
 
 
-def _impact(change: PathChange, impact: Impact, detail: str) -> PathChange:
+def _impact(change: PathChange, impact: DriftImpact, detail: str) -> PathChange:
     return change.model_copy(update={"impact": impact, "detail": detail})
