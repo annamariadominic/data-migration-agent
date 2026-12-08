@@ -138,9 +138,7 @@ def test_infer_contract_on_the_generic_fixture(spark, tmp_path):
     assert fields["meta.source.region_code"] == ("string", True)
     assert fields["meta.source.system"] == ("string", False)
     # malformed records add nothing
-    assert not {"single_quoted", "inside_array", "truncated", "_dma_unreadable_record"} & set(
-        fields
-    )
+    assert not {"single_quoted", "inside_array", "truncated"} & set(fields)
     assert contract["spark_schema"]["type"] == "struct"
 
 
@@ -180,4 +178,15 @@ def test_all_null_means_no_record_holds_a_value(spark, tmp_path):
         "obj": False,  # an object whose fields are all null is still a value
         "obj.a": True,
         "v": False,
+    }
+
+
+@pytest.mark.spark
+def test_a_source_key_cannot_collide_with_the_unreadable_record_column(spark, tmp_path):
+    data = b'{"_dma_unreadable_record": "a real value", "_corrupt_record": 1}\n'
+    contract = infer_contract(spark, _landing(tmp_path, data))
+    fields = {f["path"]: (f["type"], f["all_null"]) for f in contract["fields"]}
+    assert fields == {
+        "_dma_unreadable_record": ("string", False),
+        "_corrupt_record": ("bigint", False),
     }

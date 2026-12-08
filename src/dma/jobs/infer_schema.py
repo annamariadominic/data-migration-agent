@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -31,10 +32,6 @@ class ContractField:
     all_null: bool
 
 
-# Inference adds this column when Spark cannot read a record json.loads accepted.
-_UNREADABLE = "_dma_unreadable_record"
-
-
 def infer_contract(spark: SparkSession, landing: Path | str) -> dict:
     """The contract of the landing's parseable rows (`_parse_error` null): `spark.read.json`
     with samplingRatio 1.0 over every one of them. Rows json.loads refused never reach Spark,
@@ -47,10 +44,13 @@ def infer_contract(spark: SparkSession, landing: Path | str) -> dict:
         total, count = rows.count(), raw.count()
         schema, holding = StructType([]), set()
         if count:
+            # Spark adds this column when it cannot read a record json.loads accepted. A random
+            # name per run, so no source key can be taken for it.
+            unreadable = f"_dma_unreadable_{uuid.uuid4().hex}"
             reader = spark.read.option("samplingRatio", 1.0)
-            records = reader.option("columnNameOfCorruptRecord", _UNREADABLE).json(raw)
+            records = reader.option("columnNameOfCorruptRecord", unreadable).json(raw)
             schema = records.schema
-            if _UNREADABLE in schema.fieldNames():
+            if unreadable in schema.fieldNames():
                 raise ValueError("Spark could not read records that json.loads accepted")
             holding = _paths_holding_a_value(records)
     finally:
