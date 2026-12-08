@@ -223,7 +223,7 @@ class PathChange(_Model):
     path: str
     change: Literal["added", "removed", "widened", "type_changed"]
     old_type: str | None  # None when added
-    new_type: str | None  # None when removed (absent from the batch's contract)
+    new_type: str | None  # None when absent from the batch's contract; kept when newly_all_null
     newly_all_null: bool = False  # removed because no record holds a value there any more
     mappings: tuple[str, ...] = ()  # executable mappings that read the path or inside it
     row_source_of: tuple[str, ...] = ()  # entities exploding the path
@@ -257,3 +257,5 @@ class DriftReport(_Model):
     blocked_tables: dict[str, str] = {}  # table -> why it is blocked
     warnings: tuple[str, ...] = ()
     parse_failure_rate: float = 0.0
+    baseline_profile_id: str | None = None  # the profiles that ranked rename candidates; a
+    profile_id: str | None = None  # change of profiler or sampling makes the report again

@@ -71,3 +71,20 @@ def test_an_unchanged_batch_is_compatible(service):
     assert report is not None
     assert report.verdict == "compatible"
     assert report.changes == ()
+
+
+def test_a_report_from_other_profiles_is_made_again(service):
+    migration_id, _ = _approved(service)
+    batch = service.register_uploads(
+        migration_id, [Upload(name="b.jsonl", data=_lines(*BUSINESSES[:3]))]
+    )
+    report = service.get_drift_report(migration_id, batch.batch_id)
+    assert report is not None and report.profile_id is not None
+    stale = report.model_copy(update={"profile_id": "0" * 16, "verdict": "incompatible"})
+    service.workspace.write_drift_report(
+        migration_id, batch.batch_id, stale.model_dump(mode="json")
+    )
+
+    again = service.get_drift_report(migration_id, batch.batch_id)
+    assert again is not None
+    assert (again.profile_id, again.verdict) == (report.profile_id, "compatible")

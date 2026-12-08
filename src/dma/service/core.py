@@ -200,25 +200,34 @@ class Service:
     def get_drift_report(self, migration_id: str, batch_id: str) -> DriftReport | None:
         """The batch's drift from the approved spec's contract (ADR-0019), written to its
         `drift_report.json`; registering a batch writes it. None when the migration has no
-        approved spec yet, or when the spec is pinned to this batch's own contract. A report
-        made for an older approved spec version is made again for the latest."""
+        approved spec yet, or when the spec is pinned to this batch's own contract. A stored
+        report is made again when the approved spec version or either profile id (profiler
+        version, sampling config) differs from the ones it was made from."""
         spec = self.approved_spec(migration_id)
         if spec is None or spec.source.contract_id == batch_id:
             return None
+        baseline_id = spec.source.contract_id
+        inputs = (spec.spec_version, self._profile_id(baseline_id), self._profile_id(batch_id))
         stored = self.workspace.read_drift_report(migration_id, batch_id)
         if stored is not None:
             report = DriftReport.model_validate(stored)
-            if report.spec_version == spec.spec_version:
+            if (report.spec_version, report.baseline_profile_id, report.profile_id) == inputs:
                 return report
         batch = batches.load(self.workspace, migration_id, batch_id)
-        baseline_id = spec.source.contract_id
+        baseline_profile = self.get_profile(migration_id, baseline_id)
+        profile = self.get_profile(migration_id, batch_id)
         report = drift_report(
             spec,
             baseline=self.get_contract(migration_id, baseline_id),
             contract=self.get_contract(migration_id, batch_id),
             record_format=batch.record_format,
-            baseline_profile=self.get_profile(migration_id, baseline_id),
-            profile=self.get_profile(migration_id, batch_id),
+            baseline_profile=baseline_profile,
+            profile=profile,
+        ).model_copy(
+            update={
+                "baseline_profile_id": baseline_profile.profile_id,
+                "profile_id": profile.profile_id,
+            }
         )
         self.workspace.write_drift_report(migration_id, batch_id, report.model_dump(mode="json"))
         return report
@@ -239,7 +248,7 @@ class Service:
         contract = self.get_contract(migration_id, batch_id)
         sampling = self.settings.config.sampling
         size, seed, top_k = sampling.design_sample_size, sampling.seed, sampling.top_k
-        profile_id = profiler.profile_id(batch_id, size, seed, top_k)
+        profile_id = self._profile_id(batch_id)
         cached = self.workspace.read_profile(migration_id, profile_id)
         if cached is not None:
             return Profile.model_validate(cached)
@@ -258,6 +267,13 @@ class Service:
         )
         self.workspace.write_profile(migration_id, profile_id, profile.model_dump(mode="json"))
         return profile
+
+    def _profile_id(self, batch_id: str) -> str:
+        """The id the batch's profile has under the current profiler and sampling config."""
+        sampling = self.settings.config.sampling
+        return profiler.profile_id(
+            batch_id, sampling.design_sample_size, sampling.seed, sampling.top_k
+        )
 
     def profile_summary(self, migration_id: str, batch_id: str) -> str:
         """The profile as one line per path, for LLM prompts."""
