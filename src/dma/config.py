@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 import yaml
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import BaseModel, ConfigDict, PositiveInt, SecretStr
 
 from dma.runtime.io import TableFormat
 
@@ -43,9 +43,9 @@ class Price(_Strict):
 
 
 class Sampling(_Strict):
-    design_sample_size: int = 2000
+    design_sample_size: PositiveInt = 2000
     seed: int = 42
-    top_k: int = 5
+    top_k: PositiveInt = 5
 
 
 class VerifierPoints(_Strict):

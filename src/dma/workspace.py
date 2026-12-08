@@ -5,7 +5,7 @@
       migrations/<migration_id>/
         migration.json  llm_calls.jsonl  approvals.jsonl  lock
         batches/<batch_id>/{manifest.json, raw/, landing/, contract.json, drift_report.json}
-        profiles/ objectives/ specs/ jobs/
+        profiles/<profile_id>.json  objectives/ specs/ jobs/
         runs/<run_id>/{run.json, spec.json, generated/, staging/, report.json, published.json}
 
 JSON is written atomically (temp file + rename), so a reader never sees half a file.
@@ -47,11 +47,13 @@ assert tuple(LANDING_SCHEMA.names) == LANDING_COLUMNS
 # runs of [a-z0-9], at most 40 chars) and 16 hex chars (batches.batch_id_for).
 MIGRATION_ID = re.compile(r"(?=[a-z0-9-]{1,40}-[0-9a-f]{6}\Z)[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{6}")
 BATCH_ID = re.compile(r"[0-9a-f]{16}")
+PROFILE_ID = re.compile(r"[0-9a-f]{16}")  # profile.profile_id
 
 _HASH_CHUNK = 1 << 20
 CONTRACT_FILE = "contract.json"
 LANDING_DIR = "landing"
 LANDING_FILE = "part-00000.parquet"
+PROFILES_DIR = "profiles"
 
 
 def write_json(path: Path, data: Any) -> None:
@@ -165,6 +167,35 @@ class Workspace:
 
     def read_contract(self, migration_id: str, batch_id: str) -> dict:
         return read_json(self.batch_dir(migration_id, batch_id) / CONTRACT_FILE)
+
+    def iter_parseable_raws(self, migration_id: str, batch_id: str) -> Iterator[str]:
+        """The raw text of the batch's parseable landing rows, in batch order."""
+        landing = self.batch_dir(migration_id, batch_id) / LANDING_DIR / LANDING_FILE
+        parquet = pq.ParquetFile(landing)
+        for chunk in parquet.iter_batches(columns=["_raw", "_parse_error"]):
+            for raw, error in zip(
+                chunk.column("_raw").to_pylist(),
+                chunk.column("_parse_error").to_pylist(),
+                strict=True,
+            ):
+                if error is None:
+                    yield raw
+
+    # --- profiles -----------------------------------------------------------------------------
+
+    def profile_path(self, migration_id: str, profile_id: str) -> Path:
+        profiles = self.migration_dir(migration_id) / PROFILES_DIR
+        return profiles / f"{_require_id('profile', profile_id, PROFILE_ID)}.json"
+
+    def read_profile(self, migration_id: str, profile_id: str) -> dict | None:
+        """The cached profile, or None if it has not been computed."""
+        try:
+            return read_json(self.profile_path(migration_id, profile_id))
+        except FileNotFoundError:
+            return None
+
+    def write_profile(self, migration_id: str, profile_id: str, profile: dict) -> None:
+        write_json(self.profile_path(migration_id, profile_id), profile)
 
     @staticmethod
     def write_manifest(batch_folder: Path, manifest: dict) -> None:
