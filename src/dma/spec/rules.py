@@ -58,7 +58,7 @@ def _param_findings(rule: QualityRule, column_type: str) -> list[str]:
             continue
         if isinstance(bound, bool) or not isinstance(bound, int | float):
             findings.append(f"range {name} must be a number")
-        elif not math.isfinite(bound):
+        elif not _finite(bound):
             findings.append(f"range {name} must be finite")
     low, high = bounds
     if isinstance(low, int | float) and isinstance(high, int | float) and low > high:
@@ -111,3 +111,11 @@ def build_order(entities: Sequence[Entity]) -> list[str] | None:
         order.append(ready[0])
         del waiting[ready[0]]
     return order
+
+
+def _finite(bound: int | float) -> bool:
+    """A JSON int may be too large for a float; such a bound is not finite either."""
+    try:
+        return math.isfinite(bound)
+    except OverflowError:
+        return False

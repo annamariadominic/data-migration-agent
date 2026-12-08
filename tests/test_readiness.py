@@ -274,6 +274,7 @@ def test_supported_rules_with_valid_params_are_ready():
         (_rule(params={}), "range needs a min, a max or both"),
         (_rule(params={"min": "1"}), "range min must be a number"),
         (_rule(params={"min": 5, "max": 1}), "range min is above its max"),
+        (_rule(params={"max": 10**400}), "range max must be finite"),
         (_rule(params={"low": 1}), "range takes min and max, not low"),
         (_rule(target="business.name", params={"min": 1}), "range needs a numeric column"),
         (_rule(kind="not_null", params={"x": 1}), "takes no params"),
