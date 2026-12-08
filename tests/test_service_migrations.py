@@ -67,3 +67,14 @@ def test_list_runs_reads_each_run_record(service, tmp_path):
         ("20261208T100000Z-aaaa", "published"),
     ]
     assert service.list_migrations()[0].run_count == 2
+
+
+def test_run_status_must_be_a_glossary_status(service, tmp_path):
+    from pydantic import ValidationError
+
+    from dma.service import RunSummary
+
+    for status in ("published", "partially_published", "failed", None):
+        assert RunSummary(run_id="r", status=status).status == status
+    with pytest.raises(ValidationError):
+        RunSummary(run_id="r", status="done")

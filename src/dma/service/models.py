@@ -31,7 +31,7 @@ class RunSummary(_Model):
     model_config = ConfigDict(frozen=True, extra="ignore")
 
     run_id: str
-    status: str | None = None
+    status: Literal["published", "partially_published", "failed"] | None = None
 
 
 class BatchFile(_Model):
