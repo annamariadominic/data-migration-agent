@@ -1,0 +1,37 @@
+fixture: yelp_like_50.jsonl
+seed: 42
+records: 50
+note: Synthetic. Assert against these cases, never against line numbers.
+cases:
+- case: duplicate_key_different_content
+  business_id: fx_biz_0007
+  raw_contains: '"name": "Planted Duplicate Key Bistro"'
+  detail: business_id fx_biz_0007 appears on two records with different content
+- case: empty_attributes
+  business_id: fx_biz_empty_attrs
+  raw_contains: '"business_id": "fx_biz_empty_attrs"'
+  detail: attributes is an empty object
+- case: exact_duplicate_line
+  business_id: fx_biz_0004
+  raw_contains: '"business_id": "fx_biz_0004"'
+  detail: the same line appears twice; same _record_hash, different _ingest_id
+- case: extra_unknown_field
+  business_id: fx_biz_unknown_field
+  raw_contains: '"loyalty_tier": "gold"'
+  detail: field loyalty_tier is not in any other record
+- case: malformed_json
+  business_id: fx_biz_truncated
+  raw_contains: '"name": "Planted Truncated Diner"'
+  detail: line is cut off mid-record and is not valid JSON
+- case: malformed_python_literal
+  business_id: fx_biz_bad_literal
+  raw_contains: '{''garage'': False, ''street'':"'
+  detail: attributes.BusinessParking is a truncated Python-literal dict
+- case: null_business_id
+  business_id: null
+  raw_contains: '"name": "Planted Null Id Cafe"'
+  detail: business_id is null
+- case: out_of_range_stars
+  business_id: fx_biz_stars_high
+  raw_contains: '"business_id": "fx_biz_stars_high"'
+  detail: stars is 7.5, outside the 1.0-5.0 range
