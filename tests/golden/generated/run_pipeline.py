@@ -20,7 +20,7 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import StructType
 
-from dma_runtime import quality
+from dma_runtime import aggregate, quality
 from dma_runtime.io import read_table, write_table
 from dma_runtime.session import build_session
 
@@ -95,7 +95,7 @@ def _run(
     parsed = silver.parse(written, parse_schema)
     published: dict[str, DataFrame] = {}
     ledgers: list[DataFrame] = []
-    results: list[quality.EntityResult] = []
+    results: list[quality.EntityResult | aggregate.GoldResult] = []
     try:
         for name in silver.ORDER:
             missing = [p for p in silver.PARENTS[name] if p not in published]
@@ -128,10 +128,28 @@ def _run(
             except Exception as exc:
                 fail(name, "silver", exc)
         ledger = _write_ledger(ledgers, staging, table_format, spark)
-        for name, table in gold.build_gold(published).items():
+        for name in gold.TABLES:
+            plan = gold.PLANS[name]
+            if plan.source not in published:
+                tables[name] = {
+                    "layer": "gold",
+                    "status": "blocked",
+                    "reason": f"{plan.source} did not publish; not processed",
+                }
+                continue
             try:
-                _, g_summary = write(name, "gold", table)
-                tables[name] = {"layer": "gold", "status": "published", **g_summary}
+                built = aggregate.build_table(plan, published[plan.source], config["run_id"])
+                results.append(built)
+                entry = {"layer": "gold", **built.counts, "rules": built.rules}
+                if built.failures:
+                    tables[name] = {
+                        **entry,
+                        "status": "failed",
+                        "reason": "; ".join(built.failures),
+                    }
+                    continue
+                _, g_summary = write(name, "gold", built.table)
+                tables[name] = {**entry, **g_summary, "status": "published"}
             except Exception as exc:
                 fail(name, "gold", exc)
     finally:

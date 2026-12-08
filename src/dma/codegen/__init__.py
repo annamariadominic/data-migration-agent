@@ -27,6 +27,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from ruff.__main__ import find_ruff_bin
 
 from dma import runtime
+from dma.spec.gold import GoldTable
 from dma.spec.models import Entity, Mapping, MigrationSpec, QualityRule, executable_mappings
 from dma.spec.operators import REGISTRY
 from dma.spec.paths import SpecPath
@@ -206,6 +207,55 @@ def _rule_plan(rule: QualityRule) -> RulePlan:
     return RulePlan(rule.rule_id, rule.kind, column, rule.severity, expr, comment(note))
 
 
+# --- the plan the gold template renders -------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GoldFilterPlan:
+    column: str
+    op: str
+    value: Any
+
+
+@dataclass(frozen=True)
+class GoldMeasurePlan:
+    name: str
+    agg: str
+    column: str | None
+
+
+@dataclass(frozen=True)
+class GoldTablePlan:
+    name: str
+    source: str
+    comment: str
+    filters: tuple[GoldFilterPlan, ...]
+    group_by: tuple[tuple[str, str], ...]  # (silver column, output column)
+    measures: tuple[GoldMeasurePlan, ...]
+
+
+def _column(ref: str) -> str:
+    """`entity.column` to `column`: at P0-thin every reference is to the source entity."""
+    return ref.split(".")[1]
+
+
+def _gold_plan(table: GoldTable) -> GoldTablePlan:
+    note = f"{table.name}  from {table.source}"
+    if table.description:
+        note += f": {table.description}"
+    return GoldTablePlan(
+        table.name,
+        table.source,
+        comment(note),
+        tuple(GoldFilterPlan(_column(f.column), f.op, f.value) for f in table.filters),
+        tuple((_column(g.column), g.as_ or _column(g.column)) for g in table.group_by),
+        tuple(
+            GoldMeasurePlan(m.name, m.agg, _column(m.column) if m.column else None)
+            for m in table.measures
+        ),
+    )
+
+
 # --- the package ------------------------------------------------------------------------------
 
 
@@ -220,6 +270,7 @@ def generate_package(spec: MigrationSpec, contract_schema: dict) -> dict[str, by
         "spec_version": spec.spec_version,
         "origin": spec.origin,
         "entities": entities,
+        "gold": [_gold_plan(t) for t in sorted(spec.design.gold, key=lambda t: t.name)],
         "parse_schema": CONTRACT_SCHEMA,
         "versions": {name: metadata.version(name) for name in SPARK_PACKAGES},
     }

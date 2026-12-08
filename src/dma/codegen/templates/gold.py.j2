@@ -1,14 +1,41 @@
 """Gold: aggregates over published silver. Generated from spec v{{ spec_version }}; do not edit.
 
-This spec declares no gold tables; gold tables are generated from #10 on.
+Each gold table is a plan of plain values; `dma_runtime.aggregate.build_table` reads its source
+entity's published silver, applies the filters (ANDed, before aggregation), groups by the grain
+and computes the measures, then judges the grain and control-total fail rules.
 """
 
 from __future__ import annotations
 
-from pyspark.sql import DataFrame
+from dma_runtime import aggregate
 
-TABLES: tuple[str, ...] = ()
+TABLES: tuple[str, ...] = {{ gold | map(attribute="name") | list | literal }}
+{% if gold %}
 
-
-def build_gold(silver: dict[str, DataFrame]) -> dict[str, DataFrame]:
-    return {}
+PLANS: dict[str, aggregate.GoldPlan] = {
+{% for table in gold %}
+    # {{ table.comment }}
+    {{ table.name | literal }}: aggregate.GoldPlan(
+        name={{ table.name | literal }},
+        source={{ table.source | literal }},
+        filters=(
+    {% for f in table.filters %}
+            aggregate.Filter({{ f.column | literal }}, {{ f.op | literal }}, {{ f.value | literal }}),
+    {% endfor %}
+        ),
+        group_by=(
+    {% for column, output in table.group_by %}
+            ({{ column | literal }}, {{ output | literal }}),
+    {% endfor %}
+        ),
+        measures=(
+    {% for m in table.measures %}
+            aggregate.Measure({{ m.name | literal }}, {{ m.agg | literal }}, {{ m.column | literal }}),
+    {% endfor %}
+        ),
+    ),
+{% endfor %}
+}
+{% else %}
+PLANS: dict[str, aggregate.GoldPlan] = {}
+{% endif %}

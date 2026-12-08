@@ -219,3 +219,42 @@ def test_entities_build_parents_first():
     silver = generate_package(_spec(two_entities), SCHEMA)["silver.py"].decode()
     assert 'ORDER = ("business", "aaa_child")' in silver
     assert '"aaa_child": ("business",)' in silver
+
+
+def test_each_gold_table_is_generated_as_a_plan_of_literals(tmp_path):
+    import importlib
+
+    from dma.codegen import write_package
+    from dma.runtime import aggregate
+
+    def renamed(d):
+        d["design"]["gold"][0]["group_by"][0]["as"] = "region"
+
+    write_package(generate_package(_spec(renamed), SCHEMA), tmp_path)
+    sys.path.insert(0, str(tmp_path))
+    try:
+        gold = importlib.import_module("gold")
+        plans = {name: gold.PLANS[name] for name in gold.TABLES}
+    finally:
+        sys.path.remove(str(tmp_path))
+        for name in [n for n in sys.modules if n == "gold" or n.startswith("dma_runtime")]:
+            del sys.modules[name]
+
+    plan = plans["open_business_by_state"]
+    assert (plan.name, plan.source, plan.group_by) == (
+        "open_business_by_state",
+        "business",
+        (("state", "region"),),
+    )
+    assert [(f.column, f.op, f.value) for f in plan.filters] == [("is_open", "eq", True)]
+    assert [(m.name, m.agg, m.column) for m in plan.measures] == [
+        ("businesses", "count", None),
+        ("total_reviews", "sum", "review_count"),
+        ("avg_stars", "avg", "stars"),
+    ]
+    assert type(plan).__name__ == aggregate.GoldPlan.__name__
+
+
+def test_a_spec_without_gold_generates_no_gold_tables():
+    gold = generate_package(_spec(lambda d: d["design"].update(gold=[])), SCHEMA)["gold.py"]
+    assert "TABLES: tuple[str, ...] = ()" in gold.decode()
