@@ -161,7 +161,7 @@ def test_detach_starts_the_job_and_returns(config_path, service, setup, monkeypa
     (job,) = service.list_jobs(mid)
     assert started == [(mid, job.job_id)]
     assert f"started job {job.job_id}" in result.output
-    assert f"dma job show {mid} {job.job_id}" in result.output
+    assert f"dma job show {mid} {job.job_id} --config {config_path}" in result.output
 
 
 def test_detach_cannot_confirm(config_path, service, setup):

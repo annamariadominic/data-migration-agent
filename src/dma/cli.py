@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Iterator
 from contextlib import contextmanager
 from importlib import metadata
@@ -230,7 +231,7 @@ def objective_frame(
         job = service.start_frame_objective(
             migration_id, batch, migration.objective_text if text is None else text
         )
-        follow = f"  dma job show {migration_id} {job.job_id}"
+        follow = f"  dma job show {migration_id} {job.job_id} --config {shlex.quote(str(config))}"
         if not wait:
             typer.echo(f"started job {job.job_id}; follow it with:\n{follow}")
             return
