@@ -19,9 +19,11 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Any
 
@@ -59,6 +61,7 @@ PROFILES_DIR = "profiles"
 OBJECTIVES_DIR = "objectives"
 JOBS_DIR = "jobs"
 LOCK_FILE = "lock"
+LOCK_GUARD_FILE = "lock.guard"
 LLM_CACHE_DIR = "llm_cache"
 LLM_CALLS_FILE = "llm_calls.jsonl"
 CACHE_KEY = re.compile(r"[0-9a-f]{64}")  # llm.cache_key: a full sha256
@@ -233,10 +236,11 @@ class Workspace:
     def create_lock(self, migration_id: str, job_id: str) -> bool:
         """Take the migration's lock for `job_id`: written whole, and only if no lock exists
         (False)."""
-        try:
-            write_new(self.migration_dir(migration_id) / LOCK_FILE, job_id + "\n")
-        except FileExistsError:
-            return False
+        with self._lock_guard(migration_id):
+            try:
+                write_new(self.migration_dir(migration_id) / LOCK_FILE, job_id + "\n")
+            except FileExistsError:
+                return False
         return True
 
     def read_lock(self, migration_id: str) -> str | None:
@@ -250,23 +254,22 @@ class Workspace:
 
     def remove_lock(self, migration_id: str, job_id: str) -> None:
         """Release the lock if it still holds `job_id` ("" for a lock that names no job).
+        Checked and removed under the guard, so a lock another job took meanwhile stays."""
+        with self._lock_guard(migration_id):
+            if self.read_lock(migration_id) == job_id:
+                (self.migration_dir(migration_id) / LOCK_FILE).unlink(missing_ok=True)
 
-        The lock is first renamed aside, which only one process can do, then checked: a lock
-        some other job took meanwhile is put back, so it is never deleted by mistake."""
-        lock = self.migration_dir(migration_id) / LOCK_FILE
-        aside = lock.with_name(f".{LOCK_FILE}.{os.getpid()}.{threading.get_ident()}")
-        try:
-            os.rename(lock, aside)
-        except FileNotFoundError:
-            return
-        held = aside.read_text(encoding="utf-8").strip()
-        held = held if _is_id(held, JOB_ID) else ""
-        if held != job_id:
+    @contextmanager
+    def _lock_guard(self, migration_id: str) -> Iterator[None]:
+        """Serialise changes to the lock across processes: an OS file lock on `lock.guard`,
+        held for a moment and released by the OS even if its holder dies."""
+        path = self.migration_dir(migration_id) / LOCK_GUARD_FILE
+        with path.open("a+b") as handle:
+            _os_lock(handle.fileno())
             try:
-                os.link(aside, lock)  # put it back, unless a new lock was taken meanwhile
-            except FileExistsError:
-                pass
-        aside.unlink()
+                yield
+            finally:
+                _os_unlock(handle.fileno())
 
     # --- runs ---------------------------------------------------------------------------------
 
@@ -508,6 +511,27 @@ class LLMCache:
         for path in sorted(self.root.glob("*.json")):
             if _is_id(path.stem, CACHE_KEY):
                 yield path.stem, read_json(path)
+
+
+if sys.platform == "win32":
+    import msvcrt
+
+    def _os_lock(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # retries for 10 s, then raises
+
+    def _os_unlock(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _os_lock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def _os_unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def _is_id(value: object, pattern: re.Pattern[str]) -> bool:
