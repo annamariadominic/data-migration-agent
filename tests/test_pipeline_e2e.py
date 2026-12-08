@@ -82,6 +82,17 @@ def _rerun(package: Path, out: Path, cwd: Path, **changes) -> tuple[int, dict, s
     return proc.returncode, report, proc.stderr
 
 
+SIDECAR = REPO / "examples" / "fixtures" / "yelp_like_50.cases.yaml"
+
+# planted case -> the rule its record is quarantined under (asserted through the sidecar)
+QUARANTINED = {
+    "malformed_json": "parse_error",
+    "null_business_id": "r-001",
+    "out_of_range_stars": "r-002",
+    "malformed_value": "transform_failed:m-010:cast",
+}
+
+
 def test_the_dev_spec_publishes_bronze_and_the_business_entity(published):
     service, migration, batch, run = published
 
@@ -90,9 +101,19 @@ def test_the_dev_spec_publishes_bronze_and_the_business_entity(published):
     assert report is not None
     bronze, business = report.tables["bronze"], report.tables["business"]
     assert (bronze.row_count, bronze.parse_errors) == (batch.record_count, batch.parse_error_count)
-    # 49 parseable records, two of them duplicates of an earlier business_id
-    assert business.status == "published" and business.deduplicated == 2
-    assert business.row_count == 47 and business.transform_failed == 0
+    assert business.status == "published"
+    # 50 records: 4 planted bad ones quarantined, 2 duplicates merged into their originals
+    assert (business.quarantined, business.deduplicated, business.row_count) == (4, 2, 44)
+    assert business.transform_failed == 1 and business.parse_errors == 1
+    assert business.quarantine is not None
+    assert business.quarantine.reasons == {rule: 1 for rule in QUARANTINED.values()}
+    assert {r.rule_id: r.failed for r in business.rules}["primary_key_unique"] == 0
+    assert report.ledger is not None and report.ledger.status == "written"
+    assert report.ledger.outcomes == {
+        "all_deduplicated": 2,
+        "all_loaded": 44,
+        "all_quarantined": 4,
+    }
     assert 0 < len(business.preview) <= 20
     row = business.preview[0]
     assert isinstance(row["is_open"], bool) and "_ingest_id" in row and "_run_id" not in row
@@ -104,6 +125,75 @@ def test_the_dev_spec_publishes_bronze_and_the_business_entity(published):
     assert published_json["business"]["content_hash"] == business.content_hash
     files = service.list_generated_files(migration.migration_id, run.run_id)
     assert "silver.py" in files and "config.yaml" in files
+
+
+def test_the_planted_cases_end_where_the_sidecar_says(published, spark):
+    from dma.runtime.io import read_table
+
+    service, migration, _, run = published
+    report = service.get_report(migration.migration_id, run.run_id)
+    assert report is not None and report.ledger is not None
+    business = report.tables["business"]
+    assert business.quarantine is not None and business.quarantine.path is not None
+    quarantine = read_table(spark, business.quarantine.path, "delta").collect()
+    silver = read_table(spark, business.path, "delta").collect()
+    ledger = read_table(spark, report.ledger.path, "delta").collect()
+    cases = {c["case"]: c for c in yaml.safe_load(SIDECAR.read_text())["cases"]}
+
+    for case, rule in QUARANTINED.items():
+        (row,) = [q for q in quarantine if cases[case]["raw_contains"] in q["_raw"]]
+        assert row["_rule_ids"] == [rule], case
+        assert row["_reason"], case
+    for case in ("exact_duplicate_line", "duplicate_key_different_content"):
+        survivors = [r for r in silver if r["business_id"] == cases[case]["business_id"]]
+        assert len(survivors) == 1 and len(survivors[0]["_merged_ingest_ids"]) == 1, case
+        (loser,) = survivors[0]["_merged_ingest_ids"]
+        (entry,) = [r for r in ledger if r["ingest_id"] == loser]
+        assert entry["outcome"] == "all_deduplicated" and entry["deduplicated_rows"] == 1
+    original = [r for r in silver if r["business_id"] == "fx_biz_0007"]
+    assert original[0]["name"] != "Planted Duplicate Key Bistro"  # first by source ordinal
+    assert len(ledger) == 50 and len({r["ingest_id"] for r in ledger}) == 50
+
+
+def test_without_dedup_a_duplicate_key_fails_the_table_and_blocks_its_dependants(tmp_path):
+    from dma.service import open_service
+
+    spec = json.loads(DEV_SPEC.read_text())
+    business = spec["design"]["entities"][0]
+    business["dedup"] = None
+    child = json.loads(json.dumps(business))
+    child.update(name="business_status", primary_key=["business_id"], dedup={})
+    child["columns"] = [c for c in child["columns"] if c["name"] in ("business_id", "is_open")]
+    child["foreign_keys"] = [
+        {
+            "name": "fk_business",
+            "columns": ["business_id"],
+            "ref_entity": "business",
+            "ref_columns": ["business_id"],
+        }
+    ]
+    spec["design"]["entities"].append(child)
+    for n, source in ((1, "m-001"), (11, "m-011")):
+        m = json.loads(json.dumps(next(x for x in spec["mappings"] if x["mapping_id"] == source)))
+        m.update(
+            mapping_id=f"m-{100 + n}", target=m["target"].replace("business.", "business_status.")
+        )
+        spec["mappings"].append(m)
+    spec_path = tmp_path / "no_dedup.json"
+    spec_path.write_text(json.dumps(spec))
+
+    service = open_service(_config(tmp_path / "svc", dev_spec=spec_path), env_file=None)
+    migration, _, run = _run(service, FIXTURE)
+
+    assert run.status == "partially_published" and run.exit_code == 2, run.error
+    report = service.get_report(migration.migration_id, run.run_id)
+    assert report is not None
+    failed, blocked = report.tables["business"], report.tables["business_status"]
+    assert failed.status == "failed" and failed.path is None
+    assert failed.reason is not None and "primary_key_unique" in failed.reason
+    assert blocked.status == "blocked"
+    assert blocked.reason == "business did not publish; not processed: 50 records"
+    assert report.tables["bronze"].status == "published"
 
 
 def test_the_package_runs_standalone_from_another_folder_with_the_same_result(published, tmp_path):
@@ -144,7 +234,7 @@ def test_a_changed_source_file_stops_the_rebuild(published, tmp_path):
     code, report, _ = _rerun(package, tmp_path / "out", tmp_path, landing=None, sources=moved)
 
     assert code == 1 and report["status"] == "failed"
-    assert "source files changed since registration" in report["tables"]["bronze"]["error"]
+    assert "source files changed since registration" in report["tables"]["bronze"]["reason"]
 
 
 ODD_KEYS = {
@@ -184,6 +274,7 @@ def test_unusual_field_names_reach_the_right_columns(tmp_path):
         for n, (k, c) in enumerate(ODD_KEYS.items(), start=2)
     ]
     spec["source_dispositions"] = []
+    spec["rules"] = []
     spec_path = tmp_path / "odd_spec.json"
     spec_path.write_text(json.dumps(spec))
     record = {"business_id": "b1", **{k: f"v:{k}" for k in ODD_KEYS}}
