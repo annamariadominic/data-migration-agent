@@ -36,6 +36,7 @@ def hand_written_spec() -> dict:
                         {"name": "business_id", "type": "string", "nullable": False},
                         {"name": "stars", "type": "double"},
                         {"name": "is_open", "type": "boolean"},
+                        {"name": "city", "type": "string"},
                     ],
                 },
                 {

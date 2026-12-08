@@ -126,7 +126,7 @@ def test_the_canonical_json_round_trips_byte_for_byte(hand_written_spec):
     text = _load(hand_written_spec).to_json()
 
     assert MigrationSpec.from_json(text).to_json() == text
-    assert text.endswith("}\n")
+    assert text == json.dumps(json.loads(text), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     assert json.loads(text)["origin"] == "hand_written"
 
 
@@ -210,4 +210,50 @@ def test_a_spec_from_another_model_version_is_refused(hand_written_spec):
     hand_written_spec["model_version"] = 2
 
     with pytest.raises(ValidationError):
+        _load(hand_written_spec)
+
+
+@pytest.mark.unit
+def test_parent_version_starts_at_one(hand_written_spec):
+    hand_written_spec["parent_version"] = 0
+
+    with pytest.raises(ValidationError, match="parent_version"):
+        _load(hand_written_spec)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_floats_are_refused(hand_written_spec, value):
+    hand_written_spec["mappings"][2]["transform"][0]["values"] = [value]
+
+    with pytest.raises(ValidationError, match="finite"):
+        MigrationSpec.model_validate(hand_written_spec)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+def test_from_json_refuses_non_finite_tokens(hand_written_spec, token):
+    hand_written_spec["rules"][0]["params"] = {"min": "PLACEHOLDER"}
+    text = json.dumps(hand_written_spec).replace('"PLACEHOLDER"', token)
+
+    with pytest.raises(ValueError, match=token):
+        MigrationSpec.from_json(text)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("type_", ["decimal(10,2)", "decimal(38,38)", "array<decimal(1,0)>"])
+def test_valid_decimal_types_are_accepted(hand_written_spec, type_):
+    hand_written_spec["design"]["entities"][0]["columns"][1]["type"] = type_
+
+    _load(hand_written_spec)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "type_", ["decimal(0,0)", "decimal(2,3)", "decimal(39,2)", "array<decimal(0,0)>"]
+)
+def test_invalid_decimal_types_are_refused(hand_written_spec, type_):
+    hand_written_spec["design"]["entities"][0]["columns"][1]["type"] = type_
+
+    with pytest.raises(ValidationError, match="invalid decimal type"):
         _load(hand_written_spec)

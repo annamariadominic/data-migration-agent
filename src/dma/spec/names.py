@@ -26,6 +26,8 @@ _SIMPLE = (
     r"(?:string|boolean|tinyint|smallint|int|bigint|float|double|date|timestamp|decimal\(\d+,\d+\))"
 )
 _COLUMN_TYPE = re.compile(rf"{_SIMPLE}|array<{_SIMPLE}>")
+_DECIMAL = re.compile(r"decimal\((\d+),(\d+)\)")
+_MAX_DECIMAL_PRECISION = 38
 
 
 def _check_column_type(value: str) -> str:
@@ -34,6 +36,13 @@ def _check_column_type(value: str) -> str:
             f"unsupported column type {value!r}: use a Spark simple type, "
             "decimal(p,s) or array<simple>"
         )
+    if decimal := _DECIMAL.search(value):
+        precision, scale = int(decimal[1]), int(decimal[2])
+        if not 1 <= precision <= _MAX_DECIMAL_PRECISION or scale > precision:
+            raise ValueError(
+                f"invalid decimal type {value!r}: precision must be 1-{_MAX_DECIMAL_PRECISION} "
+                "and scale at most the precision"
+            )
     return value
 
 

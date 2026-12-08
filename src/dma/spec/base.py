@@ -9,6 +9,11 @@ Scalar = str | int | float | bool
 
 
 class StrictModel(BaseModel):
-    """Immutable, and refuses unknown keys, so a typo never passes silently."""
+    """Refuses unknown keys, so a typo never passes silently, and non-finite floats, which JSON
+    cannot hold. Fields cannot be reassigned, and collections are tuples; the free-form
+    `dict[str, JsonValue]` fields (`Mapping.evidence`, `QualityRule.params`) stay mutable dicts,
+    so treat them as read-only."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, populate_by_name=True, allow_inf_nan=False
+    )

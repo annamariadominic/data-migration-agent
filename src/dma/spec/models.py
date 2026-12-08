@@ -218,7 +218,7 @@ class ChangeLogEntry(StrictModel):
 class MigrationSpec(StrictModel):
     model_version: Literal[1] = MODEL_VERSION
     spec_version: int = Field(ge=1)
-    parent_version: int | None = None
+    parent_version: int | None = Field(default=None, ge=1)
     status: Literal["draft", "in_review", "approved", "superseded"] = "draft"
     origin: Literal["hand_written", "agent", "reference"]
     source: Source
@@ -237,11 +237,19 @@ class MigrationSpec(StrictModel):
 
     @classmethod
     def from_json(cls, text: str | bytes) -> MigrationSpec:
+        # Pydantic's JSON parser lets NaN and Infinity into free-form JSON fields; refuse them.
+        json.loads(text, parse_constant=_refuse_non_finite)
         return cls.model_validate_json(text)
 
     def to_json(self) -> str:
         data = self.model_dump(mode="json", by_alias=True)
-        return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        return (
+            json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n"
+        )
+
+
+def _refuse_non_finite(token: str) -> float:
+    raise ValueError(f"spec JSON holds {token}, which is not valid JSON")
 
 
 def _refuse_duplicates(field: str, values: Iterable[str]) -> None:
