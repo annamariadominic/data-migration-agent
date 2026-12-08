@@ -105,3 +105,82 @@ def test_the_yelp_guard_flags_each_kind_of_leak(tmp_path):
     flagged = {p.split(":")[0] for p in yelp_data_violations(repo, repo / "data")}
 
     assert flagged == set(files) - {"examples/fixtures/ok.jsonl"}
+
+
+UI = REPO_ROOT / "src" / "dma" / "ui"
+# The UI reaches the rest of dma only through the service and the spec models (ADR-0013).
+_UI_ALLOWED_DMA = ("dma.service", "dma.spec", "dma.ui")
+_UI_ALLOWED_THIRD_PARTY = {"streamlit"}
+
+
+def _imported_modules(path: Path) -> list[tuple[int, str]]:
+    modules = []
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Import):
+            modules += [(node.lineno, alias.name) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                modules.append((node.lineno, "<relative import>"))
+            elif node.module == "dma":
+                modules += [(node.lineno, f"dma.{alias.name}") for alias in node.names]
+            elif node.module:
+                modules.append((node.lineno, node.module))
+    return modules
+
+
+def _ui_import_allowed(module: str) -> bool:
+    root = module.split(".")[0]
+    if root == "dma":
+        return any(module == m or module.startswith(m + ".") for m in _UI_ALLOWED_DMA)
+    return root in _UI_ALLOWED_THIRD_PARTY or root in sys.stdlib_module_names
+
+
+@pytest.mark.unit
+def test_ui_imports_only_the_service_and_spec_modules():
+    files = sorted(UI.rglob("*.py"))
+    assert files, f"no UI modules under {UI}"
+    offenders = [
+        f"{path.relative_to(REPO_ROOT)}:{line} imports {module}"
+        for path in files
+        for line, module in _imported_modules(path)
+        if not _ui_import_allowed(module)
+    ]
+    assert not offenders, "\n".join(offenders)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("module", "allowed"),
+    [
+        ("dma.service", True),
+        ("dma.service.models", True),
+        ("dma.spec.model", True),
+        ("streamlit", True),
+        ("pathlib", True),
+        ("dma.workspace", False),
+        ("dma.runtime.reader", False),
+        ("dma.services", False),
+        ("pyspark.sql", False),
+        ("pandas", False),
+        ("<relative import>", False),
+    ],
+)
+def test_the_ui_import_rule(module, allowed):
+    assert _ui_import_allowed(module) is allowed
+
+
+@pytest.mark.unit
+def test_the_ui_process_does_not_load_spark():
+    """The service and spec modules must import without pyspark (ADR-0003: no JVM in the UI)."""
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, dma.service, dma.spec; "
+            "print(sorted({m.split('.')[0] for m in sys.modules} & {'pyspark', 'py4j', 'delta'}))",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert probe.stdout.strip() == "[]"
