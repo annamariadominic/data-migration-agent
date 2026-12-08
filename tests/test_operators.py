@@ -116,3 +116,16 @@ def test_to_boolean_default_and_custom_vocabularies(spark):
 def test_an_empty_vocabulary_is_empty_not_the_default(spark):
     only_true = lambda c: ops.to_boolean(c, ["yes"], [])  # noqa: E731
     assert _run(spark, ["yes", "no", "\tYES\n"], "string", only_true) == [True, None, True]
+
+
+@pytest.mark.unit
+def test_every_supported_rule_kind_has_a_runtime_expression_with_allow_null():
+    from dma.runtime import quality
+    from dma.spec.rules import RANGE_BOUNDS, SUPPORTED
+
+    functions = {"not_null": quality.not_null, "range": quality.in_range, "unique": quality.unique}
+    assert set(functions) == SUPPORTED
+    for kind, fn in functions.items():
+        params = inspect.signature(fn).parameters
+        assert "allow_null" in params, kind
+    assert set(RANGE_BOUNDS) <= set(inspect.signature(quality.in_range).parameters)

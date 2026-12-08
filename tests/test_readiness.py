@@ -244,26 +244,78 @@ def test_a_failed_design_validation_blocks_unless_overridden():
     assert _findings(spec=_spec(overridden)) == []
 
 
-def test_rules_and_foreign_keys_are_refused_until_they_are_built():
-    def ruled(d):
-        d["rules"] = [
-            {
-                "rule_id": "r-001",
-                "target": "business.business_id",
-                "kind": "not_null",
-                "severity": "quarantine",
-            }
-        ]
+def _rule(rule_id="r-001", target="business.stars", kind="range", **extra):
+    severity = extra.pop("severity", "quarantine")
+    return {"rule_id": rule_id, "target": target, "kind": kind, "severity": severity, **extra}
 
-    def keyed(d):
-        d["design"]["entities"][0]["foreign_keys"] = [
-            {
-                "name": "fk_self",
-                "columns": ["business_id"],
-                "ref_entity": "business",
-                "ref_columns": ["business_id"],
-            }
-        ]
 
-    _has(_findings(spec=_spec(ruled)), "quality rules are enforced from #9")
-    _has(_findings(spec=_spec(keyed)), "foreign keys are checked from #9")
+def _with_rules(*rules):
+    def edit(d):
+        d["rules"] = list(rules)
+
+    return _spec(edit)
+
+
+def test_supported_rules_with_valid_params_are_ready():
+    spec = _with_rules(
+        _rule("r-001", "business.business_id", "not_null"),
+        _rule("r-002", params={"min": 1, "max": 5.0}, allow_null=True),
+        _rule("r-003", "business.name", "unique", severity="warn"),
+    )
+    assert _findings(spec=spec) == []
+
+
+@pytest.mark.parametrize(
+    ("rule", "finding"),
+    [
+        (_rule(kind="regex"), "only not_null, range, unique rules run"),
+        (_rule(target="business.nope", kind="not_null"), "business.nope is not a column"),
+        (_rule(target="business", kind="not_null"), "business is not a column"),
+        (_rule(params={}), "range needs a min, a max or both"),
+        (_rule(params={"min": "1"}), "range min must be a number"),
+        (_rule(params={"min": 5, "max": 1}), "range min is above its max"),
+        (_rule(params={"low": 1}), "range takes min and max, not low"),
+        (_rule(target="business.name", params={"min": 1}), "range needs a numeric column"),
+        (_rule(kind="not_null", params={"x": 1}), "takes no params"),
+        (_rule(kind="unique"), "unique is judged on the whole table"),
+    ],
+)
+def test_rules_that_cannot_run_are_refused(rule, finding):
+    _has(_findings(spec=_with_rules(rule)), finding)
+
+
+def test_foreign_keys_need_known_entities_and_columns_and_no_cycle():
+    from dma.spec.models import Entity
+    from dma.spec.rules import build_order, foreign_key_findings
+
+    def entity(name, *fks):
+        return Entity.model_validate(
+            {
+                "name": name,
+                "grain": "one row per id",
+                "primary_key": ["id"],
+                "row_source": {"kind": "root"},
+                "columns": [{"name": "id", "type": "string"}, {"name": "ref", "type": "string"}],
+                "foreign_keys": [
+                    {"name": f"fk_{p}", "columns": [c], "ref_entity": p, "ref_columns": [rc]}
+                    for p, c, rc in fks
+                ],
+            }
+        )
+
+    good = [entity("child", ("parent", "ref", "id")), entity("parent")]
+    assert foreign_key_findings(good) == []
+    assert build_order(good) == ["parent", "child"]
+
+    assert "not an entity" in foreign_key_findings([entity("a", ("ghost", "ref", "id"))])[0]
+    assert (
+        "nope is not one of its columns"
+        in foreign_key_findings([entity("a", ("b", "nope", "id")), entity("b")])[0]
+    )
+    assert (
+        "b.nope does not exist"
+        in foreign_key_findings([entity("a", ("b", "ref", "nope")), entity("b")])[0]
+    )
+    cycle = [entity("a", ("b", "ref", "id")), entity("b", ("a", "ref", "id"))]
+    assert foreign_key_findings(cycle) == ["entities' foreign keys form a cycle"]
+    assert build_order(cycle) is None

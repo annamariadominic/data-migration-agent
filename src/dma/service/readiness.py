@@ -4,9 +4,10 @@ A minimal boundary, not the full design and mapping validator (#16, #19 widen it
 that the batch's contract is its own and agrees with the manifest, that the spec is pinned to
 that contract, and that every executable mapping can run: a known target filled once, source
 paths in the contract and an operator chain that type-checks to the column's type, and every
-key or non-nullable column filled. Features that later tickets build (explode entities, gold
-tables, quality rules, foreign keys) are refused rather than ignored. `nullable: false` is not
-yet enforced on values: the not_null rule arrives with the quality checks (#9).
+key or non-nullable column filled; quality rules of a kind that runs, with valid parameters;
+foreign keys between known entities, without cycles. Features that later tickets build
+(explode entities, gold tables, other rule kinds) are refused rather than ignored.
+`nullable: false` is enforced on values only by a declared `not_null` rule.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from dma.spec.fingerprint import schema_fingerprint
 from dma.spec.models import MigrationSpec, RootRowSource, executable_mappings
 from dma.spec.operators import chain_type
 from dma.spec.paths import ELEMENT, EXPLODED
+from dma.spec.rules import foreign_key_findings, rule_findings
 
 
 def readiness_findings(
@@ -86,13 +88,11 @@ def _design_findings(spec: MigrationSpec) -> list[str]:
         findings.append(
             "the design failed its data checks; re-run them, or record an override (ADR-0020)"
         )
-    if spec.rules:
-        findings.append("quality rules are enforced from #9 on; this spec declares some")
+    findings += rule_findings(spec)
+    findings += foreign_key_findings(design.entities)
     for entity in design.entities:
         if entity.name == "bronze":
             findings.append("entity bronze: that name is the bronze table's; rename the entity")
-        if entity.foreign_keys:
-            findings.append(f"entity {entity.name}: foreign keys are checked from #9 on")
         if not isinstance(entity.row_source, RootRowSource):
             findings.append(f"entity {entity.name}: explode entities are built from #18 on")
         columns = {c.name for c in entity.columns}
