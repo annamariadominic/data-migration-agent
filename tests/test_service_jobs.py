@@ -95,6 +95,14 @@ def test_a_second_job_is_refused_while_one_runs(service, migration, no_spawn):
     assert service.get_job(mid, first.job_id).status == "queued"
 
 
+def run_job_inline_for(service):
+    def run(_settings, mid, job_id):
+        service.run_job(mid, job_id)
+        return os.getpid()
+
+    return run
+
+
 def _runner_dies(service, mid, job_id):
     service.workspace.write_job_pid(mid, job_id, _dead_pid())
 
@@ -192,3 +200,70 @@ def test_a_detached_job_runs_in_its_own_process(service, migration):
     assert [d.statement for d in service.objective_drafts(done)] == ["Ratings by city"]
     assert done.pid not in (None, os.getpid())
     assert service.active_job(mid) is None
+
+
+def test_a_job_that_ended_is_never_marked_dead(service, migration, inline_jobs, monkeypatch):
+    """A runner writes its last status, then exits: a poll that read the job before the
+    write and checks the PID after the exit must keep the final status."""
+    mid, batch = migration([proposal("Ratings by city")])
+    job = service.start_frame_objective(mid, batch, "ratings")
+    assert job.status == "succeeded"
+    stale_snapshot = job.model_copy(update={"status": "running"}).model_dump(mode="json")
+    real_read = service.workspace.read_job
+    reads = iter([stale_snapshot])
+    monkeypatch.setattr(
+        service.workspace, "read_job", lambda m, j: next(reads, None) or real_read(m, j)
+    )
+    _runner_dies(service, mid, job.job_id)
+
+    polled = service.get_job(mid, job.job_id)
+
+    assert polled.status == "succeeded" and polled.result == job.result
+
+
+def test_listing_skips_a_job_removed_meanwhile(service, migration, inline_jobs, monkeypatch):
+    mid, batch = migration([proposal("One")])
+    kept = service.start_frame_objective(mid, batch, "one")
+    ids = service.workspace.list_job_ids(mid)
+    monkeypatch.setattr(
+        service.workspace, "list_job_ids", lambda _: [*ids, "20991231T235959Z-abcdef"]
+    )
+
+    assert [j.job_id for j in service.list_jobs(mid)] == [kept.job_id]
+
+
+def test_jobs_started_in_the_same_second_list_newest_first(service, migration, monkeypatch):
+    mid, batch = migration([proposal("One"), proposal("Two")])
+    monkeypatch.setattr(
+        "dma.service.jobs.new_job_id",
+        iter(["20261208T120000Z-ffffff", "20261208T120000Z-000000"]).__next__,
+    )
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", run_job_inline_for(service))
+    first = service.start_frame_objective(mid, batch, "one")
+    second = service.start_frame_objective(mid, batch, "two")
+
+    assert [j.job_id for j in service.list_jobs(mid)] == [second.job_id, first.job_id]
+
+
+def test_a_failure_after_the_lock_releases_it(service, migration, monkeypatch):
+    mid, batch = migration()
+
+    def broken(*_):
+        raise OSError("cannot start")
+
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", broken)
+    with pytest.raises(OSError):
+        service.start_frame_objective(mid, batch, "ratings")
+
+    (job,) = service.list_jobs(mid)
+    assert job.status == "failed" and "could not start" in job.error
+    assert service.workspace.read_lock(mid) is None
+
+
+def test_the_lock_is_released_only_by_its_job(service, migration, no_spawn):
+    mid, batch = migration()
+    job = service.start_frame_objective(mid, batch, "ratings")
+
+    service.workspace.remove_lock(mid, "20261208T120000Z-abcdef")
+
+    assert service.workspace.read_lock(mid) == job.job_id

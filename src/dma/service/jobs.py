@@ -64,9 +64,14 @@ def load(workspace: Workspace, migration_id: str, job_id: str) -> Job:
 
 
 def list_jobs(workspace: Workspace, migration_id: str) -> list[Job]:
-    """Every job of the migration, newest first (job ids start with a UTC timestamp)."""
-    ids = workspace.list_job_ids(migration_id)
-    return [load(workspace, migration_id, job_id) for job_id in reversed(ids)]
+    """Every job of the migration, newest first."""
+    jobs = []
+    for job_id in workspace.list_job_ids(migration_id):
+        try:
+            jobs.append(load(workspace, migration_id, job_id))
+        except JobNotFound:  # a refused start removed it after the listing
+            continue
+    return sorted(jobs, key=lambda job: job.created_at, reverse=True)
 
 
 def active(workspace: Workspace, migration_id: str) -> Job | None:
@@ -107,8 +112,8 @@ def start(service: Service, migration_id: str, kind: JobKind, params: dict[str, 
             f"migration {migration_id!r} already has a job running ({holder}); "
             "wait for it to finish"
         )
-    workspace.append_job_log(migration_id, job.job_id, f"{_now()} queued {kind}")
     try:
+        workspace.append_job_log(migration_id, job.job_id, f"{_now()} queued {kind}")
         pid = spawn_runner(service.settings, migration_id, job.job_id)
     except BaseException as exc:
         _finish(workspace, job, error=f"could not start the job: {exc}")
@@ -228,11 +233,19 @@ def _clear_stale_lock(workspace: Workspace, migration_id: str) -> None:
 
 
 def _died(workspace: Workspace, job: Job) -> Job:
-    workspace.append_job_log(job.migration_id, job.job_id, f"{_now()} {PROCESS_DIED}")
-    return _finish(workspace, job, error=PROCESS_DIED)
+    """Fail a job whose process is dead, unless it ended meanwhile: a runner writes its last
+    status before it exits, so a status read after its death is final."""
+    current = Job.model_validate(
+        workspace.read_job(job.migration_id, job.job_id) or job.model_dump()
+    )
+    if current.done:
+        workspace.remove_lock(job.migration_id, job.job_id)
+        return current
+    return _finish(workspace, current, error=PROCESS_DIED)
 
 
 def _finish(workspace: Workspace, job: Job, *, error: str | None = None, result: Any = None) -> Job:
+    """Write the job's last status, then release its lock, even when logging fails."""
     done = job.model_copy(
         update={
             "status": "failed" if error is not None else "succeeded",
@@ -241,10 +254,12 @@ def _finish(workspace: Workspace, job: Job, *, error: str | None = None, result:
             "result": result,
         }
     )
-    _write(workspace, done)
-    outcome = f"failed: {error}" if error is not None else "succeeded"
-    workspace.append_job_log(job.migration_id, job.job_id, f"{_now()} {outcome}")
-    workspace.remove_lock(job.migration_id, job.job_id)
+    try:
+        _write(workspace, done)
+        outcome = f"failed: {error}" if error is not None else "succeeded"
+        workspace.append_job_log(job.migration_id, job.job_id, f"{_now()} {outcome}")
+    finally:
+        workspace.remove_lock(job.migration_id, job.job_id)
     return done
 
 
