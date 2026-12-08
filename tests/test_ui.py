@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from dma.service import Upload
 from dma.ui.navigation import PAGES
 
 pytestmark = pytest.mark.unit
@@ -53,7 +54,10 @@ def test_migrations_is_the_start_page_and_starts_empty(app):
     assert "No migrations yet." in _texts(app)
 
 
-@pytest.mark.parametrize("path", [p for p, _, _ in PAGES[1:]])
+BUILT = {"pages/migrations.py", "pages/source_profile.py"}
+
+
+@pytest.mark.parametrize("path", [p for p, _, _ in PAGES if p not in BUILT])
 def test_unbuilt_pages_say_so(app, path):
     app.switch_page(path).run()
     assert not app.exception
@@ -126,3 +130,71 @@ def test_a_failed_batch_leaves_no_migration(app, service):
     app.button(key="create").click().run()
     assert "appears twice" in app.error[0].value
     assert service.list_migrations() == []
+
+
+def _register_with_contract(service, monkeypatch, data, fields):
+    import json
+
+    def infer(landing, out, batch_id):
+        contract = {
+            "batch_id": batch_id,
+            "spark_schema": {"type": "struct", "fields": []},
+            "fields": [{"path": p, "type": t, "all_null": n} for p, t, n in fields],
+            "schema_fingerprint": "f" * 16,
+            "parseable_records": 0,
+            "parse_error_records": 0,
+        }
+        out.write_text(json.dumps(contract))
+
+    monkeypatch.setattr("dma.service.batches.run_infer_schema", infer)
+    m = service.create_migration("profile me")
+    batch = service.register_uploads(m.migration_id, [Upload(name="a.jsonl", data=data)])
+    return m, batch
+
+
+def test_source_and_profile_without_migrations(app):
+    app.switch_page("pages/source_profile.py").run()
+    assert not app.exception
+    assert app.title[0].value == "Source & Profile"
+    assert "No migrations yet" in _texts(app)
+
+
+def test_source_and_profile_without_a_batch(app, service):
+    service.create_migration("empty")
+    app.switch_page("pages/source_profile.py").run()
+    assert not app.exception
+    assert "no batches yet" in _texts(app)
+
+
+def test_source_and_profile_shows_paths_nulls_embedded_strings_and_keys(app, service, monkeypatch):
+    data = (
+        b'{"id": "a", "attrs": "{\'wifi\': True}", "note": null}\n'
+        b'{"id": "b", "attrs": "{\'lot\': False}", "note": null}\n'
+        b"bad\n"
+    )
+    fields = [("attrs", "string", False), ("id", "string", False), ("note", "string", True)]
+    m, batch = _register_with_contract(service, monkeypatch, data, fields)
+
+    app.switch_page("pages/source_profile.py").run()
+
+    assert not app.exception and not app.error
+    texts = _texts(app)
+    profile = service.get_profile(m.migration_id, batch.batch_id)
+    assert profile.profile_id in texts and "f" * 16 in texts
+    paths = app.dataframe[0].value
+    rows = {r["path"]: r for r in paths.to_dict("records")}
+    assert list(rows) == ["attrs", "id", "note"]
+    assert rows["note"]["null rate"] == 1.0 and rows["note"]["all null"]
+    assert rows["attrs"]["embedded"] == "python_literal"
+    assert "attrs" in texts and "lot, wifi" in texts  # the embedded strings section
+    assert "`id`" in texts  # the candidate keys section
+
+
+def test_source_and_profile_reports_a_missing_contract(app, service, monkeypatch):
+    m, batch = _register_with_contract(
+        service, monkeypatch, b'{"a": 1}\n', [("a", "bigint", False)]
+    )
+    (service.workspace.batch_dir(m.migration_id, batch.batch_id) / "contract.json").unlink()
+    app.switch_page("pages/source_profile.py").run()
+    assert not app.exception
+    assert "no source contract" in app.error[0].value
