@@ -1,4 +1,4 @@
-"""E2E: a hand-written spec becomes a standalone package that publishes bronze and silver (#8).
+"""E2E: a hand-written spec becomes a standalone package that publishes bronze, silver and gold.
 
 One service run on the Yelp-like fixture is shared by the module; the other tests run its
 generated package again by hand, as a user would, with a changed config.
@@ -155,6 +155,40 @@ def test_the_planted_cases_end_where_the_sidecar_says(published, spark):
     assert len(ledger) == 50 and len({r["ingest_id"] for r in ledger}) == 50
 
 
+def test_gold_aggregates_the_published_silver_and_passes_its_fail_rules(published, spark):
+    from dma.runtime.io import read_table
+
+    service, migration, _, run = published
+    report = service.get_report(migration.migration_id, run.run_id)
+    assert report is not None
+    gold = report.tables["open_business_by_state"]
+    assert (gold.layer, gold.status) == ("gold", "published"), gold.reason
+    assert {r.rule_id: r.failed for r in gold.rules} == {"grain_unique": 0, "control_total": 0}
+
+    # recomputed by hand from the published silver rows
+    silver = read_table(spark, report.tables["business"].path, "delta").collect()
+    open_rows = [r for r in silver if r["is_open"] is True]
+    expected = {}
+    for r in open_rows:
+        e = expected.setdefault(r["state"], {"businesses": 0, "reviews": [], "stars": []})
+        e["businesses"] += 1
+        e["reviews"].append(r["review_count"])
+        e["stars"].append(r["stars"])
+    rows = read_table(spark, gold.path, "delta").collect()
+    assert (gold.input, gold.filtered, gold.loaded) == (44, len(open_rows), len(expected))
+    assert gold.row_count == len(expected) and len(rows) == len(expected)
+    assert sum(r["businesses"] for r in rows) == len(open_rows)  # the control total
+    for r in rows:
+        e = expected[r["state"]]
+        reviews = [v for v in e["reviews"] if v is not None]
+        stars = [v for v in e["stars"] if v is not None]
+        assert r["businesses"] == e["businesses"]
+        assert r["total_reviews"] == (sum(reviews) if reviews else None)
+        assert r["avg_stars"] == pytest.approx(sum(stars) / len(stars) if stars else None)
+        assert r["_run_id"] == run.run_id
+    assert set(rows[0].asDict()) == {"state", "businesses", "total_reviews", "avg_stars", "_run_id"}
+
+
 def test_without_dedup_a_duplicate_key_fails_the_table_and_blocks_its_dependants(tmp_path):
     from dma.service import open_service
 
@@ -194,6 +228,9 @@ def test_without_dedup_a_duplicate_key_fails_the_table_and_blocks_its_dependants
     assert failed.reason is not None and "primary_key_unique" in failed.reason
     assert blocked.status == "blocked"
     assert blocked.reason == "business did not publish; not processed: 50 records"
+    gold = report.tables["open_business_by_state"]
+    assert (gold.layer, gold.status) == ("gold", "blocked")
+    assert gold.reason == "business did not publish; not processed"
     assert report.tables["bronze"].status == "published"
 
 
