@@ -6,13 +6,16 @@ fallback when no matching landing exists. Both paths produce identical ids.
 
 `json.loads` is the only authority for `_parse_error`: a line that fails to parse, or parses to
 something other than a JSON object, keeps its raw text and gets an error message instead of a
-record hash.
+record hash. So does a line Spark would read differently from Python: an object with a duplicate
+key (Python keeps the last, Spark both), or a non-finite number (`NaN`, `Infinity`, or a float
+such as `1e400` that overflows).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,13 +79,44 @@ def read_jsonl(files: Sequence[SourceFile], source_id: str) -> Iterator[dict]:
                 ordinal += 1
 
 
+class _Rejected(ValueError):
+    """Valid JSON syntax that this reader does not accept as a record."""
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
+    keys: set[str] = set()
+    for key, _ in pairs:
+        if key in keys:
+            raise _Rejected(f"duplicate key {key!r}")
+        keys.add(key)
+    return dict(pairs)
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise _Rejected(f"non-finite number {text}")
+    return value
+
+
+def _no_constant(name: str) -> float:
+    raise _Rejected(f"non-finite number {name}")
+
+
 def _parse(raw_bytes: bytes) -> tuple[str, str | None, str | None]:
     try:
         raw = raw_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
         return raw_bytes.decode("utf-8", errors="replace"), None, f"invalid UTF-8: {exc.reason}"
     try:
-        value = json.loads(raw)
+        value = json.loads(
+            raw,
+            object_pairs_hook=_unique_keys,
+            parse_float=_finite_float,
+            parse_constant=_no_constant,
+        )
+    except _Rejected as exc:
+        return raw, None, str(exc)
     except json.JSONDecodeError as exc:
         return raw, None, f"invalid JSON: {exc.msg} at column {exc.colno}"
     if not isinstance(value, dict):
