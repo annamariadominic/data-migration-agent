@@ -65,9 +65,13 @@ if maps:
         ]
     )
     event = st.dataframe(
-        table, hide_index=True, on_select="rerun", selection_mode="single-row", key="map_table"
+        table,
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+        key=state.table_key("map_table"),
     )
-    sel = event.selection.rows
+    sel = [i for i in event.selection.rows if i < len(maps)]
 else:
     sel = []
 
@@ -173,10 +177,17 @@ with st.container(border=True):
                 editing.update(record)
             else:
                 maps.append({"_uid": core.new_uid(), **record})
-            state.save(f"Saved {record['id']}")
+            saved = state.save()
             state.clear(f"m_{u}_")
+            state.reset_table("map_table")
+            if saved:
+                state.done(f"Saved {record['id']}")
             st.rerun()
     if editing and b2.button("Delete", icon=":material/delete:", key=f"m_{u}_del"):
-        maps.remove(editing)
-        state.save(f"Deleted {editing['id']}")
+        draft["mappings"] = [m for m in maps if m["_uid"] != u]
+        saved = state.save()
+        state.clear(f"m_{u}_")
+        state.reset_table("map_table")
+        if saved:
+            state.done(f"Deleted {editing['id']}")
         st.rerun()

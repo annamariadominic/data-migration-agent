@@ -4,7 +4,7 @@ import state
 import streamlit as st
 from pydantic import ValidationError
 
-from dma.spec.gold import GoldTable
+from dma.spec.gold import GoldTable, validate_gold
 from dma.spec.models import Entity
 
 st.title("Reference design")
@@ -49,7 +49,10 @@ def _list(value) -> list:
 
 
 def _str(value) -> str:
-    return "" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value)
+    """A cell's text; empty for a blank cell (None, NaN or pandas' NA)."""
+    if value is None or (not isinstance(value, list | tuple) and pd.isna(value)):
+        return ""
+    return str(value).strip()
 
 
 notes = st.text_area(
@@ -60,7 +63,9 @@ notes = st.text_area(
 )
 if notes != design.get("notes", ""):
     design["notes"] = notes
-    state.save()
+    if state.save():
+        state.done("Saved design notes")
+    st.rerun()
 
 tab = st.segmented_control(
     "Edit", ["Silver entities", "Gold tables"], default="Silver entities", key="design_tab"
@@ -70,22 +75,28 @@ tab = st.segmented_control(
 
 if tab == "Silver entities":
     ents = design["entities"]
-    labels = {e["_uid"]: e["name"] or "(unnamed)" for e in ents}
+    labels = state.labels(ents)
+    options = ["__new__", *labels]
+    state.selection("ent_choice", options)
     choice = st.selectbox(
         "Entity",
-        ["__new__", *labels],
+        options,
         key="ent_choice",
         format_func=lambda u: "+ New entity" if u == "__new__" else labels[u],
-        index=1 if ents else 0,
     )
     if choice == "__new__":
-        with st.form("new_entity", border=True):
-            name = st.text_input("Name (snake_case)")
+        with st.form("new_entity", border=True, clear_on_submit=True):
+            name = st.text_input("Name (snake_case)").strip()
             if st.form_submit_button("Create entity", icon=":material/add:"):
+                problem = state.name_problem(name, [e["name"] for e in ents])
+                if problem:
+                    st.error(f"Not created: {problem}.")
+                    st.stop()
+                uid = core.new_uid()
                 ents.append(
                     {
-                        "_uid": core.new_uid(),
-                        "name": name.strip(),
+                        "_uid": uid,
+                        "name": name,
                         "description": "",
                         "row_source": {"kind": "root"},
                         "grain": "",
@@ -94,7 +105,9 @@ if tab == "Silver entities":
                         "columns": [],
                     }
                 )
-                state.save(f"Created {name}")
+                if state.save():
+                    state.select_next("ent_choice", uid)
+                    state.done(f"Created entity {name}")
                 st.rerun()
         st.stop()
 
@@ -283,6 +296,10 @@ if tab == "Silver entities":
 
         b1, b2, _ = st.columns([1, 1, 4])
         if b1.button("Save entity", type="primary", icon=":material/save:", key=f"{u}_save"):
+            problem = state.name_problem(name.strip(), [e["name"] for e in ents if e["_uid"] != u])
+            if problem:
+                st.error(f"Not saved: {problem}.")
+                st.stop()
             row_source = (
                 {"kind": "root"}
                 if kind != "explode"
@@ -331,18 +348,21 @@ if tab == "Silver entities":
                 ent["dedup"] = {"keys": dedup_keys, "keep": "first_by_src_ordinal"}
             else:
                 ent.pop("dedup", None)
-            state.save(f"Saved {ent['name']}")
+            if not state.save():
+                st.rerun()
             try:
                 Entity.model_validate(core.strip_uids(ent))
-                st.success("Saved; the entity validates.")
+                state.done(f"Saved {ent['name']}; it validates.")
             except ValidationError as e:
-                st.warning(
-                    "Saved, but the entity does not validate yet:\n\n"
-                    + "\n".join(f"- {m}" for m in core._errors(e))
+                state.done(
+                    f"Saved {ent['name']}, but it does not validate yet:\n\n"
+                    + "\n".join(f"- {m}" for m in core._errors(e)),
+                    kind="warning",
                 )
         if b2.button("Delete entity", icon=":material/delete:", key=f"{u}_del"):
-            ents.remove(ent)
-            state.save(f"Deleted {ent['name']}")
+            design["entities"] = [e for e in ents if e["_uid"] != u]
+            if state.save():
+                state.done(f"Deleted entity {ent['name']}")
             st.rerun()
 
     with st.expander("All entities (summary)"):
@@ -366,22 +386,28 @@ else:
     golds = design["gold"]
     ent_names = [e["name"] for e in design["entities"]]
     refs = state.column_refs()
-    labels = {g["_uid"]: g["name"] or "(unnamed)" for g in golds}
+    labels = state.labels(golds)
+    options = ["__new__", *labels]
+    state.selection("gold_choice", options)
     choice = st.selectbox(
         "Gold table",
-        ["__new__", *labels],
+        options,
         key="gold_choice",
         format_func=lambda u: "+ New gold table" if u == "__new__" else labels[u],
-        index=1 if golds else 0,
     )
     if choice == "__new__":
-        with st.form("new_gold"):
-            name = st.text_input("Name (snake_case)")
+        with st.form("new_gold", clear_on_submit=True):
+            name = st.text_input("Name (snake_case)").strip()
             if st.form_submit_button("Create gold table", icon=":material/add:"):
+                problem = state.name_problem(name, state.table_names())
+                if problem:
+                    st.error(f"Not created: {problem}.")
+                    st.stop()
+                uid = core.new_uid()
                 golds.append(
                     {
-                        "_uid": core.new_uid(),
-                        "name": name.strip(),
+                        "_uid": uid,
+                        "name": name,
                         "description": "",
                         "serves_questions": [],
                         "source": ent_names[0] if ent_names else "",
@@ -390,7 +416,9 @@ else:
                         "measures": [],
                     }
                 )
-                state.save(f"Created {name}")
+                if state.save():
+                    state.select_next("gold_choice", uid)
+                    state.done(f"Created gold table {name}")
                 st.rerun()
         st.stop()
 
@@ -522,6 +550,12 @@ else:
 
         b1, b2, _ = st.columns([1, 1, 4])
         if b1.button("Save gold table", type="primary", icon=":material/save:", key=f"{u}_save"):
+            problem = state.name_problem(
+                name.strip(), [t for t in state.table_names() if t != g["name"]]
+            )
+            if problem:
+                st.error(f"Not saved: {problem}.")
+                st.stop()
             g.update(
                 {
                     "name": name.strip(),
@@ -564,25 +598,21 @@ else:
                 g["join"] = join
             else:
                 g.pop("join", None)
-            state.save(f"Saved {g['name']}")
+            if not state.save():
+                st.rerun()
             try:
-                table = GoldTable.model_validate(core.strip_uids(g))
-                from dma.spec.gold import validate_gold
-
-                problems = validate_gold(table)
-                if problems:
-                    st.warning(
-                        "Saved; outside the current tier:\n\n"
-                        + "\n".join(f"- {p}" for p in problems)
-                    )
-                else:
-                    st.success("Saved; the gold table validates.")
+                problems = validate_gold(GoldTable.model_validate(core.strip_uids(g)))
             except ValidationError as e:
-                st.warning(
-                    "Saved, but it does not validate yet:\n\n"
-                    + "\n".join(f"- {m}" for m in core._errors(e))
+                problems = core._errors(e)
+            if problems:
+                state.done(
+                    f"Saved {g['name']}, but it does not validate yet:\n\n"
+                    + "\n".join(f"- {p}" for p in problems),
+                    kind="warning",
                 )
+            state.done(f"Saved {g['name']}; it validates.")
         if b2.button("Delete gold table", icon=":material/delete:", key=f"{u}_del"):
-            golds.remove(g)
-            state.save(f"Deleted {g['name']}")
+            design["gold"] = [x for x in golds if x["_uid"] != u]
+            if state.save():
+                state.done(f"Deleted gold table {g['name']}")
             st.rerun()

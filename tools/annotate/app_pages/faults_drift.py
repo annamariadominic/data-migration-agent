@@ -53,7 +53,9 @@ if tab == "Faults":
     )
     if seed != faults["seed"]:
         faults["seed"] = int(seed)
-        state.save()
+        if state.save():
+            state.done("Saved seed")
+        st.rerun()
     covered = {f["category"] for f in faults["faults"]}
     st.markdown(
         " · ".join(
@@ -89,9 +91,9 @@ if tab == "Faults":
             hide_index=True,
             on_select="rerun",
             selection_mode="single-row",
-            key="f_table",
+            key=state.table_key("f_table"),
         )
-        sel = ev.selection.rows
+        sel = [i for i in ev.selection.rows if i < len(faults["faults"])]
     cur = faults["faults"][sel[0]] if sel else None
     u = cur["_uid"] if cur else "new"
     c = cur or {
@@ -190,12 +192,19 @@ if tab == "Faults":
                 cur.update(entry)
             else:
                 faults["faults"].append({"_uid": core.new_uid(), **entry})
-            state.save(f"Saved {entry['id']}")
+            saved = state.save()
             state.clear(f"f_{u}_")
+            state.reset_table("f_table")
+            if saved:
+                state.done(f"Saved {entry['id']}")
             st.rerun()
         if cur and s2.button("Delete", icon=":material/delete:", key=f"f_{u}_del"):
-            faults["faults"].remove(cur)
-            state.save(f"Deleted {cur['id']}")
+            faults["faults"] = [f for f in faults["faults"] if f["_uid"] != u]
+            saved = state.save()
+            state.clear(f"f_{u}_")
+            state.reset_table("f_table")
+            if saved:
+                state.done(f"Deleted {cur['id']}")
             st.rerun()
 
 # --- Drift ------------------------------------------------------------------------------------
@@ -246,9 +255,9 @@ else:
             hide_index=True,
             on_select="rerun",
             selection_mode="single-row",
-            key="d_table",
+            key=state.table_key("d_table"),
         )
-        sel = ev.selection.rows
+        sel = [i for i in ev.selection.rows if i < len(scen)]
     cur = scen[sel[0]] if sel else None
     u = cur["_uid"] if cur else "new"
     c = cur or {
@@ -389,10 +398,17 @@ else:
                 cur.update(entry)
             else:
                 scen.append({"_uid": core.new_uid(), **entry})
-            state.save(f"Saved {entry['id']}")
+            saved = state.save()
             state.clear(f"d_{u}_")
+            state.reset_table("d_table")
+            if saved:
+                state.done(f"Saved {entry['id']}")
             st.rerun()
         if cur and s2.button("Delete", icon=":material/delete:", key=f"d_{u}_del"):
-            scen.remove(cur)
-            state.save(f"Deleted {cur['id']}")
+            draft["drift"] = [x for x in scen if x["_uid"] != u]
+            saved = state.save()
+            state.clear(f"d_{u}_")
+            state.reset_table("d_table")
+            if saved:
+                state.done(f"Deleted {cur['id']}")
             st.rerun()

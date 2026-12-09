@@ -57,6 +57,7 @@ if records:
                 "position": r["occurrence"]["position"],
                 "case": r["case"],
                 "rows": sum(len(v) for v in r["expected"].values()),
+                "status": "incomplete" if r.get("_problems") else "complete",
             }
             for r in records
         ]
@@ -66,10 +67,11 @@ if records:
         hide_index=True,
         on_select="rerun",
         selection_mode="single-row",
-        key=f"g_{which}_labelled",
+        key=state.table_key(f"g_{which}_labelled"),
     )
-    if ev.selection.rows:
-        st.session_state[f"g_{which}_pos"] = records[ev.selection.rows[0]]["occurrence"]["position"]
+    rows_sel = [i for i in ev.selection.rows if i < len(records)]
+    if rows_sel:
+        st.session_state[f"g_{which}_pos"] = records[rows_sel[0]]["occurrence"]["position"]
 
 pos = st.session_state.get(f"g_{which}_pos")
 if pos is None:
@@ -81,12 +83,21 @@ if pos is None:
             st.rerun()
     st.stop()
 
+if pos not in by_pos:  # a position from another source or an old session
+    del st.session_state[f"g_{which}_pos"]
+    st.rerun()
 record = by_pos[pos]
 existing = next((r for r in records if r["occurrence"]["position"] == pos), None)
 st.subheader(f"Labelling {pos}" + (" (saved)" if existing else ""))
 if st.button("Back to the record list", icon=":material/arrow_back:"):
     del st.session_state[f"g_{which}_pos"]
+    state.reset_table(f"g_{which}_labelled")
     st.rerun()
+if existing and existing.get("_problems"):
+    st.warning(
+        "Saved as incomplete; export lists it until these are fixed:\n\n"
+        + "\n".join(f"- {p}" for p in existing["_problems"])
+    )
 browse.show_record(record, src)
 
 u = f"g_{which}_{pos}"
@@ -113,7 +124,9 @@ for ent in entities:
                 + (json.dumps(vals[0], ensure_ascii=False)[:300] if vals else "(missing)")
             )
         st.caption("Types: " + ", ".join(f"{c['name']} {c['type']}" for c in ent["columns"]))
-        if existing and ent["name"] in existing["expected"]:
+        if existing and ent["name"] in existing.get("_cells", {}):
+            rows = existing["_cells"][ent["name"]]
+        elif existing and ent["name"] in existing["expected"]:
             rows = [
                 {
                     "disposition": r["disposition"],
@@ -131,7 +144,7 @@ for ent in entities:
         df = pd.DataFrame(
             {
                 "disposition": pd.Series([r["disposition"] for r in rows], dtype="string"),
-                **{c: pd.Series([r[c] for r in rows], dtype="string") for c in cols},
+                **{c: pd.Series([r.get(c, "") for r in rows], dtype="string") for c in cols},
             }
         )
         df = st.session_state.get(f"{u}_work", {}).get(ent["name"], df)
@@ -159,10 +172,14 @@ if b2.button("Mark blank cells as * (don't care)", icon=":material/asterisk:"):
     st.rerun()
 
 if b1.button("Save record", type="primary", icon=":material/save:"):
-    problems, expected = [], {}
+    problems, expected, cells = [], {}, {}
     for ent in entities:
         types = {c["name"]: c["type"] for c in ent["columns"]}
         out_rows = []
+        cells[ent["name"]] = [
+            {k: ("" if pd.isna(v) else str(v)) for k, v in row.items()}
+            for _, row in edited[ent["name"]].iterrows()
+        ]
         for i, row in edited[ent["name"]].iterrows():
             values = {}
             for col, typ in types.items():
@@ -178,25 +195,35 @@ if b1.button("Save record", type="primary", icon=":material/save:"):
         expected[ent["name"]] = out_rows
     if not case.strip():
         problems.append("case: say which edge case the record covers")
-    if problems:
-        st.error("Not saved:\n\n" + "\n".join(f"- {p}" for p in problems))
+    # Saved either way: cells are kept as typed, and an incomplete record is listed as such.
+    entry = {
+        "occurrence": {"file_sha256": src.sha256, "position": pos},
+        "record_hash": record.record_hash,
+        "case": case.strip(),
+        "expected": expected,
+        "_cells": cells,
+        "_problems": problems,
+    }
+    if existing:
+        existing.update(entry)
     else:
-        entry = {
-            "occurrence": {"file_sha256": src.sha256, "position": pos},
-            "record_hash": record.record_hash,
-            "case": case.strip(),
-            "expected": expected,
-        }
-        if existing:
-            existing.update(entry)
-        else:
-            records.append({"_uid": core.new_uid(), **entry})
-        records.sort(key=lambda r: r["occurrence"]["position"])
-        state.save(f"Saved {pos}")
-        st.success(f"Saved {pos}.")
+        records.append({"_uid": core.new_uid(), **entry})
+    records.sort(key=lambda r: r["occurrence"]["position"])
+    saved = state.save()
+    st.session_state.pop(f"{u}_work", None)
+    st.session_state[f"{u}_rev"] = st.session_state.get(f"{u}_rev", 0) + 1
+    state.reset_table(f"g_{which}_labelled")
+    if saved:
+        state.done(
+            f"Saved {pos}" + (f" as incomplete ({len(problems)} problem(s))" if problems else "")
+        )
+    st.rerun()
 
 if existing and b3.button("Delete label", icon=":material/delete:"):
-    records.remove(existing)
-    state.save(f"Deleted {pos}")
+    draft["golden"][which] = [r for r in records if r["occurrence"]["position"] != pos]
+    saved = state.save()
     del st.session_state[f"g_{which}_pos"]
+    state.reset_table(f"g_{which}_labelled")
+    if saved:
+        state.done(f"Deleted the label of {pos}")
     st.rerun()
