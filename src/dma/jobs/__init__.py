@@ -1,1 +1,2 @@
-"""Spark jobs the app runs as short-lived subprocesses (ADR-0003). Only these load pyspark."""
+"""Subprocesses the app starts: Spark jobs (ADR-0003; only these load pyspark) and the
+detached job runner (ADR-0013)."""

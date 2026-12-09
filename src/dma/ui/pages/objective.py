@@ -67,6 +67,40 @@ if not batches:
     st.caption("This migration has no batches yet. L1 frames the objective from a profile.")
     st.stop()
 by_id = {b.batch_id: b for b in batches}
+
+
+def _drafts_key(migration_id: str, batch: str) -> str:
+    return f"objective_drafts:{migration_id}:{batch}"
+
+
+def _generation_key(drafts_key: str) -> str:
+    return f"{drafts_key}:generation"
+
+
+# L1 runs as a detached job (ADR-0013), so it survives reruns and reloads: the page polls it.
+# A job someone else started (another tab, `dma objective frame --detach`) is followed too,
+# with its own batch selected, so its drafts show where they belong.
+job_key = f"objective_job:{migration_id}"
+error_key = f"objective_job_error:{migration_id}"
+framed_batch_key = f"objective_framed_batch:{migration_id}"  # set when a job ends
+show_batch = st.session_state.pop(framed_batch_key, None)
+active = service.active_job(migration_id)
+if active is not None and active.kind == "frame_objective":
+    st.session_state[job_key] = active.job_id
+    show_batch = active.params["batch_id"]
+# A framing that ended while no page followed it (a reload, a closed tab): once per session,
+# its drafts come back from the job's record, unless an objective was confirmed since.
+recovered_key = f"objective_recovered:{migration_id}"
+if active is None and recovered_key not in st.session_state:
+    st.session_state[recovered_key] = True
+    finished = service.unconfirmed_framing(migration_id)
+    if finished is not None:
+        finished_key = _drafts_key(migration_id, finished.params["batch_id"])
+        if finished_key not in st.session_state:
+            st.session_state[finished_key] = service.objective_drafts(finished)
+            show_batch = finished.params["batch_id"]
+if show_batch in by_id:
+    st.session_state["batch"] = show_batch
 batch_id = st.selectbox(
     "Batch to profile",
     list(by_id),
@@ -81,17 +115,45 @@ text = st.text_area(
     key=f"objective_text_{migration_id}",
     help="Leave empty and L1 proposes three candidates to pick from.",
 )
-drafts_key = f"objective_drafts:{migration_id}:{batch_id}"
-generation_key = f"{drafts_key}:generation"
-if st.button("Frame objective", key="frame", type="primary"):
-    try:
-        with st.spinner("Framing the objective (L1)..."):
-            st.session_state[drafts_key] = service.frame_objective(migration_id, batch_id, text)
+
+
+drafts_key = _drafts_key(migration_id, batch_id)
+generation_key = _generation_key(drafts_key)
+
+
+@st.fragment(run_every=2)
+def _poll(migration_id: str, job_id: str) -> None:
+    job = service.get_job(migration_id, job_id)
+    if not job.done:
+        st.info(f"Framing the objective (L1) as job {job.job_id}: {job.status}...")
+        return
+    st.session_state.pop(job_key, None)
+    st.session_state[framed_batch_key] = job.params["batch_id"]
+    framed_key = _drafts_key(migration_id, job.params["batch_id"])
+    if job.status == "succeeded":
+        st.session_state[framed_key] = service.objective_drafts(job)
         # New editor widgets for every framing, so edits to the last proposal never carry over.
-        st.session_state[generation_key] = st.session_state.get(generation_key, 0) + 1
+        generation = _generation_key(framed_key)
+        st.session_state[generation] = st.session_state.get(generation, 0) + 1
+    else:
+        st.session_state.pop(framed_key, None)
+        st.session_state[error_key] = job.error
+    st.rerun()
+
+
+if st.button("Frame objective", key="frame", type="primary", disabled=job_key in st.session_state):
+    try:
+        job = service.start_frame_objective(migration_id, batch_id, text)
     except ServiceError as error:
-        st.session_state.pop(drafts_key, None)
         st.error(str(error))
+    else:
+        st.session_state[job_key] = job.job_id
+        st.rerun()  # draw the page again with the button disabled while the job runs
+if error := st.session_state.pop(error_key, None):
+    st.error(error)
+if job_key in st.session_state:
+    _poll(migration_id, st.session_state[job_key])
+    st.stop()
 
 drafts: tuple[ObjectiveDraft, ...] = st.session_state.get(drafts_key) or ()
 if not drafts:

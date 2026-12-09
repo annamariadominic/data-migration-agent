@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -419,7 +420,7 @@ def _objective_proposal(statement):
 
 
 @pytest.fixture
-def framed(service, monkeypatch):
+def framed(service, monkeypatch, inline_jobs):
     """A migration with a profiled batch, and L1 answering from a script."""
     from dma.llm import ScriptedTransport
 
@@ -485,6 +486,35 @@ def test_candidate_labels_never_render_llm_text_as_markdown(app, framed):
         "Candidate 3",
     ]
     assert "evil.example" not in " ".join(e.value for e in app.markdown)
+
+
+def _fresh_session():
+    """A new browser session on the app: nothing carried over in session state."""
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.run()
+    return at.switch_page("pages/objective.py").run()
+
+
+def test_a_framing_that_ended_unwatched_is_recovered_without_calling_l1(app, service, framed):
+    m, batch, transport = framed([_objective_proposal("Ratings by city")], objective="ratings")
+    job = service.start_frame_objective(m.migration_id, batch.batch_id, "ratings")
+    assert job.status == "succeeded"  # it ended before any page followed it
+    calls = len(transport.requests)
+
+    page = _fresh_session()
+
+    assert not page.exception and not page.error
+    assert page.selectbox(key="batch").value == batch.batch_id
+    assert _editor(page.text_area, "Statement").value == "Ratings by city"
+    assert len(transport.requests) == calls
+    page.button(key="confirm").click().run()
+    assert service.get_objective(m.migration_id).statement == "Ratings by city"
+
+    again = _fresh_session()  # confirmed drafts never come back
+
+    assert not again.exception
+    assert not [w for w in again.text_area if w.label.startswith("Statement")]
+    assert again.subheader[0].value == "Confirmed objective v001"
 
 
 def test_objective_page_without_migrations(app):
@@ -573,6 +603,58 @@ def test_a_framing_failure_is_shown(app, framed):
     app.button(key="frame").click().run()
     assert not app.exception
     assert "3 to 7 key questions" in app.error[0].value
+
+
+def test_framing_runs_as_a_job_the_page_polls(app, service, framed, monkeypatch):
+    m, _, _ = framed([_objective_proposal("Ratings by city")], objective="ratings")
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: os.getpid())  # still busy
+    app.switch_page("pages/objective.py").run()
+
+    app.button(key="frame").click().run()
+
+    assert not app.exception
+    (job,) = service.list_jobs(m.migration_id)
+    assert job.status == "queued" and job.job_id in _texts(app)
+    assert not [w for w in app.text_area if w.label.startswith("Statement")]
+    assert app.button(key="frame").disabled
+
+    service.run_job(m.migration_id, job.job_id)  # the runner finishes between two polls
+    app.run()
+
+    assert not app.exception and not app.error
+    assert _editor(app.text_area, "Statement").value == "Ratings by city"
+    assert not app.button(key="frame").disabled
+
+
+def test_a_running_job_is_shown_after_a_reload(app, service, framed, config_path, monkeypatch):
+    m, batch, _ = framed([], objective="ratings")
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: os.getpid())
+    job = service.start_frame_objective(m.migration_id, batch.batch_id, "ratings")
+
+    fresh = AppTest.from_file(str(APP), default_timeout=30)
+    fresh.run()
+    fresh.switch_page("pages/objective.py").run()
+
+    assert not fresh.exception
+    assert job.job_id in _texts(fresh) and fresh.button(key="frame").disabled
+
+
+def test_a_job_on_another_batch_shows_its_drafts_on_that_batch(app, service, framed, monkeypatch):
+    m, first, _ = framed([_objective_proposal("On the second batch")], objective="ratings")
+    second = service.register_uploads(
+        m.migration_id, [Upload(name="b.jsonl", data=b'{"id": "c", "stars": 1.0, "city": "Z"}\n')]
+    )
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: os.getpid())
+    job = service.start_frame_objective(m.migration_id, second.batch_id, "ratings")
+    app.switch_page("pages/objective.py").run()
+    assert app.selectbox(key="batch").value == second.batch_id
+
+    service.run_job(m.migration_id, job.job_id)
+    app.selectbox(key="batch").set_value(first.batch_id).run()  # chosen while it ran
+
+    assert not app.exception
+    assert app.selectbox(key="batch").value == second.batch_id
+    assert _editor(app.text_area, "Statement").value == "On the second batch"
 
 
 # --- Drift -------------------------------------------------------------------------------------

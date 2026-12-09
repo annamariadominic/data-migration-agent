@@ -19,11 +19,13 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -50,6 +52,7 @@ BATCH_ID = re.compile(r"[0-9a-f]{16}")
 VERSION_FILE = re.compile(r"v([0-9]{3,})\.json")  # spec and objective versions
 RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}")  # UTC timestamp + short hash
 PROFILE_ID = re.compile(r"[0-9a-f]{16}")  # profile.profile_id
+JOB_ID = RUN_ID  # UTC timestamp + short hash, as service.jobs makes them
 
 CONTRACT_FILE = "contract.json"
 DRIFT_REPORT_FILE = "drift_report.json"
@@ -57,6 +60,9 @@ LANDING_DIR = "landing"
 LANDING_FILE = "part-00000.parquet"
 PROFILES_DIR = "profiles"
 OBJECTIVES_DIR = "objectives"
+JOBS_DIR = "jobs"
+LOCK_FILE = "lock"
+LOCK_GUARD_FILE = "lock.guard"
 LLM_CACHE_DIR = "llm_cache"
 LLM_CALLS_FILE = "llm_calls.jsonl"
 CACHE_KEY = re.compile(r"[0-9a-f]{64}")  # llm.cache_key: a full sha256
@@ -167,6 +173,118 @@ class Workspace:
     def write_objective(self, migration_id: str, version: int, text: str) -> None:
         """Write a new objective version; an existing one is refused (FileExistsError)."""
         write_new(self.migration_dir(migration_id) / OBJECTIVES_DIR / f"v{version:03d}.json", text)
+
+    # --- jobs and the migration lock -----------------------------------------------------------
+
+    def job_path(self, migration_id: str, job_id: str) -> Path:
+        jobs = self.migration_dir(migration_id) / JOBS_DIR
+        return jobs / f"{_require_id('job', job_id, JOB_ID)}.json"
+
+    def job_log_path(self, migration_id: str, job_id: str) -> Path:
+        return self.job_path(migration_id, job_id).with_suffix(".log")
+
+    def write_job(self, migration_id: str, job_id: str, record: dict) -> None:
+        write_json(self.job_path(migration_id, job_id), record)
+
+    def read_job(self, migration_id: str, job_id: str) -> dict | None:
+        """The job's status record, or None when there is no such job."""
+        if not _is_id(job_id, JOB_ID):
+            return None
+        try:
+            return read_json(self.job_path(migration_id, job_id))
+        except FileNotFoundError:
+            return None
+
+    def list_job_ids(self, migration_id: str) -> list[str]:
+        jobs = self.migration_dir(migration_id) / JOBS_DIR
+        return sorted(p.stem for p in jobs.glob("*.json") if _is_id(p.stem, JOB_ID))
+
+    def append_job_log(self, migration_id: str, job_id: str, text: str) -> None:
+        path = self.job_log_path(migration_id, job_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(text if text.endswith("\n") else text + "\n")
+
+    def open_job_log(self, migration_id: str, job_id: str) -> IO[bytes]:
+        """The job's log, opened for appending: a detached runner's stdout and stderr."""
+        path = self.job_log_path(migration_id, job_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path.open("ab")
+
+    def read_job_log(self, migration_id: str, job_id: str) -> str:
+        path = self.job_log_path(migration_id, job_id)
+        return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+    def remove_job(self, migration_id: str, job_id: str) -> None:
+        """Delete a job that never took the lock (its start was refused)."""
+        for path in (self.job_path(migration_id, job_id), self.job_pid_path(migration_id, job_id)):
+            path.unlink(missing_ok=True)
+
+    def job_pid_path(self, migration_id: str, job_id: str) -> Path:
+        return self.job_path(migration_id, job_id).with_suffix(".pid")
+
+    def write_job_pid(self, migration_id: str, job_id: str, pid: int, role: str = "runner") -> None:
+        """The PID of the process that owns the job, and its role: the `starter` that queued
+        it, until the `runner` that runs it takes over. Only ever about this one job."""
+        write_json(self.job_pid_path(migration_id, job_id), {"pid": pid, "role": role})
+
+    def read_job_pid(self, migration_id: str, job_id: str) -> tuple[int, str] | None:
+        """The owner's PID and role; None when there is no readable record."""
+        try:
+            record = read_json(self.job_pid_path(migration_id, job_id))
+        except (FileNotFoundError, ValueError):
+            return None
+        if not isinstance(record, dict):
+            return None
+        pid, role = record.get("pid"), record.get("role")
+        if not isinstance(pid, int) or isinstance(pid, bool) or role not in ("starter", "runner"):
+            return None
+        return pid, role
+
+    def create_lock(self, migration_id: str, job_id: str) -> bool:
+        """Take the migration's lock for `job_id`: written whole, and only if no lock exists
+        (False)."""
+        with self.lock_guard(migration_id):
+            try:
+                write_new(self.migration_dir(migration_id) / LOCK_FILE, job_id + "\n")
+            except FileExistsError:
+                return False
+        return True
+
+    def read_lock(self, migration_id: str) -> str | None:
+        """The job id the lock holds ("" for a lock that names no job); None when unlocked."""
+        try:
+            text = (self.migration_dir(migration_id) / LOCK_FILE).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        job_id = text.strip()
+        return job_id if _is_id(job_id, JOB_ID) else ""
+
+    def remove_lock(self, migration_id: str, job_id: str) -> None:
+        """Release the lock if it still holds `job_id` ("" for a lock that names no job).
+        Checked and removed under the guard, so a lock another job took meanwhile stays."""
+        with self.lock_guard(migration_id):
+            if self.read_lock(migration_id) == job_id:
+                (self.migration_dir(migration_id) / LOCK_FILE).unlink(missing_ok=True)
+
+    @contextmanager
+    def lock_guard(self, migration_id: str) -> Iterator[None]:
+        """Serialise changes to the lock and to a job's ownership across processes: an OS file
+        lock on `lock.guard`, held for a moment and released by the OS even if its holder dies.
+        Re-entrant within a thread, so a guarded step may call another."""
+        path = self.migration_dir(migration_id) / LOCK_GUARD_FILE
+        held = _GUARDS_HELD.__dict__.setdefault("paths", set())
+        if path in held:
+            yield
+            return
+        with path.open("a+b") as handle:
+            _os_lock(handle.fileno())
+            held.add(path)
+            try:
+                yield
+            finally:
+                held.discard(path)
+                _os_unlock(handle.fileno())
 
     # --- runs ---------------------------------------------------------------------------------
 
@@ -393,6 +511,7 @@ class Workspace:
         )
 
 
+_GUARDS_HELD = threading.local()  # the guard files this thread holds (lock_guard)
 _LOG_LOCK = threading.Lock()  # parallel calls append whole lines, never interleaved
 
 
@@ -421,6 +540,27 @@ class LLMCache:
         for path in sorted(self.root.glob("*.json")):
             if _is_id(path.stem, CACHE_KEY):
                 yield path.stem, read_json(path)
+
+
+if sys.platform == "win32":
+    import msvcrt
+
+    def _os_lock(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # retries for 10 s, then raises
+
+    def _os_unlock(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _os_lock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def _os_unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def _is_id(value: object, pattern: re.Pattern[str]) -> bool:

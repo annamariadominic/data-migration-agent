@@ -213,3 +213,20 @@ def pytest_addoption(parser):
         default=False,
         help="rewrite tests/golden/ from the current code generator",
     )
+
+
+def run_job_inline(settings, migration_id, job_id):
+    """Stands in for the detached runner: runs the job in this process, so monkeypatched
+    transports answer it, and returns this process's PID."""
+    import os
+
+    from dma.service import Service
+
+    Service(settings).run_job(migration_id, job_id)
+    return os.getpid()
+
+
+@pytest.fixture
+def inline_jobs(monkeypatch):
+    """Jobs run to the end inside `start_job`, as if the runner were instant."""
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", run_job_inline)

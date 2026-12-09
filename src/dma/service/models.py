@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import PureWindowsPath
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
@@ -25,6 +25,7 @@ __all__ = [
     "Dataset",
     "DriftReport",
     "Embedded",
+    "Job",
     "Migration",
     "MigrationSummary",
     "PathProfile",
@@ -211,6 +212,33 @@ class Upload(_Model):
 
     name: str
     data: bytes
+
+
+JobStatus = Literal["queued", "running", "succeeded", "failed"]
+JobKind = Literal["frame_objective"]  # one per entry of service.jobs.KINDS
+
+
+class Job(_Model):
+    """A long stage run as a job (ADR-0013): `jobs/<job_id>.json`, written atomically.
+
+    `queued` until its runner starts, then `running`, then `succeeded` with a `result` or
+    `failed` with an `error`. `pid` is the runner's process once it has started."""
+
+    job_id: str
+    migration_id: str
+    kind: JobKind
+    params: dict[str, Any]
+    status: JobStatus
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    pid: int | None = None
+    error: str | None = None
+    result: Any = None
+
+    @property
+    def done(self) -> bool:
+        return self.status in ("succeeded", "failed")
 
 
 DriftImpact = Literal["none", "unmapped", "warning", "blocked"]
