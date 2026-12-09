@@ -14,9 +14,13 @@ from dma.evaluation.reference import (
     GoldenRecords,
     RecordOccurrence,
     ReferenceDesign,
+    ReferenceMapping,
     ReferenceMappings,
     ReferenceSuite,
+    class_matches,
+    golden_findings,
     required_ops,
+    value_problem,
 )
 from dma.service import Upload
 
@@ -161,6 +165,157 @@ def test_classes_combine_their_required_operators():
     assert required_ops(["parse_embedded", "get_field"]) == {"parse_embedded", "get_field"}
 
 
+def test_identity_matches_only_a_chain_that_changes_nothing():
+    assert class_matches(["identity"], [])
+    assert class_matches(["identity"], ["identity"])
+    assert not class_matches(["identity"], ["cast"])
+    assert not class_matches(["identity"], ["trim", "null_if"])
+    assert class_matches(["cast"], ["trim", "cast"])  # other classes allow extra operators
+    assert not class_matches(["cast"], ["trim"])
+    assert not class_matches([], [])  # a no_match label matches no chain
+    with pytest.raises(ValidationError, match="identity means no transform"):
+        ReferenceMapping.model_validate(
+            {
+                "id": "rm-001",
+                "target": "shop.shop_id",
+                "source_paths": ["id"],
+                "transform_class": ["identity", "cast"],
+            }
+        )
+
+
+def test_a_cast_alternative_can_depend_on_the_source_type():
+    m = ReferenceMapping.model_validate(
+        {
+            "id": "rm-001",
+            "target": "shop.rating",
+            "source_paths": ["n"],
+            "transform_class": ["identity"],
+            "alternatives": [
+                {
+                    "source_paths": ["n"],
+                    "transform_class": ["cast"],
+                    "when_source_types": ["string"],
+                }
+            ],
+        }
+    )
+    assert [c for _, c in m.accepted({"n": "string"})] == [("identity",), ("cast",)]
+    assert [c for _, c in m.accepted({"n": "bigint"})] == [("identity",)]
+    assert [c for _, c in m.accepted({})] == [("identity",)]  # unknown type: not applicable
+
+
+def test_a_deduplicated_fault_is_evidenced_by_dedup_not_by_a_uniqueness_failure():
+    def faults(rule, outcome):
+        data = {**FAULTS, "faults": [dict(f) for f in FAULTS["faults"]]}
+        data["faults"][2].update(expected_rule=rule, expected_outcome=outcome)
+        return Faults.model_validate(data)
+
+    assert faults("dedup", "deduplicated").faults[2].expected_rule == "dedup"
+    assert faults("unique", "table_failed").faults[2].expected_rule == "unique"
+    with pytest.raises(ValidationError, match="deduplicated outcome comes from dedup"):
+        faults("unique", "deduplicated")
+    with pytest.raises(ValidationError, match="deduplicated outcome comes from dedup"):
+        faults("dedup", "quarantined")
+
+
+def test_a_drift_kind_takes_its_own_perturbation():
+    data = {"scenarios": [dict(x) for x in DRIFT["scenarios"]]}
+    data["scenarios"][0]["perturbation"] = {"op": "stringify", "path": "id"}
+    with pytest.raises(ValidationError, match="added_field"):
+        DriftScenarios.model_validate(data)
+
+
+def test_an_explode_path_must_name_the_element():
+    design = {
+        **DESIGN,
+        "design": {
+            **DESIGN["design"],
+            "entities": [
+                *DESIGN["design"]["entities"],
+                {
+                    "name": "tag",
+                    "row_source": {"kind": "explode", "path": "tags"},
+                    "primary_key": ["shop_id", "tag"],
+                    "columns": [
+                        {"name": "shop_id", "type": "string", "nullable": False},
+                        {"name": "tag", "type": "string", "nullable": False},
+                    ],
+                },
+            ],
+        },
+    }
+    suite = _suite().model_copy(update={"design": ReferenceDesign.model_validate(design)})
+    assert any("must end in []" in f for f in suite.findings())
+    design["design"]["entities"][1]["row_source"]["path"] = "tags[]"
+    suite = _suite().model_copy(update={"design": ReferenceDesign.model_validate(design)})
+    assert suite.findings() == []
+
+
+def _golden(expected: dict) -> GoldenRecords:
+    return GoldenRecords.model_validate(
+        {
+            "design_version": 1,
+            "source_file": "f.jsonl",
+            "source_file_sha256": SHA,
+            "records": [
+                {
+                    "occurrence": {"file_sha256": SHA, "position": "L000001"},
+                    "case": "c",
+                    "expected": expected,
+                }
+            ],
+        }
+    )
+
+
+def test_golden_records_must_list_every_entity_explicitly():
+    design = ReferenceDesign.model_validate(DESIGN)
+    assert any("no expectation for shop" in f for f in golden_findings(design, _golden({})))
+    assert golden_findings(design, _golden({"shop": []})) == []  # explicitly no rows
+
+
+@pytest.mark.parametrize(
+    ("values", "problem"),
+    [
+        ({"rating": "4.5"}, "not a number"),
+        ({"shop_id": 7}, "not a string"),
+        ({"shop_id": None}, "non-nullable"),
+        ({"nope": 1}, "not in the reference design"),
+    ],
+)
+def test_golden_values_must_fit_the_declared_types(values, problem):
+    design = ReferenceDesign.model_validate(DESIGN)
+    golden = _golden({"shop": [{"disposition": "loaded", "values": values}]})
+    assert any(problem in f for f in golden_findings(design, golden))
+    # the same check runs on a suite built in code, not only on loaded YAML
+    assert any(problem in f for f in _suite().findings([golden]))
+
+
+@pytest.mark.parametrize(
+    ("typ", "value", "ok"),
+    [
+        ("decimal(2,1)", "4.5", True),
+        ("decimal(2,1)", 4.5, False),
+        ("decimal(2,1)", "4.55", False),
+        ("decimal(2,1)", "10.5", False),
+        ("decimal(13,10)", "-112.1234567890", True),
+        ("int", 2**31, False),
+        ("bigint", 2**31, True),
+        ("boolean", 1, False),
+        ("int", True, False),
+        ("array<string>", ["a", None], True),
+        ("array<string>", ["a", 1], False),
+        ("date", "2026-12-10", True),
+        ("date", "10/12/2026", False),
+        ("string", "*", True),
+        ("bigint", None, True),
+    ],
+)
+def test_value_types(typ, value, ok):
+    assert (value_problem(typ, value) is None) == ok
+
+
 def test_golden_records_reference_one_frozen_file_by_position():
     record = {
         "occurrence": {"file_sha256": SHA, "position": "L000002"},
@@ -218,6 +373,26 @@ def test_identical_records_resolve_separately():
     occ = [RecordOccurrence(file_sha256=FILE_SHA, position=p) for p in ("L000001", "L000002")]
     resolved = resolve(occ, [{"path": "s.jsonl", "sha256": FILE_SHA}], rows)
     assert [resolved[o] for o in occ] == ["i1", "i2"]
+
+
+def test_a_sha256_naming_two_files_of_the_batch_is_ambiguous():
+    manifest = [{"path": "a.jsonl", "sha256": FILE_SHA}, {"path": "b.jsonl", "sha256": FILE_SHA}]
+    rows = [
+        {"_source_file": f, "_source_position": "L000001", "_ingest_id": f}
+        for f in ("a.jsonl", "b.jsonl")
+    ]
+    with pytest.raises(UnresolvedOccurrence, match="2 files of the batch"):
+        resolve([RecordOccurrence(file_sha256=FILE_SHA, position="L000001")], manifest, rows)
+
+
+def test_two_landing_rows_at_one_position_are_ambiguous():
+    manifest = [{"path": "s.jsonl", "sha256": FILE_SHA}]
+    rows = [
+        {"_source_file": "s.jsonl", "_source_position": "L000001", "_ingest_id": i}
+        for i in ("i1", "i2")
+    ]
+    with pytest.raises(UnresolvedOccurrence, match="2 landing rows"):
+        resolve([RecordOccurrence(file_sha256=FILE_SHA, position="L000001")], manifest, rows)
 
 
 def test_an_unresolved_occurrence_is_an_error():

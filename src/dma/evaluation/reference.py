@@ -17,8 +17,11 @@ These models only check structure and references within the suite; scoring is th
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -27,8 +30,8 @@ from pydantic import Field, JsonValue, StringConstraints, model_validator
 
 from dma.spec.base import StrictModel
 from dma.spec.models import TargetDesign
-from dma.spec.names import ColumnRef, Name
-from dma.spec.paths import SpecPath
+from dma.spec.names import ColumnRef, ColumnType, Name
+from dma.spec.paths import ELEMENT, SpecPath
 
 FORMAT_VERSION: Literal[1] = 1
 
@@ -103,12 +106,46 @@ def required_ops(classes: Iterable[str]) -> frozenset[str]:
     return frozenset().union(*(REQUIRED_OPS[c] for c in classes))
 
 
+def class_matches(transform_class: Iterable[str], chain_ops: Iterable[str]) -> bool:
+    """The scoring contract between a label's transform class and a chain's operators.
+
+    `identity` matches only a chain that changes nothing: no step, or `identity` steps alone.
+    Any other set of classes matches a chain holding every operator the classes require; more
+    operators are allowed, since a class is coarse. An empty class set (a `no_match` label)
+    matches no chain."""
+    classes, ops = set(transform_class), set(chain_ops)
+    if not classes:
+        return False
+    if classes == {"identity"}:
+        return ops <= {"identity"}
+    return required_ops(classes) <= ops
+
+
+def _identity_alone(where: str, classes: tuple[str, ...]) -> None:
+    if "identity" in classes and len(classes) > 1:
+        raise ValueError(f"{where}: identity means no transform, so it takes no other class")
+
+
 class AlternativeLabel(StrictModel):
     """Another answer that also counts as correct."""
 
     source_paths: tuple[SpecPath, ...] = Field(min_length=1)
     transform_class: tuple[TransformClass, ...] = ("identity",)
+    when_source_types: tuple[ColumnType, ...] = ()
+    """The alternative counts only when every one of its source paths has one of these contract
+    types, e.g. `cast` for a number the source holds as a string. Empty means always."""
     note: str = ""
+
+    @model_validator(mode="after")
+    def _identity_is_alone(self) -> Self:
+        _identity_alone("alternative", self.transform_class)
+        return self
+
+    def applies(self, source_types: Mapping[str, str]) -> bool:
+        """Whether it counts for a source whose contract gives `source_types` (path -> type)."""
+        if not self.when_source_types:
+            return True
+        return all(source_types.get(str(p)) in self.when_source_types for p in self.source_paths)
 
 
 class ReferenceMapping(StrictModel):
@@ -133,7 +170,21 @@ class ReferenceMapping(StrictModel):
                 raise ValueError(f"{self.id}: needs source paths, or no_match")
             if not self.transform_class:
                 raise ValueError(f"{self.id}: needs a transform class")
+            _identity_alone(self.id, self.transform_class)
         return self
+
+    def accepted(
+        self, source_types: Mapping[str, str]
+    ) -> list[tuple[tuple[SpecPath, ...], tuple[TransformClass, ...]]]:
+        """The (source paths, transform class) answers that count as correct for a source with
+        these contract types: the label itself, then each alternative that applies to it."""
+        if self.no_match:
+            return []
+        return [(self.source_paths, self.transform_class)] + [
+            (a.source_paths, a.transform_class)
+            for a in self.alternatives
+            if a.applies(source_types)
+        ]
 
 
 class ReferenceMappings(StrictModel):
@@ -223,11 +274,23 @@ class Fault(StrictModel):
     records: int = Field(ge=1)
     """How many records the seeded script perturbs."""
     target: ColumnRef
-    expected_rule: Literal["not_null", "unique", "range", "accepted_values", "regex", "parse"]
-    """The check that should catch it; `parse` is the parse gate or a failed transform."""
+    expected_rule: Literal[
+        "not_null", "unique", "range", "accepted_values", "regex", "parse", "dedup"
+    ]
+    """What should catch it: a quality rule kind; `parse` for the parse gate or a failed
+    transform; `dedup` for the entity's declared dedup, which removes the copy so that no
+    uniqueness check fails."""
     expected_outcome: Literal["quarantined", "deduplicated", "table_failed", "warned"]
     expected_blocked_tables: tuple[Name, ...] = ()
     note: str = ""
+
+    @model_validator(mode="after")
+    def _dedup_is_its_own_evidence(self) -> Self:
+        if (self.expected_rule == "dedup") != (self.expected_outcome == "deduplicated"):
+            raise ValueError(
+                f"{self.id}: a deduplicated outcome comes from dedup, and dedup only deduplicates"
+            )
+        return self
 
 
 class Faults(StrictModel):
@@ -248,6 +311,12 @@ class Faults(StrictModel):
 
 DriftKind = Literal["added_field", "renamed_field", "number_as_string"]
 DRIFT_KINDS: tuple[str, ...] = DriftKind.__args__  # type: ignore[attr-defined]
+DRIFT_OPS = {
+    "added_field": "add_field",
+    "renamed_field": "rename_field",
+    "number_as_string": "stringify",
+}
+"""Each kind's one perturbation."""
 
 
 class Perturbation(StrictModel):
@@ -292,6 +361,15 @@ class DriftScenario(StrictModel):
     expected_blocked_tables: tuple[Name, ...] = ()
     note: str = ""
 
+    @model_validator(mode="after")
+    def _kind_matches_perturbation(self) -> Self:
+        if self.perturbation.op != DRIFT_OPS[self.kind]:
+            raise ValueError(
+                f"{self.id}: a {self.kind} scenario perturbs with {DRIFT_OPS[self.kind]}, "
+                f"not {self.perturbation.op}"
+            )
+        return self
+
 
 class DriftScenarios(StrictModel):
     version: Literal[1] = FORMAT_VERSION
@@ -326,7 +404,6 @@ class ReferenceSuite(StrictModel):
         """Cross-file problems: references to columns or tables the design does not have."""
         columns = self.design.columns()
         tables = self.design.table_names()
-        entities = {e.name: e for e in self.design.design.entities}
         out: list[str] = []
         if self.mappings.design_version != self.design.design.design_version:
             out.append("reference mappings name another design_version")
@@ -335,6 +412,7 @@ class ReferenceSuite(StrictModel):
             for m in self.mappings.mappings
             if m.target not in columns
         ]
+        out += design_findings(self.design)
         for f in self.faults.faults:
             if f.target not in columns:
                 out.append(f"{f.id}: target {f.target} is not in the reference design")
@@ -350,22 +428,132 @@ class ReferenceSuite(StrictModel):
                 if t not in tables
             ]
         for g in golden:
-            if g.design_version != self.design.design.design_version:
-                out.append(f"golden records for {g.source_file} name another design_version")
-            for r in g.records:
-                where = f"golden record {r.occurrence.position}"
-                for entity, rows in r.expected.items():
-                    if entity not in entities:
-                        out.append(f"{where}: entity {entity} is not in the reference design")
-                        continue
-                    names = {c.name for c in entities[entity].columns}
-                    for row in rows:
-                        out += [
-                            f"{where}: {entity}.{c} is not in the reference design"
-                            for c in row.values
-                            if c not in names
-                        ]
+            out += golden_findings(self.design, g)
         return out
+
+
+def design_findings(design: ReferenceDesign) -> list[str]:
+    """What the spec models leave to readiness but a frozen reference must not get wrong: the
+    explode path names the element (`[]`), and each gold table (no joins at P0-thin) reads only
+    its source entity's columns."""
+    out: list[str] = []
+    entities = {e.name: e for e in design.design.entities}
+    for e in design.design.entities:
+        source = e.row_source
+        if source.kind == "explode" and source.path.segments[-1] is not ELEMENT:
+            out.append(f"entity {e.name}: the explode path {source.path} must end in []")
+    for g in design.design.gold:
+        entity = entities.get(g.source)
+        if entity is None:
+            out.append(f"gold table {g.name}: source {g.source} is not an entity")
+            continue
+        own = {f"{entity.name}.{c.name}" for c in entity.columns}
+        refs = [b.column for b in g.group_by] + [f.column for f in g.filters]
+        refs += [m.column for m in g.measures if m.column is not None]
+        out += [
+            f"gold table {g.name}: {r} is not a column of its source {g.source}"
+            for r in refs
+            if r not in own
+        ]
+    return out
+
+
+def golden_findings(design: ReferenceDesign, golden: GoldenRecords) -> list[str]:
+    """Golden records checked against the reference design, whichever way they were made
+    (loaded from YAML or built in code): every entity of the design is listed for every record,
+    with an explicit empty list when it expects no rows; every value fits its column's type;
+    a loaded row gives no null to a non-nullable column."""
+    out: list[str] = []
+    entities = {e.name: e for e in design.design.entities}
+    if golden.design_version != design.design.design_version:
+        out.append(f"golden records for {golden.source_file} name another design_version")
+    for r in golden.records:
+        where = f"golden record {r.occurrence.position}"
+        missing = sorted(set(entities) - set(r.expected))
+        if missing:
+            out.append(
+                f"{where}: no expectation for {', '.join(missing)}; write [] when it gives no rows"
+            )
+        for name, rows in r.expected.items():
+            entity = entities.get(name)
+            if entity is None:
+                out.append(f"{where}: entity {name} is not in the reference design")
+                continue
+            columns = {c.name: c for c in entity.columns}
+            for i, row in enumerate(rows, start=1):
+                for col, value in row.values.items():
+                    column = columns.get(col)
+                    if column is None:
+                        out.append(f"{where}: {name}.{col} is not in the reference design")
+                        continue
+                    problem = value_problem(column.type, value)
+                    if problem is None and value is None and row.disposition == "loaded":
+                        if not column.nullable:
+                            problem = "null in a non-nullable column of a loaded row"
+                    if problem:
+                        out.append(f"{where}: {name} row {i}, {col} ({column.type}): {problem}")
+    return out
+
+
+_INTEGER_BITS = {"tinyint": 8, "smallint": 16, "int": 32, "bigint": 64}
+_DECIMAL = re.compile(r"decimal\((\d+),(\d+)\)")
+_ARRAY = re.compile(r"array<(.+)>")
+
+
+def value_problem(column_type: str, value: JsonValue) -> str | None:
+    """Why `value` cannot be an expected value of a `column_type` column, or None when it can.
+    `"*"` (don't care) and null fit any type. Decimals are written as strings, so no digit is
+    lost to binary floats; dates and timestamps as ISO 8601 strings."""
+    if value is None or value == DONT_CARE:
+        return None
+    if array := _ARRAY.fullmatch(column_type):
+        if not isinstance(value, list):
+            return f"{value!r} is not an array"
+        for i, element in enumerate(value):
+            if element is not None and (problem := value_problem(array[1], element)):
+                return f"element {i}: {problem}"
+        return None
+    if column_type == "string":
+        return None if isinstance(value, str) else f"{value!r} is not a string"
+    if column_type == "boolean":
+        return None if isinstance(value, bool) else f"{value!r} is not true or false"
+    if column_type in _INTEGER_BITS:
+        if isinstance(value, bool) or not isinstance(value, int):
+            return f"{value!r} is not a whole number"
+        bound = 2 ** (_INTEGER_BITS[column_type] - 1)
+        return None if -bound <= value < bound else f"{value} is out of range for {column_type}"
+    if column_type in ("float", "double"):
+        ok = isinstance(value, int | float) and not isinstance(value, bool)
+        return None if ok else f"{value!r} is not a number"
+    if decimal := _DECIMAL.fullmatch(column_type):
+        return _decimal_problem(value, int(decimal[1]), int(decimal[2]))
+    if column_type in ("date", "timestamp"):
+        parse = date.fromisoformat if column_type == "date" else datetime.fromisoformat
+        try:
+            parse(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return f"{value!r} is not an ISO 8601 {column_type}"
+        return None
+    return f"unknown column type {column_type}"
+
+
+def _decimal_problem(value: JsonValue, precision: int, scale: int) -> str | None:
+    if not isinstance(value, str):
+        return f'{value!r}: write a decimal as a string, e.g. "4.5"'
+    try:
+        number = Decimal(value)
+    except InvalidOperation:
+        return f"{value!r} is not a decimal number"
+    if not number.is_finite():
+        return f"{value!r} is not finite"
+    exponent = number.as_tuple().exponent
+    assert isinstance(exponent, int)
+    if -exponent > scale:
+        return f"{value} has more than {scale} decimal places"
+    whole = len(str(abs(int(number)))) if abs(number) >= 1 else 0
+    if whole > precision - scale:
+        return f"{value} has more than {precision - scale} digits before the point"
+    return None
 
 
 def load_suite(directory: Path) -> ReferenceSuite:
