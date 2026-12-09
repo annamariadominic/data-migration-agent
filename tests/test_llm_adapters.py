@@ -246,3 +246,31 @@ def test_a_provider_without_a_key_fails_with_an_llm_error_naming_the_variable():
     transports = default_transports(None, None)
     with pytest.raises(MissingAPIKey, match="ANTHROPIC_API_KEY"):
         transports["anthropic"].parse(REQUEST)
+
+
+def _refusal(cls, message):
+    return cls(message, response=httpx.Response(400, request=_HTTP), body=None)
+
+
+@pytest.mark.unit
+def test_openai_refusing_the_schema_is_schema_unsupported():
+    from dma.llm import SchemaUnsupported
+
+    refused = _refusal(openai.BadRequestError, "Invalid schema for response_format 'Answer'")
+    with pytest.raises(SchemaUnsupported, match="openai: Invalid schema"):
+        OpenAITransport(StubOpenAI([refused]), sleep=no_sleep).parse(REQUEST)
+    other = _refusal(openai.BadRequestError, "prompt too long")
+    with pytest.raises(openai.BadRequestError):
+        OpenAITransport(StubOpenAI([other]), sleep=no_sleep).parse(REQUEST)
+
+
+@pytest.mark.unit
+def test_anthropic_refusing_the_schema_in_both_forms_is_schema_unsupported():
+    from dma.llm import SchemaUnsupported
+
+    sdk = StubAnthropic(
+        parse=[_refusal(anthropic.BadRequestError, "output_format not supported")],
+        create=[_refusal(anthropic.BadRequestError, "tools.0.input_schema: unsupported")],
+    )
+    with pytest.raises(SchemaUnsupported, match="anthropic: tools.0.input_schema"):
+        AnthropicTransport(sdk, sleep=no_sleep).parse(REQUEST)

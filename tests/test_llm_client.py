@@ -455,3 +455,85 @@ def test_an_invalid_cached_answer_is_logged(tmp_path, workspace, prompts):
     _, failed = workspace.read_llm_calls(MIGRATION)
     assert failed["source"] == "replayed"
     assert failed["error"].startswith("LLMOutputInvalid")
+
+
+class CapitalPlain(LLMOutput):
+    """A simpler form of Capital, as a stage's fallback model."""
+
+    schema_version = 1
+    name: str
+
+
+def fallback(client):
+    return client.call_with_fallback(
+        "L1", "capital/v1", {"country": "France"}, Capital, CapitalPlain, ["batch:a"]
+    )
+
+
+@pytest.mark.unit
+def test_a_refused_schema_falls_back_and_the_provider_is_remembered(tmp_path, workspace, prompts):
+    from dma.llm import SchemaUnsupported
+
+    script = [SchemaUnsupported("refused"), {"name": "Paris"}, {"name": "Lyon"}]
+    client, fake = make_client(tmp_path, workspace, prompts, mode="live", script=script)
+
+    first = fallback(client)
+    second = fallback(client)
+
+    assert first.output == CapitalPlain(name="Paris") and second.output.name == "Lyon"
+    assert [r.output_model for r in fake.requests] == [Capital, CapitalPlain, CapitalPlain]
+    log = workspace.read_llm_calls(MIGRATION)
+    assert log[0]["error"].startswith("SchemaUnsupported") and "error" not in log[1]
+
+
+@pytest.mark.unit
+def test_an_accepted_schema_never_falls_back(tmp_path, workspace, prompts):
+    client, fake = make_client(tmp_path, workspace, prompts, script=[{"city": "Paris"}])
+    assert fallback(client).output == Capital(city="Paris")
+    assert [r.output_model for r in fake.requests] == [Capital]
+
+
+@pytest.mark.unit
+def test_a_replay_finds_the_fallback_answer(tmp_path, workspace, prompts):
+    from dma.llm import SchemaUnsupported
+
+    script = [SchemaUnsupported("refused"), {"name": "Paris"}]
+    client, _ = make_client(tmp_path, workspace, prompts, script=script)
+    fallback(client)
+    replay, fake = make_client(tmp_path, workspace, prompts, mode="replay_only", script=[])
+
+    result = fallback(replay)
+
+    assert result.output == CapitalPlain(name="Paris") and result.source == "replayed"
+    assert fake.requests == []
+
+
+@pytest.mark.unit
+def test_other_errors_do_not_fall_back(tmp_path, workspace, prompts):
+    from dma.llm import CacheMiss
+
+    client, fake = make_client(tmp_path, workspace, prompts, mode="replay_only", script=[])
+    with pytest.raises(CacheMiss):
+        fallback(client)
+    assert fake.requests == []
+
+
+@pytest.mark.unit
+def test_an_answer_that_does_not_validate_is_asked_again_in_the_fallback_form(
+    tmp_path, workspace, prompts
+):
+    from dma.llm import LLMOutputInvalid
+
+    script = [LLMOutputInvalid("empty mapping"), {"name": "Paris"}, {"city": "Lyon"}]
+    client, fake = make_client(tmp_path, workspace, prompts, mode="live", script=script)
+
+    first = fallback(client)
+    second = client.call_with_fallback(
+        "L1", "capital/v1", {"country": "Spain"}, Capital, CapitalPlain, ["batch:a"]
+    )
+
+    assert first.output == CapitalPlain(name="Paris")
+    assert second.output == Capital(city="Lyon")  # only that call fell back
+    assert [r.output_model for r in fake.requests] == [Capital, CapitalPlain, Capital]
+    replay, again = make_client(tmp_path, workspace, prompts, mode="replay_only", script=[])
+    assert fallback(replay).output == CapitalPlain(name="Paris") and again.requests == []
