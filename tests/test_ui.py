@@ -63,6 +63,7 @@ BUILT = {
     "pages/generated_code.py",
     "pages/objective.py",
     "pages/drift.py",
+    "pages/design.py",
 }
 
 
@@ -708,3 +709,145 @@ def test_drift_for_the_batch_the_spec_is_pinned_to(app, service):
     app.switch_page("pages/drift.py").run()
     assert not app.exception
     assert "pinned to this batch" in _texts(app)
+
+
+# --- Design (issue #16) -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def designing(service, monkeypatch, inline_jobs):
+    """A migration with a nested batch and a confirmed objective; L2 answers from a script."""
+    from design_helpers import FIELDS
+
+    from dma.llm import ScriptedTransport
+    from dma.spec.objective import ObjectiveDraft
+
+    def make(script, confirm=True):
+        transport = ScriptedTransport(script)
+        monkeypatch.setattr(
+            "dma.service.core.default_transports", lambda *_: {"anthropic": transport}
+        )
+        fields = [(f.path, f.type, f.all_null) for f in FIELDS]
+        m, batch = _register_with_contract(service, monkeypatch, b'{"order_id": "o1"}\n', fields)
+        if confirm:
+            draft = ObjectiveDraft(statement="Orders", inferred=False, key_questions=("How many?",))
+            service.confirm_objective(m.migration_id, draft)
+        return m, transport
+
+    return make
+
+
+def test_design_page_without_migrations(app):
+    app.switch_page("pages/design.py").run()
+    assert not app.exception
+    assert "No migrations yet" in _texts(app)
+
+
+def test_design_needs_a_confirmed_objective(app, designing):
+    designing([], confirm=False)
+    app.switch_page("pages/design.py").run()
+    assert not app.exception
+    assert app.button(key="design").disabled
+    assert "Confirm an objective on the Objective page first" in _texts(app)
+
+
+def test_design_runs_l2_and_shows_entities_keys_and_dispositions(app, service, designing):
+    from design_helpers import column, proposal
+
+    bad = proposal()
+    bad["entities"][0]["columns"].append(column("customername", ["customer.name"]))
+    m, _ = designing([bad, proposal()])
+    app.switch_page("pages/design.py").run()
+
+    app.button(key="design").click().run()
+
+    assert not app.exception and not app.error
+    assert "Froze design v001." in _texts(app)
+    assert "Live" in _texts(app)
+    assert "Static validation passed after 1 repair(s)." in _texts(app)
+    tables = [t.value for t in app.dataframe]
+    entities = tables[1]
+    assert list(entities["entity"]) == ["order", "order_item", "order_tag"]
+    assert list(entities["row source"]) == [
+        "root",
+        "explode items[]",
+        "explode tags[] after split_to_array",
+    ]
+    assert list(entities["primary key"]) == ["order_id", "order_id, sku", "order_id, tag"]
+    assert entities["foreign keys"][1] == "order_id -> order(order_id)"
+    assert "collide once normalised" in tables[0]["finding"][0]  # the repaired finding
+    dispositions = tables[-1]
+    assert list(dispositions["path"]) == ["customer.tier"]
+    assert list(dispositions["status"]) == ["excluded"]
+    assert service.get_design(m.migration_id).design_version == 1
+
+
+def test_a_design_invalid_failure_is_shown_with_its_findings(app, designing):
+    from design_helpers import proposal
+
+    bad = proposal()
+    bad["source_dispositions"] = []
+    designing([bad] * 3)
+    app.switch_page("pages/design.py").run()
+    app.button(key="design").click().run()
+    assert not app.exception
+    assert "The last design attempt" in app.error[0].value
+    assert "design_invalid" in app.code[0].value and "customer.tier" in app.code[0].value
+    assert "No design yet." in _texts(app)
+
+
+def test_a_replayed_design_is_marked_and_older_versions_can_be_picked(app, service, designing):
+    from design_helpers import proposal
+
+    m, _ = designing([proposal()])
+    service.design_silver(m.migration_id)
+    service.design_silver(m.migration_id)  # the same call again: replayed from the cache
+    app.switch_page("pages/design.py").run()
+    assert not app.exception
+    assert "Replayed" in _texts(app) and "Live" not in _texts(app)
+    picker = app.selectbox(key=f"design_version:{m.migration_id}")
+    assert picker.options == ["v002 (latest)", "v001"]
+    picker.select(1).run()
+    assert "Live" in _texts(app) and "Replayed" not in _texts(app)
+
+
+def test_design_runs_as_a_job_the_page_polls(app, service, designing, monkeypatch):
+    from design_helpers import proposal
+
+    m, _ = designing([proposal()])
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: os.getpid())
+    app.switch_page("pages/design.py").run()
+    app.button(key="design").click().run()
+    (job,) = [j for j in service.list_jobs(m.migration_id) if j.kind == "design_silver"]
+    assert job.job_id in _texts(app) and app.button(key="design").disabled
+    service.run_job(m.migration_id, job.job_id)
+    app.run()
+    assert not app.exception and "Froze design v001." in _texts(app)
+
+
+def test_design_text_is_never_rendered_as_markdown(app, designing):
+    from design_helpers import proposal
+
+    answer = proposal()
+    answer["entities"][0]["description"] = "[click](https://evil.example)"
+    answer["entities"][0]["grain"] = "one row per **order** [x](https://evil.example)"
+    answer["source_dispositions"][0]["reason"] = "[y](https://evil.example)"
+    designing([answer])
+    app.switch_page("pages/design.py").run()
+    app.button(key="design").click().run()
+    assert not app.exception
+    assert "evil.example" not in " ".join(e.value for e in app.markdown)
+    assert not app.table  # st.table renders cells as Markdown
+
+
+def test_a_new_design_is_shown_once_frozen_whatever_was_picked(app, service, designing):
+    from design_helpers import proposal
+
+    m, _ = designing([proposal()])
+    service.design_silver(m.migration_id)
+    app.switch_page("pages/design.py").run()
+    app.selectbox(key=f"design_version:{m.migration_id}").select(1).run()  # v001 picked
+    app.button(key="design").click().run()  # replays the same answer as v002
+    assert not app.exception and "Froze design v002." in _texts(app)
+    assert app.selectbox(key=f"design_version:{m.migration_id}").value == 2
+    assert "design v002" in _texts(app) and "Replayed" in _texts(app)
