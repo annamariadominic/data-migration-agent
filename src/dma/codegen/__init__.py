@@ -28,9 +28,16 @@ from ruff.__main__ import find_ruff_bin
 
 from dma import runtime
 from dma.spec.gold import GoldTable
-from dma.spec.models import Entity, Mapping, MigrationSpec, QualityRule, executable_mappings
-from dma.spec.operators import REGISTRY
-from dma.spec.paths import SpecPath
+from dma.spec.models import (
+    Entity,
+    ExplodeRowSource,
+    Mapping,
+    MigrationSpec,
+    QualityRule,
+    executable_mappings,
+)
+from dma.spec.operators import REGISTRY, OperatorCall, ParseEmbedded
+from dma.spec.paths import EXPLODED, SpecPath
 from dma.spec.rules import RANGE_BOUNDS, ROW_RULES, TABLE_RULES, build_order, parents
 
 CODE_HASH_EXCLUDES = frozenset({"config.yaml", "parse_schema.json"})
@@ -60,6 +67,8 @@ def literal(value: Any) -> str:
     if isinstance(value, list | tuple):
         items = [literal(v) for v in value]
         return "(" + ", ".join(items) + ("," if len(items) == 1 else "") + ")"
+    if isinstance(value, dict) and all(isinstance(k, str) for k in value):
+        return "{" + ", ".join(f"{literal(k)}: {literal(value[k])}" for k in sorted(value)) + "}"
     raise TypeError(f"cannot write a {type(value).__name__} into generated code")
 
 
@@ -83,10 +92,16 @@ class Step:
 
 @dataclass(frozen=True)
 class FailureCheck:
-    input: str
-    output: str
+    input: str  # Python code for the step's input, null where a null output is expected
+    output: str  # the step column
     reason: str  # transform_failed:<mapping_id>:<op>
     column: str  # the target column the chain fills
+
+
+@dataclass(frozen=True)
+class DiagnosticPlan:
+    mapping_id: str
+    expr: str  # Python code for the keys a parse_embedded step left out
 
 
 @dataclass(frozen=True)
@@ -94,6 +109,7 @@ class MappingPlan:
     comment: str
     steps: tuple[Step, ...]
     checks: tuple[FailureCheck, ...]
+    diagnostics: tuple[DiagnosticPlan, ...] = ()
 
     @property
     def result(self) -> str:
@@ -118,6 +134,13 @@ class RulePlan:
 
 
 @dataclass(frozen=True)
+class ExplodePlan:
+    array: str  # Python code for the array to explode
+    input: str | None  # the pre-transform's input, when there is one
+    reason: str | None  # transform_failed:row_source:<op>
+
+
+@dataclass(frozen=True)
 class EntityPlan:
     name: str
     mappings: tuple[MappingPlan, ...]
@@ -127,38 +150,93 @@ class EntityPlan:
     primary_key: tuple[str, ...]
     dedup_keys: tuple[str, ...] | None
     parents: tuple[str, ...]
+    explode: ExplodePlan | None = None
 
     @property
     def checks(self) -> tuple[FailureCheck, ...]:
         return tuple(c for m in self.mappings for c in m.checks)
 
+    @property
+    def diagnostics(self) -> tuple[DiagnosticPlan, ...]:
+        return tuple(d for m in self.mappings for d in m.diagnostics)
+
+    @property
+    def uses_embedded(self) -> bool:
+        """Whether its code calls the `embedded` runtime module (parse_embedded's helpers)."""
+        exprs = [c.input for c in self.checks] + [d.expr for d in self.diagnostics]
+        if self.explode is not None and self.explode.input is not None:
+            exprs.append(self.explode.input)
+        return any(e.startswith("embedded.") for e in exprs)
+
 
 def _source_expr(path: SpecPath) -> str:
-    """`F.col("_parsed")[key][key]...`: indexed by segment, never a dotted string (ADR-0007)."""
+    """`F.col("_parsed")[key][key]...`: indexed by segment, never a dotted string (ADR-0007).
+    An `@elem` path starts at the exploded element instead."""
+    if path.segments[0] is EXPLODED:
+        return 'F.col("_elem")' + "".join(f"[{literal(seg)}]" for seg in path.segments[1:])
     return 'F.col("_parsed")' + "".join(f"[{literal(seg)}]" for seg in path.segments)
+
+
+def _call(call: OperatorCall, inputs: list[str]) -> str:
+    """`ops.<op>(<inputs>, <arg>=<literal>, ...)`: the call's arguments as literals."""
+    args = call.model_dump(exclude={"op"})
+    return (
+        f"ops.{call.op}(" + ", ".join(inputs + [f"{k}={literal(v)}" for k, v in args.items()]) + ")"
+    )
+
+
+def _checked(call: OperatorCall, input_expr: str) -> str:
+    """A step's input as its failure check sees it: text holding a null literal is null, since
+    parsing it to null is what it asks for."""
+    if isinstance(call, ParseEmbedded):
+        return f"embedded.without_null_literal({input_expr}, {literal(call.format)})"
+    return input_expr
 
 
 def _mapping_plan(spec: MigrationSpec, mapping: Mapping) -> MappingPlan:
     prefix = f"_{mapping.mapping_id}_s"
     steps = [Step(f"{prefix}0", _source_expr(mapping.source_paths[0]))]
     checks = []
+    diagnostics = []
     for n, call in enumerate(mapping.transform, start=1):
-        args = call.model_dump(exclude={"op"})
-        call_args = ", ".join(
-            [f"F.col({literal(steps[-1].column)})"] + [f"{k}={literal(v)}" for k, v in args.items()]
-        )
-        steps.append(Step(f"{prefix}{n}", f"ops.{call.op}({call_args})"))
-        if not REGISTRY[call.op].intentional_null:
+        entry = REGISTRY[call.op]
+        inputs = [f"F.col({literal(steps[-1].column)})"]
+        if entry.multi_input:
+            inputs += [_source_expr(p) for p in mapping.source_paths[1:]]
+        steps.append(Step(f"{prefix}{n}", _call(call, inputs)))
+        if not entry.produces_null_on_purpose(call):
             reason = f"transform_failed:{mapping.mapping_id}:{call.op}"
             column = mapping.target.split(".")[1]
-            checks.append(FailureCheck(steps[-2].column, steps[-1].column, reason, column))
+            checks.append(FailureCheck(_checked(call, inputs[0]), steps[-1].column, reason, column))
+        if isinstance(call, ParseEmbedded):
+            keys = (
+                f"embedded.unknown_keys({inputs[0]}, {literal(call.format)}, {literal(call.ddl)})"
+            )
+            diagnostics.append(DiagnosticPlan(mapping.mapping_id, keys))
     review = mapping.review
     note = (
         f"{mapping.mapping_id}  {', '.join(str(p) for p in mapping.source_paths)} -> "
         f"{mapping.target}  [{review.status} by {review.reviewer or 'unknown'}, "
         f"spec v{spec.spec_version}]"
     )
-    return MappingPlan(comment(note), tuple(steps), tuple(checks))
+    return MappingPlan(comment(note), tuple(steps), tuple(checks), tuple(diagnostics))
+
+
+def _explode_plan(entity: Entity) -> ExplodePlan | None:
+    """The array an exploded entity's rows come from: its path without the last `[]`,
+    through its pre-transform when it has one."""
+    source = entity.row_source
+    if not isinstance(source, ExplodeRowSource):
+        return None
+    array = _source_expr(SpecPath(source.path.segments[:-1]))
+    if source.pre_transform is None:
+        return ExplodePlan(array, None, None)
+    if REGISTRY[source.pre_transform.op].produces_null_on_purpose(source.pre_transform):
+        return ExplodePlan(_call(source.pre_transform, [array]), None, None)
+    reason = f"transform_failed:row_source:{source.pre_transform.op}"
+    return ExplodePlan(
+        _call(source.pre_transform, [array]), _checked(source.pre_transform, array), reason
+    )
 
 
 def _entity_plan(spec: MigrationSpec, entity: Entity) -> EntityPlan:
@@ -187,6 +265,7 @@ def _entity_plan(spec: MigrationSpec, entity: Entity) -> EntityPlan:
         tuple(entity.primary_key),
         dedup,
         parents(entity),
+        _explode_plan(entity),
     )
 
 
@@ -199,6 +278,10 @@ def _rule_plan(rule: QualityRule) -> RulePlan:
     elif rule.kind == "range":
         bounds = [f"{b}={literal(rule.params[b])}" for b in RANGE_BOUNDS if b in rule.params]
         expr = f"quality.in_range({value}, {', '.join(bounds)}, {allow})"
+    elif rule.kind == "accepted_values":
+        expr = f"quality.accepted_values({value}, {literal(rule.params['values'])}, {allow})"
+    elif rule.kind == "regex":
+        expr = f"quality.matches({value}, {literal(rule.params['pattern'])}, {allow})"
     elif rule.kind == "unique":
         expr = f"quality.unique(({literal(column)},), {allow})"
     else:  # readiness refuses every other kind before code is generated

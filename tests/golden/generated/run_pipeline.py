@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import traceback
 from pathlib import Path
@@ -111,7 +112,15 @@ def _run(
                 result = quality.build_entity(silver.PLANS[name](), parsed)
                 results.append(result)
                 quarantine, q_summary = write(name, "quarantine", result.quarantine)
-                breaches = quality.check_ledger(result.ledger, written, name)
+                # written before the ledger check so invariant 3 counts the tables as written
+                silver_table, s_summary = write(name, "silver", result.silver)
+                breaches = quality.check_ledger(
+                    result.ledger,
+                    written,
+                    name,
+                    silver_rows=s_summary["row_count"],
+                    quarantine_rows=q_summary["row_count"],
+                )
                 ledgers.append(result.ledger)
                 entry = {
                     "layer": "silver",
@@ -119,11 +128,12 @@ def _run(
                     "rules": result.rules,
                     "quarantine": {**q_summary, "reasons": _reason_counts(quarantine)},
                 }
-                failures = result.failures + [f"ledger invariant 1: {b}" for b in breaches]
+                failures = result.failures + breaches
                 if failures:
+                    shutil.rmtree(staging / "silver" / name, ignore_errors=True)
                     tables[name] = {**entry, "status": "failed", "reason": "; ".join(failures)}
                     continue
-                published[name], s_summary = write(name, "silver", result.silver)
+                published[name] = silver_table
                 tables[name] = {**entry, **s_summary, "status": "published"}
             except Exception as exc:
                 fail(name, "silver", exc)
