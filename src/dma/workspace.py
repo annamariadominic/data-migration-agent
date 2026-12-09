@@ -60,6 +60,7 @@ LANDING_DIR = "landing"
 LANDING_FILE = "part-00000.parquet"
 PROFILES_DIR = "profiles"
 OBJECTIVES_DIR = "objectives"
+DESIGNS_DIR = "designs"
 JOBS_DIR = "jobs"
 LOCK_FILE = "lock"
 LOCK_GUARD_FILE = "lock.guard"
@@ -173,6 +174,21 @@ class Workspace:
     def write_objective(self, migration_id: str, version: int, text: str) -> None:
         """Write a new objective version; an existing one is refused (FileExistsError)."""
         write_new(self.migration_dir(migration_id) / OBJECTIVES_DIR / f"v{version:03d}.json", text)
+
+    # --- designs ------------------------------------------------------------------------------
+
+    def list_design_versions(self, migration_id: str) -> list[int]:
+        folder = self.migration_dir(migration_id) / DESIGNS_DIR
+        names = (VERSION_FILE.fullmatch(p.name) for p in folder.glob("v*.json"))
+        return sorted(int(m.group(1)) for m in names if m)
+
+    def read_design(self, migration_id: str, version: int) -> str:
+        path = self.migration_dir(migration_id) / DESIGNS_DIR / f"v{version:03d}.json"
+        return path.read_text(encoding="utf-8")
+
+    def write_design(self, migration_id: str, version: int, text: str) -> None:
+        """Write a new design version; an existing one is refused (FileExistsError)."""
+        write_new(self.migration_dir(migration_id) / DESIGNS_DIR / f"v{version:03d}.json", text)
 
     # --- jobs and the migration lock -----------------------------------------------------------
 

@@ -215,7 +215,7 @@ class Upload(_Model):
 
 
 JobStatus = Literal["queued", "running", "succeeded", "failed"]
-JobKind = Literal["frame_objective"]  # one per entry of service.jobs.KINDS
+JobKind = Literal["frame_objective", "design_silver"]  # one per entry of service.jobs.KINDS
 
 
 class Job(_Model):

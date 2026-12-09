@@ -54,7 +54,15 @@ def _frame_objective(service: Service, params: dict[str, Any]) -> Any:
     return [d.model_dump(mode="json") for d in drafts]
 
 
-KINDS: dict[JobKind, Kind] = {"frame_objective": _frame_objective}
+def _design_silver(service: Service, params: dict[str, Any]) -> Any:
+    design = service.design_silver(params["migration_id"], params.get("objective_version"))
+    return {"design_version": design.design_version}
+
+
+KINDS: dict[JobKind, Kind] = {
+    "frame_objective": _frame_objective,
+    "design_silver": _design_silver,
+}
 
 
 def new_job_id() -> str:

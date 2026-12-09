@@ -1,0 +1,391 @@
+{
+  "cost_usd": null,
+  "format": 1,
+  "identity": {
+    "input_artifact_ids": [
+      "196ea19bb37d6836",
+      "a2db50650cbb2c14",
+      "objective:v001"
+    ],
+    "model": "claude-sonnet-5-5",
+    "output": {
+      "name": "DesignProposal",
+      "schema_sha256": "2b6a1ad2a9ff34ab5dd7f11a86f7db6e83eb72dbd3a0721038b8d23c688f1196",
+      "version": 1
+    },
+    "prompt": {
+      "name": "design",
+      "version": 1
+    },
+    "provider": "anthropic",
+    "rendered_prompt_sha256": "54efdf229916aa2e1f7d12b319071fe57f0dd1c8b321ff9f44f76cbf50851c57",
+    "settings": {
+      "max_tokens": 16000,
+      "temperature": null
+    }
+  },
+  "input_tokens": 6653,
+  "key": "72db845fc884c370eb3caf6fb815c40fa9bc15e320e43f835ff5e755415d8c35",
+  "latency_ms": 18875.752805004595,
+  "output": {
+    "entities": [
+      {
+        "columns": [
+          {
+            "description": "Unique business identifier.",
+            "expected_domain": null,
+            "name": "business_id",
+            "nullable": false,
+            "semantic_role": "identifier",
+            "source_hints": [
+              "business_id"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Business name.",
+            "expected_domain": null,
+            "name": "name",
+            "nullable": true,
+            "semantic_role": "name",
+            "source_hints": [
+              "name"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Street address.",
+            "expected_domain": null,
+            "name": "address",
+            "nullable": true,
+            "semantic_role": "address",
+            "source_hints": [
+              "address"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "City where the business is located; key dimension for rating and price comparisons.",
+            "expected_domain": null,
+            "name": "city",
+            "nullable": true,
+            "semantic_role": "category",
+            "source_hints": [
+              "city"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Two-letter US state code.",
+            "expected_domain": "2-letter state code",
+            "name": "state",
+            "nullable": true,
+            "semantic_role": "code",
+            "source_hints": [
+              "state"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Postal (ZIP) code kept as text.",
+            "expected_domain": "5 digits",
+            "name": "postal_code",
+            "nullable": true,
+            "semantic_role": "code",
+            "source_hints": [
+              "postal_code"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Latitude in decimal degrees.",
+            "expected_domain": "-90 to 90",
+            "name": "latitude",
+            "nullable": true,
+            "semantic_role": "geo",
+            "source_hints": [
+              "latitude"
+            ],
+            "type": "double"
+          },
+          {
+            "description": "Longitude in decimal degrees.",
+            "expected_domain": "-180 to 180",
+            "name": "longitude",
+            "nullable": true,
+            "semantic_role": "geo",
+            "source_hints": [
+              "longitude"
+            ],
+            "type": "double"
+          },
+          {
+            "description": "Average star rating.",
+            "expected_domain": "1.0 to 5.0 in steps of 0.5",
+            "name": "stars",
+            "nullable": true,
+            "semantic_role": "measure",
+            "source_hints": [
+              "stars"
+            ],
+            "type": "double"
+          },
+          {
+            "description": "Number of reviews; source text with thousands separators converted to a number.",
+            "expected_domain": ">= 0",
+            "name": "review_count",
+            "nullable": true,
+            "semantic_role": "measure",
+            "source_hints": [
+              "review_count"
+            ],
+            "type": "bigint"
+          },
+          {
+            "description": "Whether the business is currently open (1 = open, 0 = closed).",
+            "expected_domain": "true/false",
+            "name": "is_open",
+            "nullable": true,
+            "semantic_role": "flag",
+            "source_hints": [
+              "is_open"
+            ],
+            "type": "boolean"
+          },
+          {
+            "description": "Restaurant price range level.",
+            "expected_domain": "1 to 4",
+            "name": "price_range",
+            "nullable": true,
+            "semantic_role": "category",
+            "source_hints": [
+              "attributes.`RestaurantsPriceRange2`"
+            ],
+            "type": "int"
+          },
+          {
+            "description": "Whether the business offers takeout; 'None' treated as null.",
+            "expected_domain": "true/false",
+            "name": "takes_out",
+            "nullable": true,
+            "semantic_role": "flag",
+            "source_hints": [
+              "attributes.`RestaurantsTakeOut`"
+            ],
+            "type": "boolean"
+          },
+          {
+            "description": "WiFi availability, cleaned of quote and u prefix.",
+            "expected_domain": "free, paid, no",
+            "name": "wifi",
+            "nullable": true,
+            "semantic_role": "category",
+            "source_hints": [
+              "attributes.`WiFi`"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Garage parking available.",
+            "expected_domain": "true/false",
+            "name": "parking_garage",
+            "nullable": true,
+            "semantic_role": "flag",
+            "source_hints": [
+              "attributes.`BusinessParking`"
+            ],
+            "type": "boolean"
+          },
+          {
+            "description": "Lot parking available.",
+            "expected_domain": "true/false",
+            "name": "parking_lot",
+            "nullable": true,
+            "semantic_role": "flag",
+            "source_hints": [
+              "attributes.`BusinessParking`"
+            ],
+            "type": "boolean"
+          },
+          {
+            "description": "Street parking available.",
+            "expected_domain": "true/false",
+            "name": "parking_street",
+            "nullable": true,
+            "semantic_role": "flag",
+            "source_hints": [
+              "attributes.`BusinessParking`"
+            ],
+            "type": "boolean"
+          },
+          {
+            "description": "Validated parking available.",
+            "expected_domain": "true/false",
+            "name": "parking_validated",
+            "nullable": true,
+            "semantic_role": "flag",
+            "source_hints": [
+              "attributes.`BusinessParking`"
+            ],
+            "type": "boolean"
+          },
+          {
+            "description": "Loyalty tier; rarely populated.",
+            "expected_domain": null,
+            "name": "loyalty_tier",
+            "nullable": true,
+            "semantic_role": "category",
+            "source_hints": [
+              "loyalty_tier"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Monday opening hours as open-close times.",
+            "expected_domain": "H:M-H:M",
+            "name": "hours_monday",
+            "nullable": true,
+            "semantic_role": "text",
+            "source_hints": [
+              "hours.`Monday`"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Tuesday opening hours.",
+            "expected_domain": "H:M-H:M",
+            "name": "hours_tuesday",
+            "nullable": true,
+            "semantic_role": "text",
+            "source_hints": [
+              "hours.`Tuesday`"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Wednesday opening hours.",
+            "expected_domain": "H:M-H:M",
+            "name": "hours_wednesday",
+            "nullable": true,
+            "semantic_role": "text",
+            "source_hints": [
+              "hours.`Wednesday`"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Thursday opening hours.",
+            "expected_domain": "H:M-H:M",
+            "name": "hours_thursday",
+            "nullable": true,
+            "semantic_role": "text",
+            "source_hints": [
+              "hours.`Thursday`"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Friday opening hours.",
+            "expected_domain": "H:M-H:M",
+            "name": "hours_friday",
+            "nullable": true,
+            "semantic_role": "text",
+            "source_hints": [
+              "hours.`Friday`"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Saturday opening hours.",
+            "expected_domain": "H:M-H:M",
+            "name": "hours_saturday",
+            "nullable": true,
+            "semantic_role": "text",
+            "source_hints": [
+              "hours.`Saturday`"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Sunday opening hours.",
+            "expected_domain": "H:M-H:M",
+            "name": "hours_sunday",
+            "nullable": true,
+            "semantic_role": "text",
+            "source_hints": [
+              "hours.`Sunday`"
+            ],
+            "type": "string"
+          }
+        ],
+        "dedup": true,
+        "description": "One row per business with location, rating, review volume, open status, price range, selected attributes and weekly opening hours.",
+        "explode_path": null,
+        "foreign_keys": [],
+        "grain": "One row per business, identified by business_id.",
+        "name": "business",
+        "pre_transform": null,
+        "primary_key": [
+          "business_id"
+        ],
+        "row_source": "root"
+      },
+      {
+        "columns": [
+          {
+            "description": "Business the category belongs to.",
+            "expected_domain": null,
+            "name": "business_id",
+            "nullable": false,
+            "semantic_role": "foreign_key",
+            "source_hints": [
+              "business_id"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Category label (HTML entities decoded).",
+            "expected_domain": null,
+            "name": "category",
+            "nullable": false,
+            "semantic_role": "category",
+            "source_hints": [
+              "@elem"
+            ],
+            "type": "string"
+          }
+        ],
+        "dedup": true,
+        "description": "Business-to-category assignments from the comma-separated categories list.",
+        "explode_path": "categories[]",
+        "foreign_keys": [
+          {
+            "columns": [
+              "business_id"
+            ],
+            "ref_columns": [
+              "business_id"
+            ],
+            "ref_entity": "business"
+          }
+        ],
+        "grain": "One row per business and category.",
+        "name": "business_category",
+        "pre_transform": {
+          "args_json": "{\"delimiter\": \",\"}",
+          "op": "split_to_array"
+        },
+        "primary_key": [
+          "business_id",
+          "category"
+        ],
+        "row_source": "explode"
+      }
+    ],
+    "source_dispositions": []
+  },
+  "output_tokens": 3018,
+  "prompt_sha256": "009bf11e26671727141dffb3757bb3623fbb28c40d78d5dc2c4b83e213237f99",
+  "recorded_at": "2026-12-09T22:00:05+00:00",
+  "resolved_model": "claude-sonnet-5-5"
+}
