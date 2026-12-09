@@ -1,0 +1,592 @@
+"""Pure logic for the annotation tool: locating inputs, the draft store, deterministic source
+inspection, building the reference-suite files and validating them.
+
+Nothing here proposes labels. It reads the frozen sample, its contract and profile (all
+deterministic), stores what the annotator enters, and serialises it in the ADR-0021 formats.
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import re
+import uuid
+from collections import Counter
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from dma.config import load_config
+from dma.evaluation.reference import (
+    DONT_CARE,
+    DRIFT_KINDS,
+    FAULT_CATEGORIES,
+    SUITE_FILES,
+    DriftScenarios,
+    Faults,
+    GoldenRecords,
+    ReferenceDesign,
+    ReferenceMappings,
+    ReferenceSuite,
+    dump_yaml,
+)
+from dma.runtime.reader import SourceFile, file_sha256, read_jsonl
+from dma.spec.paths import ELEMENT, EXPLODED, SpecPath
+
+REPO = Path(__file__).resolve().parents[2]
+EVAL_DIR = REPO / "eval" / "yelp"  # committed: structure, ids and synthetic values only
+FIXTURE_FILE = REPO / "examples" / "fixtures" / "yelp_like_50.jsonl"
+FIXTURE_GOLDEN = REPO / "eval" / "fixtures" / "golden_records.yaml"
+FREEZE_FILE = EVAL_DIR / "freeze.json"
+
+MAPPINGS_RANGE = (20, 30)
+YELP_GOLDEN_RANGE = (10, 15)
+
+
+# --- Locations --------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Locations:
+    data_dir: Path
+    workspace: Path
+
+    @property
+    def draft(self) -> Path:
+        return self.data_dir / "eval" / "yelp" / "annotation_draft.json"
+
+    @property
+    def backups(self) -> Path:
+        return self.data_dir / "eval" / "yelp" / "annotation_backups"
+
+    @property
+    def yelp_golden(self) -> Path:
+        return self.data_dir / "eval" / "yelp" / "golden_records.yaml"
+
+    def samples(self) -> list[Path]:
+        return sorted((self.data_dir / "samples").glob("*.jsonl"))
+
+
+def locations(data_dir: str | None, workspace: str | None) -> Locations:
+    cfg = load_config(REPO / "dma.yaml", env_file=None).config
+    return Locations(
+        data_dir=Path(data_dir).resolve() if data_dir else cfg.data_dir,
+        workspace=Path(workspace).resolve() if workspace else cfg.workspace,
+    )
+
+
+# --- Source records ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Record:
+    position: str
+    raw: str
+    record_hash: str | None
+    parse_error: str | None
+    data: Any  # the parsed record, or None
+
+
+@dataclass(frozen=True)
+class Source:
+    name: str
+    path: Path
+    sha256: str
+    records: tuple[Record, ...]
+
+
+def load_source(path: Path) -> Source:
+    """Read a JSONL file with the production reader, so positions and record hashes are exactly
+    what landing holds (`_source_position`, `_record_hash`)."""
+    sha = file_sha256(path)
+    rows = read_jsonl([SourceFile(path=path, relative=path.name, sha256=sha)], source_id="annotate")
+    records = []
+    for row in rows:
+        data = json.loads(row["_raw"]) if row["_parse_error"] is None else None
+        records.append(
+            Record(
+                row["_source_position"], row["_raw"], row["_record_hash"], row["_parse_error"], data
+            )
+        )
+    return Source(path.name, path, sha, tuple(records))
+
+
+def find_batch_artifacts(workspace: Path, sha256: str) -> tuple[dict | None, dict | None, str]:
+    """The newest registered batch made of exactly this file: its contract and profile
+    (deterministic outputs of `infer_schema` and the profiler), and where they came from."""
+    best: tuple[str, Path] | None = None
+    for manifest_path in workspace.glob("migrations/*/batches/*/manifest.json"):
+        manifest = json.loads(manifest_path.read_text())
+        if [f["sha256"] for f in manifest.get("files", [])] == [sha256]:
+            stamp = manifest.get("created_at", "")
+            if (manifest_path.parent / "contract.json").is_file() and (
+                best is None or stamp > best[0]
+            ):
+                best = (stamp, manifest_path.parent)
+    if best is None:
+        return None, None, "no registered batch of this file in the workspace"
+    batch_dir = best[1]
+    contract = json.loads((batch_dir / "contract.json").read_text())
+    profile = None
+    for p in sorted((batch_dir.parent.parent / "profiles").glob("*.json")):
+        candidate = json.loads(p.read_text())
+        if candidate.get("batch_id") == batch_dir.name:
+            profile = candidate
+    return contract, profile, str(batch_dir.relative_to(workspace))
+
+
+def values_at(data: Any, path: SpecPath) -> list[Any]:
+    """Every value at `path` in one record; `[]` fans out over arrays. A missing key yields
+    nothing, a null yields None."""
+    current: list[Any] = [data]
+    for seg in path.segments:
+        nxt: list[Any] = []
+        for value in current:
+            if seg is ELEMENT:
+                if isinstance(value, list):
+                    nxt.extend(value)
+            elif isinstance(value, dict) and isinstance(seg, str) and seg in value:
+                nxt.append(value[seg])
+        current = nxt
+    return current
+
+
+def flatten(data: Any, prefix: tuple = ()) -> list[tuple[str, Any]]:
+    """Leaf (path, value) pairs in display notation, for showing one record."""
+    if isinstance(data, dict) and data:
+        out = []
+        for key, value in data.items():
+            out += flatten(value, prefix + (key,))
+        return out
+    if isinstance(data, list) and data and prefix:
+        out = []
+        for i, value in enumerate(data):
+            out += [
+                (f"{p}  [{i}]" if not isinstance(value, dict | list) else p, v)
+                for p, v in flatten(value, prefix + (ELEMENT,))
+            ]
+        return out
+    return [(str(SpecPath(prefix)) if prefix else "(root)", data)]
+
+
+_LITERAL_START = re.compile(r"^\s*[\[{]")
+
+
+def embedded_preview(value: Any) -> Any:
+    """A string holding a JSON or Python-literal structure, parsed for display only (literal
+    evaluation with a length cap, never eval). Anything else: None."""
+    if not isinstance(value, str) or len(value) > 5000 or not _LITERAL_START.match(value):
+        return None
+    try:
+        return json.loads(value)
+    except ValueError:
+        pass
+    try:
+        return ast.literal_eval(value)
+    except (ValueError, SyntaxError, MemoryError, RecursionError):
+        return None
+
+
+def hash_counts(source: Source) -> Counter:
+    return Counter(r.record_hash for r in source.records if r.record_hash)
+
+
+# --- Path options -----------------------------------------------------------------------------
+
+
+def contract_paths(contract: dict | None) -> list[str]:
+    return [f["path"] for f in contract["fields"]] if contract else []
+
+
+def contract_types(contract: dict | None) -> dict[str, str]:
+    return {f["path"]: f["type"] for f in contract["fields"]} if contract else {}
+
+
+def mapping_path_options(paths: list[str], explode_path: str | None) -> list[str]:
+    """Paths a mapping may read: every contract path, plus `@elem` forms when the target entity
+    explodes a path (`@elem` is the element itself, `@elem.x` a field of it)."""
+    if not explode_path:
+        return paths
+    base = SpecPath.parse(explode_path).segments
+    elem = ["@elem"]
+    for text in paths:
+        segs = SpecPath.parse(text).segments
+        if len(segs) > len(base) + 1 and segs[: len(base)] == base and segs[len(base)] is ELEMENT:
+            elem.append(str(SpecPath((EXPLODED, *segs[len(base) + 1 :]))))
+    return elem + paths
+
+
+# --- Draft store ------------------------------------------------------------------------------
+
+
+def new_uid() -> str:
+    return uuid.uuid4().hex[:10]
+
+
+def empty_draft() -> dict:
+    return {
+        "design": {"design_version": 1, "notes": "", "entities": [], "gold": []},
+        "mappings": [],
+        "golden": {"yelp": [], "fixture": []},
+        "faults": {"seed": 42, "faults": []},
+        "drift": [],
+        "meta": {"created_at": _now(), "updated_at": None},
+    }
+
+
+def load_draft(loc: Locations) -> dict:
+    if loc.draft.is_file():
+        draft = json.loads(loc.draft.read_text(encoding="utf-8"))
+        base = empty_draft()
+        base.update(draft)
+        return base
+    return empty_draft()
+
+
+def save_draft(loc: Locations, draft: dict) -> None:
+    """Atomic write, plus a timestamped backup at most every five minutes (last 30 kept)."""
+    draft["meta"]["updated_at"] = _now()
+    loc.draft.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(draft, indent=2, ensure_ascii=False)
+    tmp = loc.draft.with_suffix(".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(loc.draft)
+    loc.backups.mkdir(exist_ok=True)
+    backups = sorted(loc.backups.glob("annotation_draft.*.json"))
+    if not backups or _older_than(backups[-1], 300):
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+        (loc.backups / f"annotation_draft.{stamp}.json").write_text(text, encoding="utf-8")
+        for old in sorted(loc.backups.glob("annotation_draft.*.json"))[:-30]:
+            old.unlink()
+
+
+def _older_than(path: Path, seconds: int) -> bool:
+    return datetime.now().timestamp() - path.stat().st_mtime > seconds
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def strip_uids(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: strip_uids(v) for k, v in value.items() if k != "_uid"}
+    if isinstance(value, list):
+        return [strip_uids(v) for v in value]
+    return value
+
+
+def next_id(prefix: str, existing: list[str]) -> str:
+    numbers = [int(e.split("-")[1]) for e in existing if re.fullmatch(rf"{prefix}-\d+", e)]
+    return f"{prefix}-{max(numbers, default=0) + 1:03d}"
+
+
+# --- Cell values for golden records -----------------------------------------------------------
+
+_NUMERIC_INT = re.compile(r"tinyint|smallint|int|bigint")
+_NUMERIC_FLOAT = re.compile(r"float|double|decimal\(\d+,\d+\)")
+
+
+class CellError(ValueError):
+    pass
+
+
+def parse_cell(text: str | None, column_type: str) -> Any:
+    """What an annotator typed, as the expected value: `*` don't care, `null` an explicit null,
+    otherwise the value read for the column's type. A blank cell is an error: say `*`."""
+    if text is None or str(text).strip() == "":
+        raise CellError("blank: enter a value, null, or * (don't care)")
+    text = str(text).strip()
+    if text == DONT_CARE:
+        return DONT_CARE
+    if text == "null":
+        return None
+    if column_type.startswith("array<"):
+        try:
+            value = json.loads(text)
+        except ValueError as e:
+            raise CellError(f'{text!r}: write an array as JSON, e.g. ["a", "b"]') from e
+        if not isinstance(value, list):
+            raise CellError(f"{text!r}: not an array")
+        return value
+    if column_type == "boolean":
+        if text.lower() in ("true", "false"):
+            return text.lower() == "true"
+        raise CellError(f"{text!r}: write true or false")
+    if _NUMERIC_INT.fullmatch(column_type):
+        try:
+            return int(text)
+        except ValueError as e:
+            raise CellError(f"{text!r}: not an integer") from e
+    if _NUMERIC_FLOAT.fullmatch(column_type):
+        try:
+            return float(text) if column_type in ("float", "double") else str(Decimal(text))
+        except (ValueError, InvalidOperation) as e:
+            raise CellError(f"{text!r}: not a number") from e
+    if text.startswith('"') and text.endswith('"') and len(text) >= 2:
+        return json.loads(text)  # a quoted string, e.g. "null" or "*" as literal text
+    return text
+
+
+def format_cell(value: Any) -> str:
+    """The inverse of `parse_cell`, for editing a saved value."""
+    if value is None:
+        return "null"
+    if value == DONT_CARE:
+        return DONT_CARE
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, str) and value in ("null", DONT_CARE, ""):
+        return json.dumps(value)
+    return str(value)
+
+
+# --- Building and validating the files --------------------------------------------------------
+
+
+@dataclass
+class Built:
+    design: ReferenceDesign | None = None
+    mappings: ReferenceMappings | None = None
+    faults: Faults | None = None
+    drift: DriftScenarios | None = None
+    yelp_golden: GoldenRecords | None = None
+    fixture_golden: GoldenRecords | None = None
+    errors: dict[str, list[str]] | None = None
+    findings: list[str] | None = None
+
+
+def _errors(e: ValidationError) -> list[str]:
+    return [
+        f"{'.'.join(str(p) for p in err['loc']) or '(file)'}: {err['msg']}" for err in e.errors()
+    ]
+
+
+def design_payload(draft: dict) -> dict:
+    d = strip_uids(draft["design"])
+    return {
+        "origin": "reference",
+        "notes": d.get("notes", ""),
+        "design": {
+            "design_version": d["design_version"],
+            "entities": d["entities"],
+            "gold": d["gold"],
+        },
+    }
+
+
+def golden_payload(draft: dict, which: str, source: Source | None) -> dict | None:
+    records = strip_uids(draft["golden"][which])
+    if not records or source is None:
+        return None
+    return {
+        "design_version": draft["design"]["design_version"],
+        "source_file": source.name,
+        "source_file_sha256": source.sha256,
+        "records": records,
+    }
+
+
+def build(draft: dict, yelp: Source | None, fixture: Source | None) -> Built:
+    out = Built(errors={})
+    assert out.errors is not None
+    attempts = {
+        "design": (ReferenceDesign, design_payload(draft)),
+        "mappings": (
+            ReferenceMappings,
+            {
+                "design_version": draft["design"]["design_version"],
+                "mappings": strip_uids(draft["mappings"]),
+            },
+        ),
+        "faults": (Faults, strip_uids(draft["faults"])),
+        "drift": (DriftScenarios, {"scenarios": strip_uids(draft["drift"])}),
+        "yelp_golden": (GoldenRecords, golden_payload(draft, "yelp", yelp)),
+        "fixture_golden": (GoldenRecords, golden_payload(draft, "fixture", fixture)),
+    }
+    for name, (model, payload) in attempts.items():
+        if payload is None:
+            out.errors[name] = ["nothing labelled yet"]
+            continue
+        try:
+            setattr(out, name, model.model_validate(payload))
+        except ValidationError as e:
+            out.errors[name] = _errors(e)
+    findings: list[str] = []
+    if out.design and out.mappings and out.faults and out.drift:
+        suite = ReferenceSuite(
+            design=out.design, mappings=out.mappings, faults=out.faults, drift=out.drift
+        )
+        findings += suite.findings([g for g in (out.yelp_golden, out.fixture_golden) if g])
+        findings += design_checks(draft)
+    out.findings = findings
+    return out
+
+
+def design_checks(draft: dict) -> list[str]:
+    """Structural checks the spec models leave to the design validator: keys exist and are not
+    nullable, foreign keys point at real columns."""
+    out = []
+    entities = {e["name"]: e for e in draft["design"]["entities"]}
+    for e in entities.values():
+        cols = {c["name"]: c for c in e["columns"]}
+        for k in e["primary_key"]:
+            if k not in cols:
+                out.append(f"{e['name']}: primary key {k} is not a column")
+            elif cols[k].get("nullable", True):
+                out.append(f"{e['name']}: primary key {k} is nullable")
+        for fk in e.get("foreign_keys", []):
+            ref = entities.get(fk["ref_entity"])
+            if ref is None:
+                out.append(f"{e['name']}.{fk['name']}: unknown entity {fk['ref_entity']}")
+                continue
+            ref_cols = {c["name"] for c in ref["columns"]}
+            out += [
+                f"{e['name']}.{fk['name']}: {c} is not a column of {e['name']}"
+                for c in fk["columns"]
+                if c not in cols
+            ]
+            out += [
+                f"{e['name']}.{fk['name']}: {c} is not a column of {ref['name']}"
+                for c in fk["ref_columns"]
+                if c not in ref_cols
+            ]
+    return out
+
+
+# --- Hygiene ----------------------------------------------------------------------------------
+
+_YELP_ID = re.compile(r"[A-Za-z0-9_-]{22}")
+
+
+def hygiene_problems(texts: dict[str, str], yelp: Source | None) -> list[str]:
+    """Committed text must hold no record identifier from the real sample (data hygiene)."""
+    if yelp is None:
+        return []
+    ids = {
+        v
+        for r in yelp.records
+        if isinstance(r.data, dict)
+        for v in [r.data.get("business_id")]
+        if isinstance(v, str)
+    }
+    out = []
+    for name, text in texts.items():
+        leaked = sorted(set(_YELP_ID.findall(text)) & ids)
+        if leaked:
+            out.append(f"{name}: holds {len(leaked)} identifier(s) from the real sample")
+    return out
+
+
+# --- Export -----------------------------------------------------------------------------------
+
+
+def committed_texts(built: Built) -> dict[str, str]:
+    """The committed files' text, by repo-relative path."""
+    texts: dict[str, str] = {}
+    rel = EVAL_DIR.relative_to(REPO)
+    if built.design:
+        texts[str(rel / SUITE_FILES["design"])] = built.design.to_json()
+    for key, model in (
+        ("mappings", built.mappings),
+        ("faults", built.faults),
+        ("drift", built.drift),
+    ):
+        if model:
+            texts[str(rel / SUITE_FILES[key])] = dump_yaml(model)
+    if built.fixture_golden:
+        texts[str(FIXTURE_GOLDEN.relative_to(REPO))] = dump_yaml(built.fixture_golden)
+    return texts
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def export(built: Built, loc: Locations, yelp: Source) -> dict:
+    """Write every file and the freeze record; return the freeze record."""
+    texts = committed_texts(built)
+    for rel, text in texts.items():
+        path = REPO / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    assert built.yelp_golden is not None
+    golden_text = dump_yaml(built.yelp_golden)
+    loc.yelp_golden.parent.mkdir(parents=True, exist_ok=True)
+    loc.yelp_golden.write_text(golden_text, encoding="utf-8")
+    freeze = {
+        "exported_at": _now(),
+        "source_sample": {"file": yelp.name, "sha256": yelp.sha256, "records": len(yelp.records)},
+        "golden_records": {
+            "path": "<data_dir>/" + str(loc.yelp_golden.relative_to(loc.data_dir)),
+            "sha256": sha256_text(golden_text),
+            "records": len(built.yelp_golden.records),
+        },
+        "committed_files": {rel: sha256_text(t) for rel, t in sorted(texts.items())},
+    }
+    FREEZE_FILE.write_text(json.dumps(freeze, indent=2) + "\n", encoding="utf-8")
+    return freeze
+
+
+# --- Progress ---------------------------------------------------------------------------------
+
+
+def progress(draft: dict, built: Built) -> list[tuple[str, bool, str]]:
+    """Each acceptance criterion of the issue: (criterion, met, detail)."""
+    errs = built.errors or {}
+    n_map = len(draft["mappings"])
+    n_yelp = len(draft["golden"]["yelp"])
+    n_fix = len(draft["golden"]["fixture"])
+    cats = {f["category"] for f in draft["faults"]["faults"]}
+    kinds = {s["kind"] for s in draft["drift"]}
+    entities = len(draft["design"]["entities"])
+    lo, hi = MAPPINGS_RANGE
+    glo, ghi = YELP_GOLDEN_RANGE
+    return [
+        (
+            "Reference design (TargetDesign, origin: reference) validates",
+            built.design is not None,
+            f"{entities} entities, {len(draft['design']['gold'])} gold tables"
+            + ("" if built.design else f" · {len(errs.get('design', []))} error(s)"),
+        ),
+        (
+            f"{lo}–{hi} reference mappings, valid",
+            lo <= n_map <= hi and built.mappings is not None,
+            f"{n_map} labelled",
+        ),
+        (
+            "Faults cover the 4 categories",
+            built.faults is not None,
+            f"{len(cats)}/4: missing {', '.join(sorted(set(FAULT_CATEGORIES) - cats)) or 'none'}",
+        ),
+        (
+            "Drift scenarios: added field, rename, numbers as strings",
+            built.drift is not None,
+            f"{len(kinds)}/3: missing {', '.join(sorted(set(DRIFT_KINDS) - kinds)) or 'none'}",
+        ),
+        (
+            f"{glo}–{ghi} Yelp golden records, keyed by occurrence",
+            glo <= n_yelp <= ghi and built.yelp_golden is not None,
+            f"{n_yelp} labelled",
+        ),
+        (
+            "Fixture golden records (committed)",
+            built.fixture_golden is not None,
+            f"{n_fix} labelled",
+        ),
+        (
+            "Cross-file references consistent",
+            built.findings == []
+            and all(
+                x is not None for x in (built.design, built.mappings, built.faults, built.drift)
+            ),
+            f"{len(built.findings or [])} finding(s)",
+        ),
+    ]
