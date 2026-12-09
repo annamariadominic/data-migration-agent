@@ -1,0 +1,369 @@
+{
+  "change_log": [
+    {
+      "approval_ids": [],
+      "spec_version": 1,
+      "summary": "Hand-written spec reading the Python-literal attributes and splitting categories."
+    }
+  ],
+  "design": {
+    "design_version": 1,
+    "entities": [
+      {
+        "columns": [
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "business_id",
+            "nullable": false,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "name",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "wifi",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "parking_garage",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "boolean"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "parking_lot",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "boolean"
+          }
+        ],
+        "dedup": {
+          "keep": "first_by_src_ordinal",
+          "keys": null
+        },
+        "description": "One row per business.",
+        "foreign_keys": [],
+        "grain": "one row per business_id",
+        "name": "business",
+        "primary_key": [
+          "business_id"
+        ],
+        "row_source": {
+          "kind": "root"
+        }
+      },
+      {
+        "columns": [
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "business_id",
+            "nullable": false,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "category",
+            "nullable": false,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          }
+        ],
+        "dedup": {
+          "keep": "first_by_src_ordinal",
+          "keys": null
+        },
+        "description": "One row per category of a business.",
+        "foreign_keys": [
+          {
+            "columns": [
+              "business_id"
+            ],
+            "name": "fk_business",
+            "ref_columns": [
+              "business_id"
+            ],
+            "ref_entity": "business"
+          }
+        ],
+        "grain": "one row per business and category",
+        "name": "business_category",
+        "primary_key": [
+          "business_id",
+          "category"
+        ],
+        "row_source": {
+          "kind": "explode",
+          "path": "categories[]",
+          "pre_transform": {
+            "delimiter": ",",
+            "op": "split_to_array"
+          }
+        }
+      }
+    ],
+    "gold": [],
+    "rejected_gold": [],
+    "unanswered_questions": [],
+    "validation": null
+  },
+  "mappings": [
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-001",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "business_id"
+      ],
+      "target": "business.business_id",
+      "transform": [
+        {
+          "op": "trim"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-002",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "name"
+      ],
+      "target": "business.name",
+      "transform": [
+        {
+          "op": "trim"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-003",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "attributes.`WiFi`"
+      ],
+      "target": "business.wifi",
+      "transform": [
+        {
+          "ddl": "string",
+          "format": "python_literal",
+          "op": "parse_embedded"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-004",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "attributes.`BusinessParking`"
+      ],
+      "target": "business.parking_garage",
+      "transform": [
+        {
+          "ddl": "struct<garage:boolean,lot:boolean>",
+          "format": "python_literal",
+          "op": "parse_embedded"
+        },
+        {
+          "op": "get_field",
+          "path": [
+            "garage"
+          ]
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-005",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "attributes.`BusinessParking`"
+      ],
+      "target": "business.parking_lot",
+      "transform": [
+        {
+          "ddl": "struct<garage:boolean,lot:boolean>",
+          "format": "python_literal",
+          "op": "parse_embedded"
+        },
+        {
+          "op": "get_field",
+          "path": [
+            "lot"
+          ]
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-006",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "business_id"
+      ],
+      "target": "business_category.business_id",
+      "transform": [
+        {
+          "op": "trim"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-007",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "@elem"
+      ],
+      "target": "business_category.category",
+      "transform": [],
+      "unsupported": null
+    }
+  ],
+  "model_version": 1,
+  "objective_ref": null,
+  "origin": "hand_written",
+  "parent_version": null,
+  "rules": [
+    {
+      "allow_null": false,
+      "kind": "not_null",
+      "origin": "hand_written",
+      "params": {},
+      "rationale": "a business without an id cannot be loaded",
+      "rule_id": "r-001",
+      "severity": "quarantine",
+      "target": "business.business_id"
+    },
+    {
+      "allow_null": true,
+      "kind": "accepted_values",
+      "origin": "hand_written",
+      "params": {
+        "values": [
+          "free",
+          "no",
+          "paid"
+        ]
+      },
+      "rationale": "Yelp WiFi has three answers",
+      "rule_id": "r-002",
+      "severity": "quarantine",
+      "target": "business.wifi"
+    },
+    {
+      "allow_null": false,
+      "kind": "not_null",
+      "origin": "hand_written",
+      "params": {},
+      "rationale": "a category of a business without an id has no parent",
+      "rule_id": "r-003",
+      "severity": "quarantine",
+      "target": "business_category.business_id"
+    }
+  ],
+  "source": {
+    "contract_id": "unpinned",
+    "record_format": "jsonl",
+    "schema_fingerprint": "unpinned",
+    "source_id": "unpinned"
+  },
+  "source_dispositions": [],
+  "spec_version": 1,
+  "status": "approved"
+}

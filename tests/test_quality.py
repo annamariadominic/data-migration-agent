@@ -57,12 +57,40 @@ def test_unique_counts_holders_and_null_keys_follow_allow_null(spark):
     assert judged(True) == {1: False, 2: False, 3: True, 4: True, 5: True}
 
 
+def test_accepted_values_and_regex_follow_allow_null(spark):
+    states = quality.accepted_values(F_col("v"), ["AZ", "NV"])
+    assert _values(spark, ["AZ", "TX", None], "string", states) == [True, False, False]
+    allowed = quality.accepted_values(F_col("v"), ["AZ"], allow_null=True)
+    assert _values(spark, ["AZ", None], "string", allowed) == [True, True]
+    codes = quality.matches(F_col("v"), r"\d{5}")
+    assert _values(spark, ["85732", "857321", "x85732", None], "string", codes) == [
+        True,
+        False,
+        False,
+        False,
+    ]
+    lines = quality.matches(F_col("v"), r"\d+")
+    assert _values(spark, ["12\n"], "string", lines) == [False]  # whole value, not one line
+
+
+def F_col(name):  # noqa: N802
+    from pyspark.sql import functions as F
+
+    return F.col(name)
+
+
 def test_no_rule_is_ever_null(spark):
     from pyspark.sql import functions as F
 
     v = F.col("v")
-    for expr in (quality.not_null(v), quality.in_range(v, 0, 1), quality.unique(["v"])):
+    for expr in (
+        quality.not_null(v),
+        quality.in_range(v, 0, 1),
+        quality.unique(["v"]),
+        quality.accepted_values(v, [0.5]),
+    ):
         assert None not in _values(spark, [None, 0.5, None], "double", expr)
+    assert None not in _values(spark, [None, "a"], "string", quality.matches(v, "a"))
 
 
 # --- the whole entity order --------------------------------------------------------------------
@@ -211,11 +239,189 @@ def test_the_ledger_check_finds_missing_repeated_and_unknown_records(spark):
 
     breaches = quality.check_ledger(broken.unionByName(stranger), parsed, "business")
 
-    assert breaches == [
-        "1 bronze records have no ledger row for business",
-        "1 bronze records have more than one ledger row for business",
-        "1 ledger rows for business name no bronze record",
+    assert breaches[:3] == [
+        "ledger invariant 1: 1 bronze records have no ledger row for business",
+        "ledger invariant 1: 1 bronze records have more than one ledger row for business",
+        "ledger invariant 1: 1 ledger rows for business name no bronze record",
     ]
+
+
+def test_the_ledger_check_finds_unclosed_counts_and_unreconciled_totals(spark):
+    parsed = _parsed(spark, RECORDS)
+    result = quality.build_entity(_plan(), parsed)
+    loaded, quarantined = result.counts["loaded"], result.quarantine.count()
+    assert quality.check_ledger(result.ledger, parsed, "business", loaded, quarantined) == []
+
+    unclosed = result.ledger.selectExpr(
+        *[
+            "IF(ingest_id = 'id0', 2, expected_rows) AS expected_rows"
+            if c == "expected_rows"
+            else c
+            for c in quality.LEDGER_COLUMNS
+        ]
+    )
+    assert quality.check_ledger(unclosed, parsed, "business") == [
+        "ledger invariant 2: 1 ledger rows for business do not account for their expected rows"
+    ]
+    uncounted = result.ledger.selectExpr(
+        *[
+            "CAST(NULL AS BIGINT) AS loaded_rows" if c == "loaded_rows" else c
+            for c in quality.LEDGER_COLUMNS
+        ]
+    )
+    breaches = quality.check_ledger(uncounted, parsed, "business")
+    assert breaches == [
+        f"ledger invariant 2: {result.ledger.count()} ledger rows for business do not account "
+        "for their expected rows"
+    ]
+    assert quality.check_ledger(result.ledger, parsed, "business", loaded + 1, quarantined - 1) == [
+        f"ledger invariant 3: the ledger counts {loaded} loaded rows for business, "
+        f"but its silver table has {loaded + 1}",
+        f"ledger invariant 3: the ledger counts {quarantined} quarantined rows for business, "
+        f"but its quarantine table has {quarantined - 1}",
+    ]
+
+
+# --- exploded entities --------------------------------------------------------------------------
+
+
+def _parsed_orders(spark, records):
+    from pyspark.sql import functions as F
+
+    rows = []
+    for n, r in enumerate(records):
+        if isinstance(r, str):
+            rows.append((r, "Expecting value", f"id{n}", n, "b", "run"))
+        else:
+            rows.append((json.dumps(r), None, f"id{n}", n, "b", "run"))
+    schema = "_raw string, _parse_error string, _ingest_id string, _src_ordinal bigint, "
+    schema += "_batch_id string, _run_id string"
+    bronze = spark.createDataFrame(rows, schema)
+    parsed_schema = "id string, items array<struct<sku:string,qty:string>>, tags string"
+    return bronze.withColumn(
+        "_parsed",
+        F.when(F.col("_parse_error").isNull(), F.from_json("_raw", parsed_schema)),
+    )
+
+
+def _item_plan(row_source=None):
+    from pyspark.sql import functions as F
+
+    def steps(df):
+        return (
+            df.withColumn("_m-001_s0", F.col("_parsed")["id"])
+            .withColumn("_m-002_s0", F.col("_elem")["sku"])
+            .withColumn("_m-003_s0", F.col("_elem")["qty"])
+            .withColumn("_m-003_s1", ops.cast(F.col("_m-003_s0"), to="bigint"))
+        )
+
+    return quality.EntityPlan(
+        name="order_item",
+        steps=steps,
+        columns=(
+            quality.OutputColumn("order_id", "string", F.col("_m-001_s0")),
+            quality.OutputColumn("sku", "string", F.col("_m-002_s0")),
+            quality.OutputColumn("qty", "bigint", F.col("_m-003_s1")),
+        ),
+        checks=(
+            quality.StepCheck(
+                "transform_failed:m-003:cast",
+                "qty",
+                F.col("_m-003_s0").isNotNull() & F.col("_m-003_s1").isNull(),
+            ),
+        ),
+        row_rules=(
+            quality.Rule("r-001", "not_null", "sku", "quarantine", quality.not_null(F.col("sku"))),
+        ),
+        table_rules=(),
+        primary_key=("order_id", "sku"),
+        dedup_keys=("order_id", "sku"),
+        row_source=row_source or quality.ExplodeSource(array=F.col("_parsed")["items"]),
+    )
+
+
+ORDERS = [
+    {
+        "id": "a",
+        "items": [{"sku": "s1", "qty": "1"}, {"sku": "s2", "qty": "x"}, {"sku": "s1", "qty": "3"}],
+    },
+    {"id": "b", "items": []},
+    {"id": "c", "items": None},
+    "{truncated",
+    {"id": "d", "items": [{"sku": None, "qty": "1"}]},
+]
+
+
+def test_an_exploded_entity_has_a_row_per_element_and_a_ledger_of_mixed_outcomes(spark):
+    parsed = _parsed_orders(spark, ORDERS)
+    result = quality.build_entity(_item_plan(), parsed)
+
+    (row,) = result.silver.collect()
+    assert (row["order_id"], row["sku"], row["qty"], row["_src_pos"]) == ("a", "s1", 1, 0)
+    assert len(row["_merged_ingest_ids"]) == 0  # its duplicate came from the same record
+    quarantine = sorted(
+        (r["_ingest_id"], r["_src_pos"], r["_rule_ids"]) for r in result.quarantine.collect()
+    )
+    assert quarantine == [
+        ("id0", 1, ["transform_failed:m-003:cast"]),
+        ("id3", None, ["parse_error"]),
+        ("id4", 0, ["r-001"]),
+    ]
+    ledger = {r["ingest_id"]: r.asDict() for r in result.ledger.collect()}
+    expected = {i: ledger[i]["expected_rows"] for i in ledger}
+    assert expected == {"id0": 3, "id1": 0, "id2": 0, "id3": 1, "id4": 1}
+    assert ledger["id0"]["outcome"] == "mixed"
+    assert (ledger["id0"]["loaded_rows"], ledger["id0"]["quarantined_rows"]) == (1, 1)
+    assert ledger["id0"]["deduplicated_rows"] == 1
+    assert ledger["id1"]["outcome"] == ledger["id2"]["outcome"] == "none_expected"
+    assert ledger["id4"]["outcome"] == "all_quarantined"
+    loaded, quarantined = result.counts["loaded"], result.quarantine.count()
+    assert quality.check_ledger(result.ledger, parsed, "order_item", loaded, quarantined) == []
+    result.release()
+
+
+def test_a_pre_transform_that_gives_no_array_quarantines_the_record_once(spark):
+    from pyspark.sql import functions as F
+
+    tags = F.col("_parsed")["tags"]
+    source = quality.ExplodeSource(
+        array=ops.parse_embedded(tags, "json", "array<struct<sku:string,qty:string>>"),
+        input=tags,
+        reason="transform_failed:row_source:parse_embedded",
+    )
+    records = [
+        {"id": "a", "tags": '[{"sku": "s1", "qty": "1"}]'},
+        {"id": "b", "tags": "not json"},
+        {"id": "c", "tags": None},
+    ]
+    parsed = _parsed_orders(spark, records)
+    result = quality.build_entity(_item_plan(source), parsed)
+
+    assert [r["sku"] for r in result.silver.collect()] == ["s1"]
+    (bad,) = [r for r in result.quarantine.collect() if r["_ingest_id"] == "id1"]
+    assert bad["_rule_ids"] == ["transform_failed:row_source:parse_embedded"]
+    ledger = {r["ingest_id"]: (r["expected_rows"], r["outcome"]) for r in result.ledger.collect()}
+    assert ledger["id1"] == (1, "all_quarantined") and ledger["id2"] == (0, "none_expected")
+    loaded, quarantined = result.counts["loaded"], result.quarantine.count()
+    assert quality.check_ledger(result.ledger, parsed, "order_item", loaded, quarantined) == []
+
+
+def test_unknown_keys_are_reported_per_row_and_counted(spark):
+    from pyspark.sql import functions as F
+
+    plan = _plan()
+    plan = quality.EntityPlan(
+        **{
+            **plan.__dict__,
+            "diagnostics": (
+                quality.Diagnostic("m-009", F.lit(None).cast("array<string>")),
+                quality.Diagnostic("m-010", F.array(F.lit("valet"))),
+            ),
+        }
+    )
+    result = quality.build_entity(plan, _parsed(spark, RECORDS))
+    assert {tuple(r["_unknown_keys"]) for r in result.silver.collect()} == {("m-010:valet",)}
+    assert result.counts["unknown_keys"] == 5
 
 
 def test_a_null_primary_key_fails_the_table_even_without_a_not_null_rule(spark):
@@ -232,6 +438,18 @@ def test_dedup_groups_keys_as_spark_compares_them(spark):
     result = quality.build_entity(plan, _parsed(spark, records))
 
     assert result.counts["deduplicated"] == 1
+
+
+def test_exploded_rows_with_a_null_key_part_are_never_merged(spark):
+    from pyspark.sql import functions as F
+
+    records = [{"id": "a", "items": [{"sku": None, "qty": "1"}, {"sku": None, "qty": "2"}]}]
+    plan = dataclasses.replace(_item_plan(), row_rules=(), primary_key=())
+
+    result = quality.build_entity(plan, _parsed_orders(spark, records))
+
+    assert result.counts["deduplicated"] == 0
+    assert sorted(r["qty"] for r in result.silver.where(F.col("sku").isNull()).collect()) == [1, 2]
 
 
 def test_release_unpersists_what_the_build_cached(spark):

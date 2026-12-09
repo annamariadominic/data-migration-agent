@@ -171,11 +171,116 @@ def test_operator_chains_must_type_check_and_end_in_the_column_type():
     _has(_findings(spec=_spec(wrong_output)), "m-010 produces string, but business.review_count")
 
 
-def test_features_of_later_tickets_are_refused_not_ignored():
-    def explode(d):
-        d["design"]["entities"][0]["row_source"] = {"kind": "explode", "path": "tags[]"}
+def _tag_entity(row_source, *mappings):
+    """An exploded `business_tag` entity, a child of business, with the given mappings."""
 
-    _has(_findings(spec=_spec(explode)), "explode")
+    def edit(d):
+        d["design"]["entities"].append(
+            {
+                "name": "business_tag",
+                "row_source": row_source,
+                "primary_key": ["business_id", "tag"],
+                "foreign_keys": [
+                    {
+                        "name": "fk_business",
+                        "columns": ["business_id"],
+                        "ref_entity": "business",
+                        "ref_columns": ["business_id"],
+                    }
+                ],
+                "columns": [
+                    {"name": "business_id", "type": "string", "nullable": False},
+                    {"name": "tag", "type": "string", "nullable": False},
+                ],
+            }
+        )
+        defaults = [
+            ("business_tag.business_id", ["business_id"], []),
+            ("business_tag.tag", ["@elem"], []),
+        ]
+        for n, (target, paths, transform) in enumerate(mappings or defaults, start=100):
+            d["mappings"].append(
+                {
+                    "mapping_id": f"m-{n}",
+                    "target": target,
+                    "design_version": 1,
+                    "source_paths": paths,
+                    "transform": transform,
+                    "review": {"status": "approved", "reviewer": "hand_written"},
+                }
+            )
+
+    return edit
+
+
+def test_an_exploded_entity_reads_its_element_as_elem():
+    explode = {"kind": "explode", "path": "tags[]"}
+    assert _findings(spec=_spec(_tag_entity(explode))) == []
+
+
+def test_a_pre_transform_can_make_the_array_to_explode():
+    split = {
+        "kind": "explode",
+        "path": "categories[]",
+        "pre_transform": {"op": "split_to_array", "delimiter": ","},
+    }
+    assert _findings(spec=_spec(_tag_entity(split))) == []
+
+    no_array = {**split, "pre_transform": {"op": "trim"}}
+    _has(_findings(spec=_spec(_tag_entity(no_array))), "categories is string, not an array")
+
+
+@pytest.mark.parametrize(
+    ("row_source", "finding"),
+    [
+        ({"kind": "explode", "path": "tags"}, "must end in []"),
+        ({"kind": "explode", "path": "nope[]"}, "nope is not in the contract"),
+        ({"kind": "explode", "path": "categories[]"}, "categories is string, not an array"),
+        ({"kind": "explode", "path": "tags[][]"}, "nested explodes come later"),
+    ],
+)
+def test_explode_paths_are_checked(row_source, finding):
+    _has(_findings(spec=_spec(_tag_entity(row_source))), finding)
+
+
+def test_elem_paths_need_an_exploded_entity_and_a_known_field():
+    explode = {"kind": "explode", "path": "tags[]"}
+    in_root = ("business.categories", ["@elem"], [])
+    _has(_findings(spec=_spec(_tag_entity(explode, in_root))), "business is not exploded")
+    no_field = ("business_tag.tag", ["@elem.name"], [])
+    _has(_findings(spec=_spec(_tag_entity(explode, no_field))), "string has no field name")
+
+
+def test_several_source_paths_run_through_a_multi_input_first_step():
+    def coalesced(d):
+        _mapping(d, "m-003").update(
+            source_paths=["address", "city"], transform=[{"op": "coalesce"}]
+        )
+
+    def not_first(d):
+        _mapping(d, "m-003").update(source_paths=["address", "city"], transform=[{"op": "trim"}])
+
+    assert _findings(spec=_spec(coalesced)) == []
+    _has(_findings(spec=_spec(not_first)), "multi-input first step")
+
+
+def test_get_field_reads_a_struct_the_contract_spells_out():
+    contract = _contract({**FIELDS, "attributes.`WiFi`": "string"})
+
+    def wifi(d):
+        _mapping(d, "m-012").update(
+            source_paths=["attributes"], transform=[{"op": "get_field", "path": ["WiFi"]}]
+        )
+
+    spec = _spec(wifi)
+    spec = spec.model_copy(
+        update={
+            "source": spec.source.model_copy(
+                update={"schema_fingerprint": contract.schema_fingerprint}
+            )
+        }
+    )
+    assert _findings(spec=spec, contract=contract) == []
 
 
 def test_column_names_may_not_take_reserved_metadata_names():
@@ -212,7 +317,7 @@ def test_element_paths_need_an_explode_entity():
         m.update(source_paths=["tags[]"], transform=[])
         d["design"]["entities"][0]["columns"][-1]["type"] = "string"
 
-    _has(_findings(spec=_spec(element)), "tags[] reaches into an array")
+    _has(_findings(spec=_spec(element)), "tags[] reaches into an array; explode it")
 
 
 def test_key_and_non_nullable_columns_must_be_filled():
@@ -255,6 +360,9 @@ def test_supported_rules_with_valid_params_are_ready():
         _rule("r-001", "business.business_id", "not_null"),
         _rule("r-002", params={"min": 1, "max": 5.0}, allow_null=True),
         _rule("r-003", "business.name", "unique", severity="warn"),
+        _rule("r-004", "business.state", "accepted_values", params={"values": ["AZ", "NV"]}),
+        _rule("r-005", "business.postal_code", "regex", params={"pattern": r"\d{5}"}),
+        _rule("r-006", "business.stars", "accepted_values", params={"values": [1, 1.5, 2]}),
     )
     assert _findings(spec=spec) == []
 
@@ -262,7 +370,27 @@ def test_supported_rules_with_valid_params_are_ready():
 @pytest.mark.parametrize(
     ("rule", "finding"),
     [
-        (_rule(kind="regex"), "only not_null, range, unique rules run"),
+        (_rule(kind="grain"), "only accepted_values, not_null, range, regex, unique rules run"),
+        (_rule(kind="accepted_values"), "needs a non-empty list of values"),
+        (_rule(kind="accepted_values", params={"values": ["4"]}), "must be finite numbers"),
+        (
+            _rule(target="business.name", kind="accepted_values", params={"values": [1]}),
+            "must be strings",
+        ),
+        (
+            _rule(kind="accepted_values", params={"values": list(range(51))}),
+            "at most 50 values",
+        ),
+        (_rule(target="business.name", kind="regex"), "regex needs a pattern"),
+        (
+            _rule(target="business.name", kind="regex", params={"pattern": "("}),
+            "does not compile",
+        ),
+        (
+            _rule(target="business.name", kind="regex", params={"pattern": "(?P<n>x)"}),
+            "Python-only",
+        ),
+        (_rule(kind="regex", params={"pattern": "x"}), "regex needs a string column"),
         (_rule(target="business.nope", kind="not_null"), "business.nope is not a column"),
         (_rule(target="business", kind="not_null"), "business is not a column"),
         (_rule(params={}), "range needs a min, a max or both"),

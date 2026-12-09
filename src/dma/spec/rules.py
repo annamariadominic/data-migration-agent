@@ -1,22 +1,25 @@
 """Quality rules the generated silver can enforce, and entity dependencies (issue #9).
 
 The app-side half of `dma.runtime.quality`: which rule kinds run, which parameters each takes,
-and the order entities build in. Row rules (`not_null`, `range`) judge one row; `unique` is a
-table rule, judged after dedup, so it can warn or fail the table but not quarantine a row.
+and the order entities build in. Row rules (`not_null`, `range`, `accepted_values`, `regex`)
+judge one row; `unique` is a table rule, judged after dedup, so it can warn or fail the table
+but not quarantine a row.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Sequence
 
 from dma.spec.models import Entity, MigrationSpec, QualityRule
-from dma.spec.operators import _NUMERIC
+from dma.spec.operators import _NUMERIC, compile_pattern
 
-ROW_RULES = frozenset({"not_null", "range"})
+ROW_RULES = frozenset({"not_null", "range", "accepted_values", "regex"})
 TABLE_RULES = frozenset({"unique"})
 SUPPORTED = ROW_RULES | TABLE_RULES
 RANGE_BOUNDS = ("min", "max")
+MAX_ACCEPTED_VALUES = 50
 
 
 def rule_findings(spec: MigrationSpec) -> list[str]:
@@ -44,6 +47,10 @@ def rule_findings(spec: MigrationSpec) -> list[str]:
 
 def _param_findings(rule: QualityRule, column_type: str) -> list[str]:
     params = rule.params
+    if rule.kind == "accepted_values":
+        return _accepted_values_findings(params, column_type)
+    if rule.kind == "regex":
+        return _regex_findings(params, column_type)
     if rule.kind != "range":
         return [f"takes no params, got {', '.join(sorted(params))}"] if params else []
     findings = []
@@ -65,6 +72,52 @@ def _param_findings(rule: QualityRule, column_type: str) -> list[str]:
         findings.append("range min is above its max")
     if not _NUMERIC.fullmatch(column_type):
         findings.append(f"range needs a numeric column; {rule.target} is {column_type}")
+    return findings
+
+
+def _accepted_values_findings(params: dict, column_type: str) -> list[str]:
+    findings = []
+    unknown = sorted(set(params) - {"values"})
+    if unknown:
+        findings.append(f"accepted_values takes values, not {', '.join(unknown)}")
+    values = params.get("values")
+    if not isinstance(values, list) or not values:
+        return [*findings, "accepted_values needs a non-empty list of values"]
+    if len(values) > MAX_ACCEPTED_VALUES:
+        findings.append(f"accepted_values takes at most {MAX_ACCEPTED_VALUES} values")
+    if column_type == "string":
+        fits, what = all(isinstance(v, str) for v in values), "strings"
+    elif column_type == "boolean":
+        fits, what = all(isinstance(v, bool) for v in values), "true or false"
+    elif _NUMERIC.fullmatch(column_type):
+        fits = all(isinstance(v, int | float) and not isinstance(v, bool) for v in values)
+        fits = fits and all(_finite(v) for v in values)
+        what = "finite numbers"
+    else:
+        return [
+            *findings,
+            f"accepted_values needs a string, number or boolean column, not {column_type}",
+        ]
+    if not fits:
+        findings.append(f"accepted_values for a {column_type} column must be {what}")
+    return findings
+
+
+def _regex_findings(params: dict, column_type: str) -> list[str]:
+    findings = []
+    unknown = sorted(set(params) - {"pattern"})
+    if unknown:
+        findings.append(f"regex takes pattern, not {', '.join(unknown)}")
+    pattern = params.get("pattern")
+    if not isinstance(pattern, str) or not pattern:
+        findings.append("regex needs a pattern")
+    else:
+        try:
+            compile_pattern(pattern)
+        except re.error as exc:
+            findings.append(f"regex pattern does not compile: {exc}")
+    if column_type != "string":
+        findings.append(f"regex needs a string column, not {column_type}")
     return findings
 
 
