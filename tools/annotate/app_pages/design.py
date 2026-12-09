@@ -476,6 +476,9 @@ else:
                 ],
             }
 
+        # Only the columns this table can read: its source, plus the joined entity if any.
+        readable = {source, *([join["to"]] if join else [])}
+        gold_refs = [r for r in refs if r.split(".")[0] in readable]
         st.markdown("**Filters** (value: a number, true/false, or text; `in` takes a JSON list)")
         filt = st.data_editor(
             pd.DataFrame(
@@ -495,7 +498,7 @@ else:
             num_rows="dynamic",
             hide_index=True,
             column_config={
-                "column": st.column_config.SelectboxColumn(options=refs),
+                "column": st.column_config.SelectboxColumn(options=gold_refs),
                 "op": st.column_config.SelectboxColumn(
                     options=["eq", "ne", "lt", "le", "gt", "ge", "in", "is_null", "is_not_null"]
                 ),
@@ -512,7 +515,7 @@ else:
             key=f"{u}_gb",
             num_rows="dynamic",
             hide_index=True,
-            column_config={"column": st.column_config.SelectboxColumn(options=refs)},
+            column_config={"column": st.column_config.SelectboxColumn(options=gold_refs)},
         )
         st.markdown("**Measures** (`count` with no column counts rows)")
         ms = st.data_editor(
@@ -532,7 +535,7 @@ else:
                 "agg": st.column_config.SelectboxColumn(
                     options=["count", "sum", "avg", "count_distinct", "min", "max"]
                 ),
-                "column": st.column_config.SelectboxColumn(options=refs),
+                "column": st.column_config.SelectboxColumn(options=gold_refs),
             },
         )
 

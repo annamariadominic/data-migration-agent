@@ -2,11 +2,14 @@ import core
 import state
 import streamlit as st
 
+from dma.evaluation.freeze import FreezeError
+
 st.title("Validate & export")
 st.markdown(
     "Validates the draft against the spec and reference-suite models, checks cross-file "
-    "references and data hygiene, then writes the files. Exporting again overwrites them; the "
-    "freeze happens in git afterwards."
+    "references, data hygiene and the benchmark prerequisites, then writes every file at once "
+    "with its freeze record. Nothing is written unless everything holds, and a frozen suite is "
+    "replaced only by an explicit corrective freeze."
 )
 
 draft = state.draft()
@@ -49,22 +52,28 @@ if built.yelp_golden:
     )
 st.dataframe(rows, hide_index=True)
 
-ready = (
-    yelp is not None
-    and not hygiene
-    and all(
-        getattr(built, n) is not None
-        for n in ("design", "mappings", "faults", "drift", "yelp_golden")
+problems = core.export_problems(draft, built, yelp)
+if problems:
+    with st.expander(f":material/block: Export blocked: {len(problems)} problem(s)", expanded=True):
+        st.markdown("\n".join(f"- {p}" for p in problems))
+corrects, corrections = None, ()
+if core.FREEZE_FILE.exists():
+    st.warning(
+        "A frozen suite exists. Exporting changes to it is a corrective freeze: name the commit "
+        "of the freeze it corrects and say what changed and why.",
+        icon=":material/lock:",
     )
-    and not built.findings
-)
-if not ready:
-    st.info(
-        "Export unlocks once the design, mappings, faults, drift scenarios and Yelp golden "
-        "records all validate with no cross-file findings or hygiene problems."
-    )
-if st.button("Export files", type="primary", icon=":material/upload:", disabled=not ready):
+    corrects = st.text_input("Corrects freeze commit").strip() or None
+    text = st.text_area("What changed and why (one item per line)")
+    corrections = tuple(line.strip() for line in text.splitlines() if line.strip())
+if st.button("Export files", type="primary", icon=":material/upload:", disabled=bool(problems)):
     assert yelp is not None
-    freeze = core.export(built, state.loc(), yelp)
-    st.success("Written. Tell Claude in the chat that the labels are ready to review and freeze.")
-    st.json(freeze)
+    try:
+        freeze = core.export(
+            draft, built, state.loc(), yelp, corrects=corrects, corrections=corrections
+        )
+    except (core.ExportRefused, FreezeError) as e:
+        st.error(str(e))
+    else:
+        st.success("Written and verified against the new freeze record.")
+        st.json(freeze.model_dump(mode="json"))

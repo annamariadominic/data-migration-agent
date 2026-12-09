@@ -38,9 +38,9 @@ def _matches(record: core.Record, path: SpecPath | None, cond: str, text: str) -
     if cond == "present":
         return any(v is not None for v in values)
     if cond == "equals":
-        return any(str(v) == text for v in values)
+        return any(_text_of(v) == text for v in values)
     if cond == "contains":
-        return any(text.lower() in str(v).lower() for v in values)
+        return any(text.lower() in _text_of(v).lower() for v in values)
     if cond == "embedded":
         return any(core.embedded_preview(v) is not None for v in values)
     return True
@@ -114,7 +114,16 @@ def _preview(record: core.Record, path: SpecPath) -> str:
     if record.data is None:
         return ""
     values = core.values_at(record.data, path)
-    return "(missing)" if not values else json.dumps(values[0], ensure_ascii=False)[:80]
+    if not values:
+        return "(missing)"
+    shown = values[0] if len(values) == 1 else values  # every value a fanned-out path holds
+    return json.dumps(shown, ensure_ascii=False)[:80]
+
+
+def _text_of(value: object) -> str:
+    """A value as the record shows it: strings as they are, everything else as JSON
+    (`true`, `null`, `4.5`), so the equals and contains filters match what is on screen."""
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
 
 
 def show_record(record: core.Record, source: core.Source) -> None:

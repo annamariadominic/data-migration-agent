@@ -8,6 +8,19 @@ import streamlit as st
 
 from dma.spec.paths import SpecPath
 
+ROW_STATUS = "row disposition"
+"""The editor's own column for a row's disposition. It holds a space, so no entity column (a
+snake_case name) can share it."""
+
+
+def _with_status(cells: dict) -> dict:
+    """Saved cells; ones saved before ROW_STATUS existed kept the status as `disposition`."""
+    if ROW_STATUS in cells:
+        return cells
+    rest = dict(cells)
+    return {ROW_STATUS: rest.pop("disposition", "loaded"), **rest}
+
+
 st.title("Golden records")
 st.markdown(
     "Pick records that exercise edge cases and write the silver rows you expect from each. "
@@ -125,11 +138,11 @@ for ent in entities:
             )
         st.caption("Types: " + ", ".join(f"{c['name']} {c['type']}" for c in ent["columns"]))
         if existing and ent["name"] in existing.get("_cells", {}):
-            rows = existing["_cells"][ent["name"]]
+            rows = [_with_status(r) for r in existing["_cells"][ent["name"]]]
         elif existing and ent["name"] in existing["expected"]:
             rows = [
                 {
-                    "disposition": r["disposition"],
+                    ROW_STATUS: r["disposition"],
                     **{
                         c: core.format_cell(r["values"][c]) if c in r["values"] else ""
                         for c in cols
@@ -138,12 +151,10 @@ for ent in entities:
                 for r in existing["expected"][ent["name"]]
             ]
         else:
-            rows = (
-                [{"disposition": "loaded", **{c: "" for c in cols}}] if rs["kind"] == "root" else []
-            )
+            rows = [{ROW_STATUS: "loaded", **{c: "" for c in cols}}] if rs["kind"] == "root" else []
         df = pd.DataFrame(
             {
-                "disposition": pd.Series([r["disposition"] for r in rows], dtype="string"),
+                ROW_STATUS: pd.Series([r[ROW_STATUS] for r in rows], dtype="string"),
                 **{c: pd.Series([r.get(c, "") for r in rows], dtype="string") for c in cols},
             }
         )
@@ -154,7 +165,7 @@ for ent in entities:
             num_rows="dynamic",
             hide_index=True,
             column_config={
-                "disposition": st.column_config.SelectboxColumn(
+                ROW_STATUS: st.column_config.SelectboxColumn(
                     options=DISPOSITIONS, required=True, default="loaded", pinned=True
                 )
             },
@@ -164,7 +175,7 @@ b1, b2, b3, _ = st.columns([1, 1.4, 1, 3])
 if b2.button("Mark blank cells as * (don't care)", icon=":material/asterisk:"):
     st.session_state[f"{u}_work"] = {
         name: df.assign(
-            **{c: df[c].fillna("*").replace("", "*") for c in df.columns if c != "disposition"}
+            **{c: df[c].fillna("*").replace("", "*") for c in df.columns if c != ROW_STATUS}
         )
         for name, df in edited.items()
     }
@@ -188,7 +199,7 @@ if b1.button("Save record", type="primary", icon=":material/save:"):
                     values[col] = core.parse_cell(None if pd.isna(raw) else raw, typ)
                 except core.CellError as e:
                     problems.append(f"{ent['name']} row {int(i) + 1}, {col}: {e}")
-            disp = row.get("disposition")
+            disp = row.get(ROW_STATUS)
             out_rows.append(
                 {"disposition": disp if isinstance(disp, str) else "loaded", "values": values}
             )

@@ -59,6 +59,31 @@ def reload() -> None:
             icon=":material/error:",
         )
         st.stop()
+    revision = st.session_state.draft["meta"].get("revision", 0)
+    seen = st.session_state.get(_SEEN)
+    if seen is not None and seen != revision:
+        _drop_form_state()
+    st.session_state[_SEEN] = revision
+
+
+_SEEN = "_seen_revision"
+_KEEP = {"draft", _SEEN, "_flash", "conflict"}
+
+
+def _drop_form_state() -> None:
+    """Another tab saved since this one last ran. Values typed here were based on the older
+    draft; saving them would overwrite the newer work without any conflict being seen. Drop
+    them, so every form redraws from what is saved now."""
+    for key in list(st.session_state.keys()):
+        if key not in _KEEP and not str(key).startswith("_next_"):
+            del st.session_state[key]
+    st.session_state.setdefault("_flash", []).append(
+        (
+            "warning",
+            "Another tab saved the draft: this page now shows the saved version, and anything "
+            "typed here but not saved was discarded.",
+        )
+    )
 
 
 def draft() -> dict:
@@ -76,6 +101,7 @@ def save(message: str | None = None) -> bool:
         st.session_state.conflict = str(e)
         reload()
         return False
+    st.session_state[_SEEN] = draft()["meta"]["revision"]  # this tab's own save
     if message:
         st.toast(message, icon=":material/save:")
     return True

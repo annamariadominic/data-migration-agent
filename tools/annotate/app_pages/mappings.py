@@ -89,13 +89,22 @@ cur = editing or {
 
 with st.container(border=True):
     unlabelled_first = sorted(refs, key=lambda r: (r in labelled and r != cur["target"], r))
+    stale = bool(cur["target"]) and cur["target"] not in refs
+    if stale:  # the design lost this column: keep it visible, never retarget the label silently
+        unlabelled_first = [cur["target"], *unlabelled_first]
+        st.warning(
+            f"{cur['target']} is no longer a column of the design. Choose its new target, or "
+            "delete this label."
+        )
     target = st.selectbox(
         "Target column",
         unlabelled_first,
         key=f"m_{u}_target",
         index=unlabelled_first.index(cur["target"]) if cur["target"] in unlabelled_first else 0,
         format_func=lambda r: (
-            f"{r}  ({state.column_type(r)})"
+            f"{r}  (not in the design)"
+            if r not in refs
+            else f"{r}  ({state.column_type(r)})"
             + ("  ✓ labelled" if r in labelled and r != cur["target"] else "")
         ),
     )

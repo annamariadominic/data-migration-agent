@@ -8,12 +8,14 @@ deterministic), stores what the annotator enters, and serialises it in the ADR-0
 from __future__ import annotations
 
 import ast
-import hashlib
+import fcntl
 import json
 import os
 import re
 import uuid
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -23,6 +25,16 @@ from typing import Any
 from pydantic import ValidationError
 
 from dma.config import load_config
+from dma.evaluation.benchmark import load_prerequisites, prerequisite_findings
+from dma.evaluation.freeze import (
+    DATA_DIR_PREFIX,
+    FreezeRecord,
+    FrozenLocalFile,
+    FrozenSample,
+    load_freeze,
+    sha256_bytes,
+    verify_freeze,
+)
 from dma.evaluation.reference import (
     DONT_CARE,
     DRIFT_KINDS,
@@ -34,7 +46,10 @@ from dma.evaluation.reference import (
     ReferenceDesign,
     ReferenceMappings,
     ReferenceSuite,
+    design_findings,
     dump_yaml,
+    golden_findings,
+    value_problem,
 )
 from dma.runtime.reader import SourceFile, file_sha256, read_jsonl
 from dma.spec.paths import ELEMENT, EXPLODED, SpecPath
@@ -133,12 +148,16 @@ def find_batch_artifacts(workspace: Path, sha256: str) -> tuple[dict | None, dic
         return None, None, "no registered batch of this file in the workspace"
     batch_dir = best[1]
     contract = json.loads((batch_dir / "contract.json").read_text())
-    profile = None
-    for p in sorted((batch_dir.parent.parent / "profiles").glob("*.json")):
-        candidate = json.loads(p.read_text())
-        if candidate.get("batch_id") == batch_dir.name:
-            profile = candidate
-    return contract, profile, str(batch_dir.relative_to(workspace))
+    where = str(batch_dir.relative_to(workspace))
+    profiles = [
+        candidate
+        for p in sorted((batch_dir.parent.parent / "profiles").glob("*.json"))
+        if (candidate := json.loads(p.read_text())).get("batch_id") == batch_dir.name
+    ]
+    if len(profiles) > 1:  # several sampling settings: do not guess which one is meant
+        ids = ", ".join(str(p.get("profile_id")) for p in profiles)
+        return contract, None, f"{where} (no profile shown: {len(profiles)} profiles, {ids})"
+    return contract, (profiles[0] if profiles else None), where
 
 
 def values_at(data: Any, path: SpecPath) -> list[Any]:
@@ -273,38 +292,51 @@ def disk_revision(loc: Locations) -> int | None:
 
 def save_draft(loc: Locations, draft: dict) -> None:
     """Write the draft atomically (temp file, fsync, rename), refusing if another tab saved
-    since `draft` was loaded. Keeps the previous file as `annotation_draft.previous.json` and a
-    timestamped copy at most every five minutes (last 30)."""
-    expected = draft["meta"].get("revision", 0)
-    on_disk = disk_revision(loc)
-    if on_disk is not None and on_disk != expected:
-        raise DraftConflict(
-            f"the draft was saved elsewhere (revision {on_disk}, this page has {expected})"
-        )
-    draft["meta"]["revision"] = expected + 1
-    draft["meta"]["updated_at"] = _now()
-    text = json.dumps(draft, indent=2, ensure_ascii=False)
+    since `draft` was loaded. The revision check and the write happen under an exclusive lock,
+    so two simultaneous saves cannot both pass the check. Keeps the previous file as
+    `annotation_draft.previous.json` and a timestamped copy at most every five minutes
+    (last 30)."""
     loc.draft.parent.mkdir(parents=True, exist_ok=True)
-    loc.backups.mkdir(exist_ok=True)
-    if loc.draft.exists():
-        _atomic_write(loc.backups / "annotation_draft.previous.json", loc.draft.read_bytes())
-    _atomic_write(loc.draft, text.encode("utf-8"))
-    backups = sorted(loc.backups.glob("annotation_draft.2*.json"))
-    if not backups or _older_than(backups[-1], 300):
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-        _atomic_write(loc.backups / f"annotation_draft.{stamp}.json", text.encode("utf-8"))
-        for old in sorted(loc.backups.glob("annotation_draft.2*.json"))[:-30]:
-            old.unlink()
+    with _locked(loc.draft.with_name(".annotation_draft.lock")):
+        expected = draft["meta"].get("revision", 0)
+        on_disk = disk_revision(loc)
+        if on_disk is not None and on_disk != expected:
+            raise DraftConflict(
+                f"the draft was saved elsewhere (revision {on_disk}, this page has {expected})"
+            )
+        draft["meta"]["revision"] = expected + 1
+        draft["meta"]["updated_at"] = _now()
+        text = json.dumps(draft, indent=2, ensure_ascii=False)
+        loc.backups.mkdir(exist_ok=True)
+        if loc.draft.exists():
+            _atomic_write(loc.backups / "annotation_draft.previous.json", loc.draft.read_bytes())
+        _atomic_write(loc.draft, text.encode("utf-8"))
+        backups = sorted(loc.backups.glob("annotation_draft.2*.json"))
+        if not backups or _older_than(backups[-1], 300):
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+            _atomic_write(loc.backups / f"annotation_draft.{stamp}.json", text.encode("utf-8"))
+            for old in sorted(loc.backups.glob("annotation_draft.2*.json"))[:-30]:
+                old.unlink()
+
+
+@contextmanager
+def _locked(lock_path: Path) -> Iterator[None]:
+    """An exclusive advisory lock held for the block (POSIX `flock`)."""
+    with lock_path.open("a") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    with tmp.open("wb") as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
-    dir_fd = os.open(path.parent, os.O_RDONLY)
+    os.replace(_stage(path, data), path)
+    _fsync_dir(path.parent)
+
+
+def _fsync_dir(folder: Path) -> None:
+    dir_fd = os.open(folder, os.O_RDONLY)
     try:
         os.fsync(dir_fd)
     finally:
@@ -344,7 +376,17 @@ class CellError(ValueError):
 
 def parse_cell(text: str | None, column_type: str) -> Any:
     """What an annotator typed, as the expected value: `*` don't care, `null` an explicit null,
-    otherwise the value read for the column's type. A blank cell is an error: say `*`."""
+    otherwise the value read for the column's type. A blank cell is an error: say `*`. The value
+    is then checked with the same rule the reference models apply (`value_problem`): array
+    elements, integer bounds, decimal precision."""
+    value = _read_cell(text, column_type)
+    problem = value_problem(column_type, value)
+    if problem:
+        raise CellError(problem)
+    return value
+
+
+def _read_cell(text: str | None, column_type: str) -> Any:
     if text is None or str(text).strip() == "":
         raise CellError("blank: enter a value, null, or * (don't care)")
     text = str(text).strip()
@@ -375,7 +417,10 @@ def parse_cell(text: str | None, column_type: str) -> Any:
         except (ValueError, InvalidOperation) as e:
             raise CellError(f"{text!r}: not a number") from e
     if text.startswith('"') and text.endswith('"') and len(text) >= 2:
-        return json.loads(text)  # a quoted string, e.g. "null" or "*" as literal text
+        try:
+            return json.loads(text)  # a quoted string, e.g. "null" as literal text
+        except ValueError as e:
+            raise CellError(f"{text!r}: not a valid quoted string") from e
     return text
 
 
@@ -481,11 +526,17 @@ def build(draft: dict, yelp: Source | None, fixture: Source | None) -> Built:
         except ValidationError as e:
             out.errors[name] = _errors(e)
     findings: list[str] = []
+    golden = [g for g in (out.yelp_golden, out.fixture_golden) if g]
     if out.design and out.mappings and out.faults and out.drift:
         suite = ReferenceSuite(
             design=out.design, mappings=out.mappings, faults=out.faults, drift=out.drift
         )
-        findings += suite.findings([g for g in (out.yelp_golden, out.fixture_golden) if g])
+        findings += suite.findings(golden)
+    elif out.design:  # partial work: still check the design and golden records against it
+        findings += design_findings(out.design)
+        for g in golden:
+            findings += golden_findings(out.design, g)
+    if out.design:
         findings += design_checks(draft)
     out.findings = findings
     return out
@@ -568,32 +619,122 @@ def committed_texts(built: Built) -> dict[str, str]:
 
 
 def sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return sha256_bytes(text.encode("utf-8"))
 
 
-def export(built: Built, loc: Locations, yelp: Source) -> dict:
-    """Write every file and the freeze record; return the freeze record."""
-    texts = committed_texts(built)
-    for rel, text in texts.items():
-        path = REPO / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+PREREQUISITES = EVAL_DIR / "benchmark_prerequisites.yaml"
+
+
+class ExportRefused(RuntimeError):
+    """Export would write an incomplete suite or overwrite a frozen one: nothing was written."""
+
+
+def export_problems(draft: dict, built: Built, yelp: Source | None) -> list[str]:
+    """Everything that must hold before a single file is written: every acceptance criterion,
+    no validation error or cross-file finding, clean data hygiene, and benchmark prerequisites
+    that agree with the suite."""
+    if yelp is None:
+        return ["the frozen sample is not loaded"]
+    problems = [f"{label}: {detail}" for label, met, detail in progress(draft, built) if not met]
+    problems += [f"{name}: {e}" for name, errs in (built.errors or {}).items() for e in errs]
+    problems += built.findings or []
+    problems += hygiene_problems(committed_texts(built), yelp)
+    if built.design and built.mappings and built.faults and built.drift:
+        suite = ReferenceSuite(
+            design=built.design, mappings=built.mappings, faults=built.faults, drift=built.drift
+        )
+        try:
+            pre = load_prerequisites(PREREQUISITES.read_text(encoding="utf-8"))
+        except (OSError, ValidationError, ValueError) as e:
+            problems.append(f"benchmark prerequisites: {e}")
+        else:
+            problems += [f"benchmark prerequisites: {f}" for f in prerequisite_findings(suite, pre)]
+    return problems
+
+
+def export(
+    draft: dict,
+    built: Built,
+    loc: Locations,
+    yelp: Source,
+    *,
+    corrects: str | None = None,
+    corrections: tuple[str, ...] = (),
+) -> FreezeRecord:
+    """Write the suite, the data-dir golden records and the freeze record, all or nothing.
+
+    Refuses (`ExportRefused`, nothing written) unless `export_problems` is empty, and refuses to
+    replace an existing freeze unless `corrects` names the freeze commit it corrects and
+    `corrections` say what changed. Every file is staged first, then each is renamed into place
+    and `freeze.json` last, so an interrupted export leaves a freeze record that no longer
+    verifies. The result is verified before returning."""
+    problems = export_problems(draft, built, yelp)
+    if problems:
+        raise ExportRefused("not exported: " + "; ".join(problems))
     assert built.yelp_golden is not None
-    golden_text = dump_yaml(built.yelp_golden)
-    loc.yelp_golden.parent.mkdir(parents=True, exist_ok=True)
-    loc.yelp_golden.write_text(golden_text, encoding="utf-8")
-    freeze = {
-        "exported_at": _now(),
-        "source_sample": {"file": yelp.name, "sha256": yelp.sha256, "records": len(yelp.records)},
-        "golden_records": {
-            "path": "<data_dir>/" + str(loc.yelp_golden.relative_to(loc.data_dir)),
-            "sha256": sha256_text(golden_text),
-            "records": len(built.yelp_golden.records),
+    files = {REPO / rel: text.encode("utf-8") for rel, text in committed_texts(built).items()}
+    files[PREREQUISITES] = PREREQUISITES.read_bytes()
+    golden = dump_yaml(built.yelp_golden).encode("utf-8")
+    record = FreezeRecord(
+        exported_at=_now(),
+        source_sample=FrozenSample(file=yelp.name, sha256=yelp.sha256, records=len(yelp.records)),
+        golden_records=FrozenLocalFile(
+            path=DATA_DIR_PREFIX + str(loc.yelp_golden.relative_to(loc.data_dir)),
+            sha256=sha256_bytes(golden),
+            records=len(built.yelp_golden.records),
+        ),
+        committed_files={
+            str(p.relative_to(REPO)): sha256_bytes(b) for p, b in sorted(files.items())
         },
-        "committed_files": {rel: sha256_text(t) for rel, t in sorted(texts.items())},
-    }
-    FREEZE_FILE.write_text(json.dumps(freeze, indent=2) + "\n", encoding="utf-8")
-    return freeze
+        corrects=corrects,
+        corrections=corrections,
+    )
+    if FREEZE_FILE.exists():
+        old = load_freeze(FREEZE_FILE)
+        unchanged = (
+            old.committed_files == record.committed_files
+            and old.golden_records.sha256 == record.golden_records.sha256
+        )
+        if unchanged:
+            return _verified(loc, yelp)
+        if not corrects or not corrections:
+            raise ExportRefused(
+                "a frozen suite exists and this export changes it: a corrective freeze needs the "
+                "commit it corrects and what changed and why"
+            )
+    files[loc.yelp_golden] = golden
+    files[FREEZE_FILE] = record.to_json().encode("utf-8")
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for path, data in files.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            staged.append((_stage(path, data), path))
+        for tmp, path in staged:  # freeze.json was added last, so it is renamed last
+            os.replace(tmp, path)
+            _fsync_dir(path.parent)
+    finally:
+        for tmp, _ in staged:
+            tmp.unlink(missing_ok=True)
+    return _verified(loc, yelp)
+
+
+def _verified(loc: Locations, yelp: Source) -> FreezeRecord:
+    return verify_freeze(
+        REPO,
+        FREEZE_FILE,
+        also_required=[str(FIXTURE_GOLDEN.relative_to(REPO))],
+        data_dir=loc.data_dir,
+        sample_dir=yelp.path.parent,
+    )
+
+
+def _stage(path: Path, data: bytes) -> Path:
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    with tmp.open("wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return tmp
 
 
 # --- Progress ---------------------------------------------------------------------------------

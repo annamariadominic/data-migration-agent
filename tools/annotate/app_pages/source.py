@@ -3,6 +3,8 @@ import pandas as pd
 import state
 import streamlit as st
 
+from dma.spec.paths import ELEMENT, SpecPath
+
 st.title("Inspect source")
 
 which = st.segmented_control(
@@ -76,7 +78,10 @@ else:
         st.stop()
     lines = []
     for f in contract["fields"]:
-        depth = f["path"].count(".") + f["path"].count("[]")
+        segments = SpecPath.parse(f["path"]).segments  # a quoted key may hold a dot
+        keys = [s for s in segments if isinstance(s, str)]
+        depth = len(segments) - 1
+        label = (keys[-1] if keys else "") + ("[]" if segments[-1] is ELEMENT else "")
         flag = " (all null)" if f["all_null"] else ""
-        lines.append(f"{'    ' * depth}{f['path'].split('.')[-1]}  : {f['type']}{flag}")
+        lines.append(f"{'    ' * depth}{label}  : {f['type']}{flag}")
     st.code("\n".join(lines), language=None)

@@ -6,7 +6,9 @@ st.title("Reference suite annotation")
 st.markdown(
     "Hand-written labels for issue #15, frozen before any prompt is tuned (ADR-0021). "
     "Nothing here proposes an answer: the tool shows the source data and its deterministic "
-    "statistics, and records your decisions. Every change saves to the draft file at once."
+    "statistics, and records your decisions. A change is saved to the draft file when you "
+    "press its Save or Create button (design notes and the fault seed save as you edit); "
+    "anything typed but not yet saved is lost if you leave the page."
 )
 
 draft = state.draft()
