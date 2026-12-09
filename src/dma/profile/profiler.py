@@ -14,7 +14,7 @@ import hashlib
 import json
 import random
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any, NamedTuple, Protocol
 
 from dma.profile.models import (
@@ -70,6 +70,11 @@ def profile_id(batch_id: str, sample_size: int, seed: int, top_k: int) -> str:
 def design_sample(raws: Iterable[str], size: int, seed: int) -> list[dict]:
     """A seeded reservoir sample of `size` records from parseable raw records in batch order,
     returned in batch order. The same records and seed always give the same sample."""
+    return [json.loads(raw) for _, raw in _reservoir(raws, size, seed)]
+
+
+def _reservoir(raws: Iterable[str], size: int, seed: int) -> list[tuple[int, str]]:
+    """(batch position, raw) of the design sample, in batch order."""
     if size < 1:
         raise ValueError("the design sample needs at least one record")
     rng = random.Random(seed)
@@ -81,7 +86,63 @@ def design_sample(raws: Iterable[str], size: int, seed: int) -> list[dict]:
             j = rng.randrange(i + 1)
             if j < size:
                 reservoir[j] = (i, raw)
-    return [json.loads(raw) for _, raw in sorted(reservoir)]
+    return sorted(reservoir)
+
+
+VALIDATION_EDGE_CASES = 50
+"""At most this many records outside the design sample join it as edge cases."""
+
+
+def validation_sample(
+    raws: Callable[[], Iterable[str]],
+    size: int,
+    seed: int,
+    key_paths: Iterable[SpecPath],
+    value_paths: Iterable[SpecPath],
+    max_edge_cases: int = VALIDATION_EDGE_CASES,
+) -> tuple[list[str], int]:
+    """The design sample plus edge cases from the rest of the batch, as raw records in batch
+    order, and how many edge cases joined. `raws` gives a fresh pass over the batch each call.
+
+    Edge cases, in this order until `max_edge_cases`: for each key path, the first record
+    whose value there is missing or null; for each value path, the records holding its
+    smallest and largest number or string. Paths through an array element are skipped."""
+    sample = _reservoir(raws(), size, seed)
+    taken = {i for i, _ in sample}
+    keys = [p.segments for p in key_paths if ELEMENT not in p.segments]
+    values = [p.segments for p in value_paths if ELEMENT not in p.segments]
+    missing: dict[tuple, int] = {}
+    low: dict[tuple, tuple[Any, int]] = {}
+    high: dict[tuple, tuple[Any, int]] = {}
+    for i, raw in enumerate(raws()):
+        if i in taken:
+            continue
+        record = json.loads(raw)
+        for path in keys:
+            if path not in missing and _values_at([record], path)[0] is None:
+                missing[path] = i
+        for path in values:
+            value = _values_at([record], path)[0]
+            if isinstance(value, bool) or not isinstance(value, int | float | str):
+                continue
+            number = not isinstance(value, str)
+            for best, sign in ((low, -1), (high, 1)):
+                current = best.get(path)
+                if current is None:
+                    best[path] = (value, i)
+                elif (not isinstance(current[0], str)) == number:
+                    # numbers compare with numbers, strings with strings
+                    if (value > current[0]) if sign > 0 else (value < current[0]):  # type: ignore[operator]
+                        best[path] = (value, i)
+    edges: list[int] = []
+    for i in [missing[p] for p in keys if p in missing] + [
+        best[p][1] for p in values for best in (low, high) if p in best
+    ]:
+        if i not in edges and len(edges) < max_edge_cases:
+            edges.append(i)
+    wanted = set(edges)
+    extra = [(i, raw) for i, raw in enumerate(raws()) if i in wanted] if wanted else []
+    return [raw for _, raw in sorted(sample + extra)], len(extra)
 
 
 def profile_records(

@@ -16,6 +16,7 @@ from dma.profile.profiler import (
     pattern_of,
     profile_id,
     profile_records,
+    validation_sample,
 )
 
 __all__ = [
@@ -32,4 +33,5 @@ __all__ = [
     "pattern_of",
     "profile_id",
     "profile_records",
+    "validation_sample",
 ]

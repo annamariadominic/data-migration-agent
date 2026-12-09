@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from dma.spec.base import StrictModel
 from dma.spec.models import SourceDisposition, TargetDesign
@@ -58,6 +58,10 @@ class DesignVersion(StrictModel):
     design: TargetDesign
     source_dispositions: tuple[SourceDisposition, ...] = ()
     generation: DesignGeneration
+    revises: int | None = Field(default=None, ge=1)
+    """For a scoped re-run: the design version whose failed data checks it answers."""
+    revision_findings: tuple[str, ...] = ()
+    """The data-check findings the re-run was given."""
     created_at: datetime
 
     @classmethod
@@ -66,4 +70,75 @@ class DesignVersion(StrictModel):
 
     def to_json(self) -> str:
         data = self.model_dump(mode="json", by_alias=True)
+        return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+# --- Design data checks (contract E, ADR-0020) ------------------------------------------------
+
+CheckKind = Literal["primary_key_unique", "foreign_key_containment", "type_consistent"]
+CheckStatus = Literal["passed", "failed", "not_assessed"]
+
+
+class DesignCheck(StrictModel):
+    """One data check of one entity on the validation sample."""
+
+    entity: str
+    check: CheckKind
+    target: str
+    """The key columns, the foreign key's name, or `column <- hint`."""
+    status: CheckStatus
+    measured: float | None = None
+    """The share the threshold applies to; None when not assessed."""
+    threshold: float | None = None
+    detail: str
+
+    @property
+    def finding(self) -> str:
+        return f"entity {self.entity}: {self.detail}"
+
+
+class DesignCheckReport(StrictModel):
+    """`designs/v<NNN>.checks.json`: the data checks of a frozen design version, written once.
+    `failed` when any check failed; not-assessed checks never fail a design."""
+
+    model_version: Literal[1] = 1
+    design_version: int = Field(ge=1)
+    batch_id: str
+    sample_records: int
+    edge_cases: int
+    status: Literal["passed", "failed"]
+    checks: tuple[DesignCheck, ...]
+    created_at: datetime
+
+    @property
+    def failures(self) -> tuple[DesignCheck, ...]:
+        return tuple(c for c in self.checks if c.status == "failed")
+
+    def to_json(self) -> str:
+        data = self.model_dump(mode="json")
+        return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+class DesignDecision(StrictModel):
+    """`designs/v<NNN>.decision.json`: what the user chose after the design's data checks
+    failed, written once. `rerun` names the design version the scoped L2 call produced."""
+
+    model_version: Literal[1] = 1
+    design_version: int = Field(ge=1)
+    action: Literal["rerun", "abandon", "override"]
+    reason: str | None = None
+    who: str
+    decided_at: datetime
+    rerun_design_version: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _shape(self) -> Self:
+        if self.action == "override" and not (self.reason or "").strip():
+            raise ValueError("proceeding past failed data checks needs a reason")
+        if (self.action == "rerun") != (self.rerun_design_version is not None):
+            raise ValueError("a rerun decision, and only one, names its new design version")
+        return self
+
+    def to_json(self) -> str:
+        data = self.model_dump(mode="json")
         return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
