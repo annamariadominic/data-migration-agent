@@ -314,6 +314,19 @@ class Service:
             raise ServiceError(f"job {job.job_id} is a {job.status} {job.kind} job")
         return tuple(ObjectiveDraft.model_validate(d) for d in job.result)
 
+    def unconfirmed_framing(self, migration_id: str) -> Job | None:
+        """The latest frame_objective job if it succeeded and no objective was confirmed after
+        it ended: its drafts still wait for a decision, and `objective_drafts` reads them back
+        without another L1 call. None otherwise, so confirmed drafts never come back."""
+        framings = [j for j in self.list_jobs(migration_id) if j.kind == "frame_objective"]
+        if not framings or framings[0].status != "succeeded":
+            return None
+        job = framings[0]
+        confirmed = [o.confirmed_at for o in self.list_objectives(migration_id)]
+        if confirmed and job.finished_at is not None and max(confirmed) >= job.finished_at:
+            return None
+        return job
+
     def _llm(self, migration_id: str) -> LLMClient:
         transports = self._transports
         if transports is None:  # an injected mapping, even an empty one, is never replaced

@@ -67,6 +67,14 @@ if not batches:
     st.caption("This migration has no batches yet. L1 frames the objective from a profile.")
     st.stop()
 by_id = {b.batch_id: b for b in batches}
+def _drafts_key(migration_id: str, batch: str) -> str:
+    return f"objective_drafts:{migration_id}:{batch}"
+
+
+def _generation_key(drafts_key: str) -> str:
+    return f"{drafts_key}:generation"
+
+
 # L1 runs as a detached job (ADR-0013), so it survives reruns and reloads: the page polls it.
 # A job someone else started (another tab, `dma objective frame --detach`) is followed too,
 # with its own batch selected, so its drafts show where they belong.
@@ -78,6 +86,17 @@ active = service.active_job(migration_id)
 if active is not None and active.kind == "frame_objective":
     st.session_state[job_key] = active.job_id
     show_batch = active.params["batch_id"]
+# A framing that ended while no page followed it (a reload, a closed tab): once per session,
+# its drafts come back from the job's record, unless an objective was confirmed since.
+recovered_key = f"objective_recovered:{migration_id}"
+if active is None and recovered_key not in st.session_state:
+    st.session_state[recovered_key] = True
+    finished = service.unconfirmed_framing(migration_id)
+    if finished is not None:
+        finished_key = _drafts_key(migration_id, finished.params["batch_id"])
+        if finished_key not in st.session_state:
+            st.session_state[finished_key] = service.objective_drafts(finished)
+            show_batch = finished.params["batch_id"]
 if show_batch in by_id:
     st.session_state["batch"] = show_batch
 batch_id = st.selectbox(
@@ -94,14 +113,6 @@ text = st.text_area(
     key=f"objective_text_{migration_id}",
     help="Leave empty and L1 proposes three candidates to pick from.",
 )
-
-
-def _drafts_key(migration_id: str, batch: str) -> str:
-    return f"objective_drafts:{migration_id}:{batch}"
-
-
-def _generation_key(drafts_key: str) -> str:
-    return f"{drafts_key}:generation"
 
 
 drafts_key = _drafts_key(migration_id, batch_id)

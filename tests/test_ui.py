@@ -487,6 +487,35 @@ def test_candidate_labels_never_render_llm_text_as_markdown(app, framed):
     assert "evil.example" not in " ".join(e.value for e in app.markdown)
 
 
+def _fresh_session():
+    """A new browser session on the app: nothing carried over in session state."""
+    at = AppTest.from_file(str(APP), default_timeout=30)
+    at.run()
+    return at.switch_page("pages/objective.py").run()
+
+
+def test_a_framing_that_ended_unwatched_is_recovered_without_calling_l1(app, service, framed):
+    m, batch, transport = framed([_objective_proposal("Ratings by city")], objective="ratings")
+    job = service.start_frame_objective(m.migration_id, batch.batch_id, "ratings")
+    assert job.status == "succeeded"  # it ended before any page followed it
+    calls = len(transport.requests)
+
+    page = _fresh_session()
+
+    assert not page.exception and not page.error
+    assert page.selectbox(key="batch").value == batch.batch_id
+    assert _editor(page.text_area, "Statement").value == "Ratings by city"
+    assert len(transport.requests) == calls
+    page.button(key="confirm").click().run()
+    assert service.get_objective(m.migration_id).statement == "Ratings by city"
+
+    again = _fresh_session()  # confirmed drafts never come back
+
+    assert not again.exception
+    assert not [w for w in again.text_area if w.label.startswith("Statement")]
+    assert again.subheader[0].value == "Confirmed objective v001"
+
+
 def test_objective_page_without_migrations(app):
     app.switch_page("pages/objective.py").run()
     assert not app.exception
