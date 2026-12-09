@@ -59,7 +59,11 @@ class SampleProfile(_Model):
     def summary(self) -> str:
         """One line per path for LLM prompts: type, null rate, distinct count, top 5 values,
         patterns, embedded flag and, for arrays, element paths."""
-        return "\n".join(_summary_line(p) for p in self.paths)
+        return "\n".join(self.lines())
+
+    def lines(self) -> list[str]:
+        """The summary's lines, one per path in `paths` order."""
+        return [_summary_line(p) for p in self.paths]
 
 
 class Profile(SampleProfile):

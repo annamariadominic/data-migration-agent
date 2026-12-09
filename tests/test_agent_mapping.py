@@ -1,0 +1,239 @@
+"""L4 mapping driven by the scripted fake client: spec validity, repairs, blocking and the
+untyped operator fallback (T18)."""
+
+from __future__ import annotations
+
+import pytest
+from design_helpers import FIELDS, frozen_design, mapped, mapping_answer, untyped
+
+from dma.agent.mapping import (
+    MAX_REPAIRS,
+    PROFILE_SLICE_CAP,
+    EntityMappings,
+    map_entity,
+    slice_paths,
+)
+from dma.config import load_config
+from dma.llm import LLMClient, SchemaUnsupported, ScriptedTransport
+from dma.profile.models import SampleProfile
+from dma.spec.contract import ContractTypes
+from dma.spec.operators import Cast, GetField, ParseEmbedded
+from dma.workspace import Workspace
+
+pytestmark = pytest.mark.unit
+
+MIGRATION = "mapping-abc123"
+PROFILE = SampleProfile(record_count=0, paths=(), candidate_keys=())
+DESIGN, _ = frozen_design()
+ENTITIES = {e.name: e for e in DESIGN.entities}
+
+
+@pytest.fixture
+def setup(config_path):
+    def make(script, mode="prefer_cache"):
+        config = load_config(config_path, env_file=None).config.model_copy(
+            update={"cache_mode": mode}
+        )
+        transport = ScriptedTransport(script)
+        client = LLMClient(
+            config,
+            workspace=Workspace(config.workspace),
+            migration_id=MIGRATION,
+            transports={"anthropic": transport, "openai": transport},
+        )
+        return client, transport
+
+    return make
+
+
+def run(client, entity="order"):
+    return map_entity(
+        client,
+        entity=ENTITIES[entity],
+        profile=PROFILE,
+        fields=FIELDS,
+        inputs=["b" * 16, "p" * 16, "design:v001"],
+    )
+
+
+def test_a_valid_answer_maps_every_column_in_design_order(setup):
+    client, transport = setup([mapping_answer("order")])
+    result = run(client)
+    assert [c.column for c in result.columns] == [
+        "order_id",
+        "customer_name",
+        "placed_at",
+        "meta_flag",
+    ]
+    assert result.blocked == () and len(result.attempts) == 1
+    meta = result.columns[3]
+    assert isinstance(meta.transform[0], ParseEmbedded) and isinstance(meta.transform[1], GetField)
+    assert meta.confidence == "low" and meta.review.status == "needs_review"
+    assert not result.attempts[0].untyped
+    prompt = transport.requests[0].prompt
+    assert "Name: order" in prompt and "meta_flag: boolean" in prompt
+    assert "- parse_embedded:" in prompt  # the registry-generated catalogue
+
+
+def test_exploded_entities_read_the_element(setup):
+    client, transport = setup([mapping_answer("order_item")])
+    result = run(client, "order_item")
+    assert result.blocked == ()
+    assert [str(p) for p in result.columns[1].source_paths] == ["@elem.sku"]
+    assert "Read the element as `@elem`" in transport.requests[0].prompt
+
+
+def test_the_final_type_must_equal_the_column_type(setup):
+    bad = mapping_answer("order")
+    bad["mappings"][2]["transform"] = []  # placed_at is a string in the source
+    client, transport = setup([bad, mapping_answer("order")])
+    result = run(client)
+    assert result.blocked == () and len(result.attempts) == 2
+    assert result.attempts[0].findings == (
+        "column placed_at: the chain produces string, but the column is timestamp; end it "
+        "with a cast",
+    )
+    repair = transport.requests[1].prompt
+    assert "repair 1 of 2" in repair and "<previous_answer>" in repair
+
+
+def test_paths_operators_and_the_multi_input_rule_are_checked(setup):
+    bad = mapping_answer("order")
+    bad["mappings"][0]["source_paths"] = ["order_number"]
+    bad["mappings"][1]["source_paths"] = ["customer.name", "order_id"]
+    bad["mappings"][3]["transform"] = [{"op": "split_to_array", "delimiter": ","}]
+    client, _ = setup([bad] * (MAX_REPAIRS + 1))
+    result = run(client)
+    findings = result.attempts[-1].findings
+    assert (
+        "column meta_flag: the chain produces array<string>, but the column is boolean; end "
+        "it with a cast" in findings
+    )
+    assert "column order_id: source path order_number is not in the contract" in findings
+    assert any("2 source paths need a multi-input first step" in f for f in findings)
+    assert len(result.blocked) == 3 and result.columns[2].review.status == "needs_review"
+
+
+def test_still_invalid_after_two_repairs_is_blocked_not_dropped(setup):
+    bad = mapping_answer("order")
+    bad["mappings"][3]["transform"] = [{"op": "trim"}]
+    client, transport = setup([bad] * (MAX_REPAIRS + 1))
+    result = run(client)
+    assert len(transport.requests) == MAX_REPAIRS + 1
+    (blocked,) = result.blocked
+    assert blocked.column == "meta_flag" and blocked.review.reviewer == "spec_validity"
+    assert blocked.review.note.startswith("blocked after 2 repairs: the chain produces string")
+    assert [str(p) for p in blocked.source_paths] == ["`Meta`"]
+
+
+def test_missing_unknown_and_repeated_columns(setup):
+    bad = mapping_answer("order")
+    bad["mappings"] = bad["mappings"][:2] + [bad["mappings"][0], mapped("extra", ["order_id"])]
+    client, _ = setup([bad] * (MAX_REPAIRS + 1))
+    result = run(client)
+    findings = result.attempts[-1].findings
+    assert "extra is not a column of order; map only its columns" in findings
+    assert "column order_id is mapped 2 times; give it one entry" in findings
+    assert "column placed_at has no entry; map it, or mark it unsupported with a reason" in (
+        findings
+    )
+    missing = {c.column: c for c in result.blocked}
+    assert set(missing) == {"placed_at", "meta_flag"}
+    assert missing["placed_at"].unsupported == "L4 proposed no mapping"
+
+
+def test_unsupported_needs_a_reason_and_no_transform(setup):
+    answer = mapping_answer("order")
+    answer["mappings"][3] = mapped("meta_flag", [], unsupported="the flag is not in the source")
+    client, _ = setup([answer])
+    result = run(client)
+    assert result.blocked == ()
+    assert result.columns[3].unsupported == "the flag is not in the source"
+    wrong = mapping_answer("order")
+    wrong["mappings"][3]["unsupported"] = "no"
+    client, _ = setup([wrong] * (MAX_REPAIRS + 1), mode="live")  # not the cached answer
+    (blocked,) = run(client).blocked
+    assert "takes no source paths or transform" in blocked.review.note
+    assert blocked.unsupported == "no" and blocked.transform == ()
+
+
+def test_a_provider_that_refuses_the_union_answers_untyped(setup):
+    refused = SchemaUnsupported("openai: Invalid schema for response_format")
+    client, transport = setup([refused, untyped(mapping_answer("order"))])
+    result = run(client)
+    assert result.blocked == () and result.attempts[0].untyped
+    assert [r.output_model.__name__ for r in transport.requests] == [
+        "EntityMappings",
+        "UntypedEntityMappings",
+    ]
+    typed, _ = setup([mapping_answer("order")])
+    assert run(typed).columns == result.columns  # the untyped form never reaches the spec
+
+
+def test_untyped_operators_are_validated_against_the_registry(setup):
+    answer = untyped(mapping_answer("order"))
+    answer["mappings"][2]["transform"] = [{"op": "parse_timestamp", "args_json": "{}"}]
+    refused = SchemaUnsupported("refused")
+    client, _ = setup([refused, answer, answer, answer])
+    result = run(client)
+    (blocked,) = result.blocked
+    assert "parse_timestamp: invalid arguments (formats: Field required)" in blocked.review.note
+
+
+def test_replay_reuses_the_answer_even_from_the_fallback(setup, config_path):
+    refused = SchemaUnsupported("refused")
+    client, _ = setup([refused, untyped(mapping_answer("order"))])
+    first = run(client)
+    replay, transport = setup([], mode="replay_only")
+    again = run(replay)
+    assert again.columns == first.columns and transport.requests == []
+    assert again.attempts[0].source == "replayed" and again.attempts[0].untyped
+
+
+def test_the_profile_slice_puts_hints_first_and_is_capped():
+    types = ContractTypes(FIELDS)
+    order = [str(p) for p in slice_paths(ENTITIES["order"], types)]
+    assert order[:4] == ["order_id", "customer.name", "placed_at", "`Meta`"]
+    assert "items[].sku" not in order  # a root entity cannot read into the array
+    tag = [str(p) for p in slice_paths(ENTITIES["order_tag"], types)]
+    assert tag[:2] == ["order_id", "tags"]  # the string the pre-transform splits
+    item = [str(p) for p in slice_paths(ENTITIES["order_item"], types)]
+    assert "items[].qty" in item
+    assert PROFILE_SLICE_CAP == 40
+
+
+def test_every_hinted_path_is_shown_even_past_the_cap():
+    from dma.spec.models import Column, Entity
+
+    fields = [type(FIELDS[0])(f"f{n:02d}", "string") for n in range(50)]
+    many = Entity.model_validate(
+        {
+            "name": "wide",
+            "row_source": {"kind": "root"},
+            "primary_key": ["c00"],
+            "columns": [
+                Column(name=f"c{n:02d}", type="string", source_hints=(f"f{n:02d}",))
+                for n in range(45)
+            ],
+        }
+    )
+    shown = [str(p) for p in slice_paths(many, ContractTypes(fields))]
+    assert shown == [f"f{n:02d}" for n in range(45)]  # all 45 hints, no extras past the cap
+
+
+def test_typed_answers_carry_the_spec_union():
+    schema = EntityMappings.model_json_schema()
+    assert "Cast" in schema["$defs"] and Cast(to="int").op == "cast"
+
+
+def test_a_typed_answer_that_does_not_validate_is_asked_again_untyped(setup):
+    from dma.llm import LLMOutputInvalid
+
+    empty = LLMOutputInvalid("mappings.3.transform.0.map_values.mapping: at least 1 item")
+    client, transport = setup([empty, untyped(mapping_answer("order"))])
+    result = run(client)
+    assert result.blocked == () and len(result.attempts) == 1 and result.attempts[0].untyped
+    assert [r.output_model.__name__ for r in transport.requests] == [
+        "EntityMappings",
+        "UntypedEntityMappings",
+    ]
