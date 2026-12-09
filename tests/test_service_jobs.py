@@ -252,7 +252,7 @@ def test_a_failure_after_the_lock_releases_it(service, migration, monkeypatch):
         raise OSError("cannot start")
 
     monkeypatch.setattr("dma.service.jobs.spawn_runner", broken)
-    with pytest.raises(OSError):
+    with pytest.raises(ServiceError, match="could not start the job: cannot start"):
         service.start_frame_objective(mid, batch, "ratings")
 
     (job,) = service.list_jobs(mid)

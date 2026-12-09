@@ -124,8 +124,11 @@ def start(service: Service, migration_id: str, kind: JobKind, params: dict[str, 
     try:
         workspace.append_job_log(migration_id, job.job_id, f"{_now()} queued {kind}")
         pid = spawn_runner(service.settings, migration_id, job.job_id)
-    except BaseException as exc:
-        _finish(workspace, job, error=f"could not start the job: {exc}")
+    except Exception as exc:  # recorded, the lock released, and raised as a service error
+        failed = _finish(workspace, job, error=f"could not start the job: {exc}")
+        raise ServiceError(failed.error or "could not start the job") from exc
+    except BaseException:
+        _finish(workspace, job, error="interrupted while starting")
         raise
     with workspace.lock_guard(migration_id):  # unless the runner has claimed it already
         record = workspace.read_job(migration_id, job.job_id)
