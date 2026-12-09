@@ -266,26 +266,77 @@ def _map_values_findings(kind: str, call: MapValues) -> list[str]:
     return []
 
 
-# Spark runs Java regex; patterns are checked with Python's re after rewriting the Java-only
-# named-group syntax, and syntax only Python accepts is refused
-_PYTHON_ONLY = re.compile(r"\(\?P[<=>]|\(\?[a-zA-Z]*[aL][a-zA-Z]*[:)]")
+# Spark runs Java regex. A pattern is checked with Python's re after a scan that refuses the
+# syntax Python accepts and Java does not, and rewrites Java-only syntax Python cannot read.
+_PYTHON_ONLY_FLAGS = re.compile(r"\(\?[a-zA-Z]*[aL][a-zA-Z]*[:)]")
+_PYTHON_ONLY_STARTS = {
+    "(?P<": "(?P<name>...) groups",
+    "(?P=": "(?P=name) backreferences",
+    "(?P>": "(?P>...) syntax",
+    "(?#": "(?#...) comments",
+    "(?(": "conditional groups (?(...)...)",
+    "{,": "{,n} quantifiers (write {0,n})",
+}
 _JAVA_NAMED_GROUP = re.compile(r"\(\?<([A-Za-z][A-Za-z0-9]*)>")
-_JAVA_BACKREFERENCE = re.compile(r"\\k<([A-Za-z][A-Za-z0-9]*)>")
 
 
 def compile_pattern(pattern: str) -> re.Pattern[str]:
     """`pattern` compiled, for checking only (its group count, that it parses): Spark runs it
-    with Java's regex, so Java's `(?<name>...)` and `\\k<name>` are read as Python's, and
-    Python-only syntax (`(?P...)`, the `a` and `L` flags) is refused. Raises re.error."""
-    if _PYTHON_ONLY.search(pattern):
-        raise re.error("(?P...) and the a and L flags are Python-only; Spark runs Java regex")
-    rewritten = _JAVA_NAMED_GROUP.sub(r"(?P<\1>", pattern)
-    return re.compile(_JAVA_BACKREFERENCE.sub(r"(?P=\1)", rewritten))
+    with Java's regex. Syntax only Python accepts (`(?P...)`, `(?#...)`, conditionals, `{,n}`,
+    `\\U` escapes, the `a` and `L` flags) is refused; Java's `(?<name>...)`, `\\k<name>` and
+    `\\p{...}` classes are read as Python equivalents of the same group count. Raises re.error."""
+    if _PYTHON_ONLY_FLAGS.search(pattern):
+        raise re.error("the a and L flags are Python-only; Spark runs Java regex")
+    out: list[str] = []
+    depth = 0  # Java nests character classes
+    i = 0
+    while i < len(pattern):
+        char = pattern[i]
+        if char == "\\":
+            escape = pattern[i + 1 : i + 2]
+            if escape == "U":
+                raise re.error("\\U escapes are Python-only; Spark runs Java regex (use \\x{...})")
+            unicode_class = re.match(r"\\[pP](\{[^}]*\}|[A-Za-z])", pattern[i:])
+            backreference = re.match(r"\\k<([A-Za-z][A-Za-z0-9]*)>", pattern[i:])
+            if unicode_class:  # a class of one character, for Python
+                out.append("x")
+                i += len(unicode_class.group(0))
+            elif backreference:
+                out.append(f"(?P={backreference.group(1)})")
+                i += len(backreference.group(0))
+            else:
+                out.append(pattern[i : i + 2])
+                i += 2
+            continue
+        if depth:
+            depth += {"[": 1, "]": -1}.get(char, 0)
+            out.append(char)
+            i += 1
+            continue
+        for start, what in _PYTHON_ONLY_STARTS.items():
+            if pattern.startswith(start, i):
+                raise re.error(f"{what} are Python-only; Spark runs Java regex")
+        if char == "[":
+            depth = 1
+        out.append(char)
+        i += 1
+    return re.compile(_JAVA_NAMED_GROUP.sub(r"(?P<\1>", "".join(out)))
 
 
-# the pattern letters Spark parses with (some only singly or up to three in a row)
-_DATETIME_LETTERS = set("adghkmsvxyzDGHKLMOSXZ")
-_DATETIME_LETTERS_FOUR = set("gvxyzGLMOSXZ")
+# How many times in a row Spark's parser takes each pattern letter (probed on Spark 4.0);
+# any other letter, or another count, fails the whole job.
+_DATETIME_COUNTS: dict[str, frozenset[int]] = {
+    **dict.fromkeys("a", frozenset({1})),
+    **dict.fromkeys("dhkmsHK", frozenset({1, 2})),
+    **dict.fromkeys("D", frozenset({1, 2, 3})),
+    **dict.fromkeys("zGLM", frozenset(range(1, 5))),
+    **dict.fromkeys("xXZ", frozenset(range(1, 6))),
+    **dict.fromkeys("y", frozenset(range(1, 7))),
+    **dict.fromkeys("S", frozenset(range(1, 10))),
+    **dict.fromkeys("g", frozenset(range(1, 20))),
+    **dict.fromkeys("vO", frozenset({1, 4})),
+    **dict.fromkeys("V", frozenset({2})),
+}
 
 
 def _datetime_findings(kind: str, call: ParseTimestamp) -> list[str]:
@@ -297,10 +348,7 @@ def _datetime_findings(kind: str, call: ParseTimestamp) -> list[str]:
             findings.append(f"parse_timestamp format {fmt!r} has an unclosed quote")
             continue
         for run in re.finditer(r"([A-Za-z])\1*", unquoted):
-            letter, count = run.group(1), len(run.group(0))
-            if letter not in _DATETIME_LETTERS or (
-                count >= 4 and letter not in _DATETIME_LETTERS_FOUR
-            ):
+            if len(run.group(0)) not in _DATETIME_COUNTS.get(run.group(1), frozenset()):
                 findings.append(
                     f"parse_timestamp format {fmt!r}: Spark cannot parse with {run.group(0)!r}"
                 )

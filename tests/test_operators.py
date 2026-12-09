@@ -145,6 +145,14 @@ def test_chain_types(source, calls, expected):
         ("string", [ParseTimestamp(formats=("YYYY-MM-dd",))], "cannot parse with 'YYYY'"),
         ("string", [ParseTimestamp(formats=("yyyy-MM-dd'T",))], "unclosed quote"),
         ("string", [ParseTimestamp(formats=("yyyy dddd",))], "cannot parse with 'dddd'"),
+        ("string", [ParseTimestamp(formats=("yyyy-MM-dd HH:mm:ss XXXXXX",))], "'XXXXXX'"),
+        ("string", [ParseTimestamp(formats=("yyyy-MM-dd VVV",))], "'VVV'"),
+        ("string", [ParseTimestamp(formats=("yyyy-MM-dd OO",))], "'OO'"),
+        ("string", [RegexExtract(pattern=r"(\U00000041)")], "Java"),
+        ("string", [RegexExtract(pattern=r"([\U00000041])")], "Java"),
+        ("string", [RegexExtract(pattern=r"(?#note)(a)")], "Java"),
+        ("string", [RegexExtract(pattern=r"(a{,3})")], "Java"),
+        ("string", [RegexExtract(pattern=r"(a)?(?(1)b|c)")], "Java"),
         (["string", "string"], [Trim()], "multi-input first step"),
         (["string", "string"], [], "multi-input first step"),
         (["string", "bigint"], [Coalesce()], "must share a type"),
@@ -158,6 +166,54 @@ def test_chain_type_findings(source, calls, finding):
 
 
 # --- ops.py semantics on Spark (null in, bad values, never raising under ANSI) ----------------
+
+REGEXES = [
+    r"(\U00000041)",
+    r"([\U00000041])",
+    r"(?#note)(a)",
+    r"(a{,3})",
+    r"(a)?(?(1)b|c)",
+    r"(\\U)",
+    r"(\x41)",
+    r"(a{2,3})",
+    r"(?<n>a)\k<n>",
+    r"(\p{L}+)\Z",
+    r"([{,]a)",
+]
+FORMATS = [
+    "yyyy-MM-dd HH:mm:ss XXXXXX",
+    "yyyy-MM-dd HH:mm:ss XXXXX",
+    "yyyy-MM-dd VVV",
+    "yyyy-MM-dd VV",
+    "yyyy-MM-dd OO",
+    "yyyy-MM-dd OOOO",
+    "yyyy-MM-dd HH:mm:ss.SSSSSSSSS",
+    "yyyyyyy",
+    "yyyy-MM-dd'T'HH:mm:ssXXX",
+]
+
+
+def _spark_accepts(spark, expression) -> bool:
+    df = spark.createDataFrame([("x",)], "v string")
+    try:
+        df.select(expression(df["v"])).collect()
+    except Exception:  # noqa: BLE001 - any refusal of the pattern
+        return False
+    return True
+
+
+@pytest.mark.spark
+@pytest.mark.parametrize("pattern", REGEXES)
+def test_regex_checks_agree_with_spark(spark, pattern):
+    accepted = not chain_type("string", [RegexExtract(pattern=pattern)])[1]
+    assert accepted == _spark_accepts(spark, lambda c: ops.regex_extract(c, pattern, 1))
+
+
+@pytest.mark.spark
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_datetime_checks_agree_with_spark(spark, fmt):
+    accepted = not chain_type("string", [ParseTimestamp(formats=(fmt,))])[1]
+    assert accepted == _spark_accepts(spark, lambda c: ops.parse_timestamp(c, [fmt]))
 
 
 def _run(spark, values, kind, fn):
