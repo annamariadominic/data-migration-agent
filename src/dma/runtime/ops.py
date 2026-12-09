@@ -81,11 +81,18 @@ def parse_timestamp(col: Column, formats: Sequence[str]) -> Column:
 
 
 def map_values(col: Column, mapping: Mapping[str, object], default: object | None = None) -> Column:
-    """Each listed string's value, `default` for any other string, null for null."""
+    """Each listed string's value, `default` for any other string, null for null.
+    Whole numbers are bigint, as the registry declares; F.lit alone gives int for small ones."""
     out = F.when(col.isNull(), F.lit(None))
     for key in sorted(mapping):
-        out = out.when(col == F.lit(key), F.lit(mapping[key]))
-    return out.otherwise(F.lit(default))
+        out = out.when(col == F.lit(key), _value(mapping[key]))
+    return out.otherwise(_value(default))
+
+
+def _value(value: object) -> Column:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return F.lit(value).cast("bigint")
+    return F.lit(value)
 
 
 def regex_extract(col: Column, pattern: str, group: int = 1) -> Column:

@@ -343,6 +343,28 @@ def test_map_values_maps_listed_values_and_defaults_the_rest(spark):
 
 
 @pytest.mark.spark
+@pytest.mark.parametrize(
+    ("mapping", "default"),
+    [
+        ({"Y": 1, "N": 0}, None),
+        ({"Y": 1}, 0),
+        ({"Y": 1, "N": 2.5}, None),
+        ({"Y": 3_000_000_000}, None),
+        ({"Y": 1.5}, None),
+        ({"Y": True}, False),
+        ({"Y": "yes"}, None),
+    ],
+)
+def test_map_values_produces_the_type_the_registry_declares(spark, mapping, default):
+    call = MapValues(mapping=mapping, default=default)
+    declared, findings = chain_type("string", [call])
+    assert not findings
+    df = spark.createDataFrame([("Y",)], "v string")
+    produced = df.select(ops.map_values(df["v"], mapping, default).alias("o")).schema["o"]
+    assert produced.dataType.simpleString() == declared
+
+
+@pytest.mark.spark
 def test_regex_extract_is_null_when_nothing_matches(spark):
     digits = lambda c: ops.regex_extract(c, r"SKU-(\d+)", 1)  # noqa: E731
     assert _run(spark, ["SKU-198", "sku198", None], "string", digits) == ["198", None, None]
