@@ -762,11 +762,12 @@ def test_design_runs_l2_and_shows_entities_keys_and_dispositions(app, service, d
     app.button(key="design").click().run()
 
     assert not app.exception and not app.error
-    assert "Froze design v001." in _texts(app)
+    assert "Froze design v001: data checks passed." in _texts(app)
     assert "Live" in _texts(app)
     assert "Static validation passed after 1 repair(s)." in _texts(app)
     tables = [t.value for t in app.dataframe]
-    entities = tables[1]
+    every_check, entities = tables[1], tables[2]
+    assert set(every_check["status"]) == {"passed"}
     assert list(entities["entity"]) == ["order", "order_item", "order_tag"]
     assert list(entities["row source"]) == [
         "root",
@@ -822,7 +823,7 @@ def test_design_runs_as_a_job_the_page_polls(app, service, designing, monkeypatc
     assert job.job_id in _texts(app) and app.button(key="design").disabled
     service.run_job(m.migration_id, job.job_id)
     app.run()
-    assert not app.exception and "Froze design v001." in _texts(app)
+    assert not app.exception and "Froze design v001: data checks passed." in _texts(app)
 
 
 def test_design_text_is_never_rendered_as_markdown(app, designing):
@@ -848,6 +849,144 @@ def test_a_new_design_is_shown_once_frozen_whatever_was_picked(app, service, des
     app.switch_page("pages/design.py").run()
     app.selectbox(key=f"design_version:{m.migration_id}").select(1).run()  # v001 picked
     app.button(key="design").click().run()  # replays the same answer as v002
-    assert not app.exception and "Froze design v002." in _texts(app)
+    assert not app.exception and "Froze design v002: data checks passed." in _texts(app)
     assert app.selectbox(key=f"design_version:{m.migration_id}").value == 2
     assert "design v002" in _texts(app) and "Replayed" in _texts(app)
+
+
+# --- Design data checks (issue #17) -----------------------------------------------------------
+
+
+@pytest.fixture
+def failing_checks(monkeypatch):
+    """Design v001 measures duplicate order keys; later versions pass."""
+    from design_helpers import measurements
+
+    def run(raws, contract, design, skip):
+        if design.design_version > 1:
+            return measurements(design)
+        dupes = {"rows": 10, "primary_key": {"complete_rows": 10, "distinct_keys": 7}}
+        return measurements(design, order=dupes)
+
+    monkeypatch.setattr("dma.service.design_validation.run_sample_execute", run)
+
+
+def test_a_passing_design_says_l3_and_l4_may_run(app, designing):
+    from design_helpers import proposal
+
+    designing([proposal()])
+    app.switch_page("pages/design.py").run()
+    app.button(key="design").click().run()
+    assert not app.exception
+    assert "data checks passed on 1 sample records" in _texts(app)
+    assert "L3 and L4 may run on this version (validation: passed)" in _texts(app)
+    assert not any(
+        b.key in ("rerun_design", "abandon_design", "override_design") for b in app.button
+    )
+
+
+@pytest.mark.usefixtures("failing_checks")
+def test_a_failed_check_offers_the_three_choices(app, designing):
+    from design_helpers import proposal
+
+    designing([proposal()])
+    app.switch_page("pages/design.py").run()
+    app.button(key="design").click().run()
+    assert not app.exception
+    assert "Froze design v001: data checks failed." in _texts(app)
+    assert "1 of" in app.error[0].value and "data checks failed" in app.error[0].value
+    failures = app.dataframe[0].value
+    assert list(failures["entity"]) == ["order"]
+    assert "primary key (order_id) is unique on 70%" in failures["detail"][0]
+    assert "L3 and L4 wait for your decision" in app.warning[0].value
+    for key in ("rerun_design", "abandon_design", "override_design"):
+        assert app.button(key=key)
+
+
+@pytest.mark.usefixtures("failing_checks")
+def test_rerun_from_the_page_shows_the_next_version_and_its_findings(app, service, designing):
+    from design_helpers import proposal
+
+    m, transport = designing([proposal(), proposal()])
+    app.switch_page("pages/design.py").run()
+    app.button(key="design").click().run()
+    app.button(key="rerun_design").click().run()
+    assert not app.exception
+    assert "Froze design v002: data checks passed." in _texts(app)
+    assert app.selectbox(key=f"design_version:{m.migration_id}").value == 2
+    assert "Re-run of design v001" in _texts(app)
+    assert service.design_state(m.migration_id, 1).decision.action == "rerun"
+    assert len(transport.requests) == 2
+    app.selectbox(key=f"design_version:{m.migration_id}").select(1).run()
+    assert "Re-run as design v002 by user" in _texts(app)
+
+
+@pytest.mark.usefixtures("failing_checks")
+def test_abandon_from_the_page(app, service, designing):
+    from design_helpers import proposal
+
+    m, _ = designing([proposal()])
+    app.switch_page("pages/design.py").run()
+    app.button(key="design").click().run()
+    app.button(key="abandon_design").click().run()
+    assert not app.exception
+    assert "Abandoned by user" in _texts(app)
+    assert "design v001 was abandoned by user" in _texts(app)
+    assert service.design_state(m.migration_id).decision.action == "abandon"
+
+
+@pytest.mark.usefixtures("failing_checks")
+def test_proceeding_from_the_page_needs_a_reason(app, service, designing):
+    from design_helpers import proposal
+
+    m, _ = designing([proposal()])
+    app.switch_page("pages/design.py").run()
+    app.button(key="design").click().run()
+    app.button(key="override_design").click().run()
+    assert "needs a reason" in " ".join(e.value for e in app.error)
+    assert service.design_state(m.migration_id).decision is None
+    app.text_input(key="override_reason").input("*dupes* fixed in L4").run()
+    app.button(key="override_design").click().run()
+    assert not app.exception
+    assert "Proceeding past the failed checks by user" in _texts(app)
+    assert "*dupes* fixed in L4" in [t.value for t in app.text]  # plain text, not Markdown
+    assert "validation: overridden" in _texts(app)
+    state = service.design_state(m.migration_id)
+    assert (
+        state.validation.status == "overridden" and state.validation.reason == "*dupes* fixed in L4"
+    )
+
+
+def test_an_unchecked_design_can_be_checked_from_the_page(app, service, designing):
+    from design_helpers import proposal
+
+    m, _ = designing([proposal()])
+    service.design_silver(m.migration_id)  # frozen, never checked
+    app.switch_page("pages/design.py").run()
+    assert "Not checked against the data yet" in app.warning[0].value
+    app.button(key="check_design").click().run()
+    assert not app.exception
+    assert "Checked design v001: data checks passed." in _texts(app)
+
+
+def test_the_run_report_shows_an_overridden_design(app, service, hand_written_spec):
+    m, batch = _with_batch(service)
+    service.use_dev_spec(m.migration_id, batch.batch_id)
+    path = service.workspace.migration_dir(m.migration_id) / "specs"
+    (spec_file,) = path.glob("*.json")
+    import json
+
+    spec = json.loads(spec_file.read_text())
+    spec["design"]["validation"] = {
+        "status": "overridden",
+        "findings": ["entity business: primary key (business_id) is unique on 97%"],
+        "reason": "known _dupes_ upstream",
+        "who": "anna",
+    }
+    spec_file.write_text(json.dumps(spec))
+    _fabricate_run(service, m.migration_id, {})
+    app.switch_page("pages/runs_report.py").run()
+    assert not app.exception
+    assert "anna chose to proceed" in app.warning[-1].value
+    assert "known _dupes_ upstream" in [t.value for t in app.text]
+    assert "unique on 97%" in app.dataframe[0].value["failed check"][0]
