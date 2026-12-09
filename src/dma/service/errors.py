@@ -95,6 +95,11 @@ class DesignInvalid(DesignFailed):
         super().__init__(message)
 
 
+class MappingFailed(ServiceError):
+    """L4 could not map the design: no API key, the provider failed, a replay_only cache miss,
+    or the package generated from the spec does not compile."""
+
+
 class DesignNotReady(ServiceError):
     """L3 and L4 may not run on the design version: its data checks have not run, failed with
     no decision, or it was abandoned or re-designed."""

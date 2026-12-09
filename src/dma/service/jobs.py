@@ -77,11 +77,18 @@ def _rerun_design(service: Service, params: dict[str, Any]) -> Any:
     return _checked(design.design_version, checks)
 
 
+def _map_design(service: Service, params: dict[str, Any]) -> Any:
+    spec = service.map_design(params["migration_id"], params.get("design_version"))
+    blocked = sum(m.review.status == "blocked" for m in spec.mappings)
+    return {"spec_version": spec.spec_version, "mappings": len(spec.mappings), "blocked": blocked}
+
+
 KINDS: dict[JobKind, Kind] = {
     "frame_objective": _frame_objective,
     "design_silver": _design_silver,
     "check_design": _check_design,
     "rerun_design": _rerun_design,
+    "map_design": _map_design,
 }
 
 

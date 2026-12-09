@@ -1,0 +1,68 @@
+{
+  "cost_usd": null,
+  "format": 1,
+  "identity": {
+    "input_artifact_ids": [
+      "196ea19bb37d6836",
+      "a2db50650cbb2c14",
+      "design:v001",
+      "objective:v001"
+    ],
+    "model": "claude-sonnet-5-5",
+    "output": {
+      "name": "EntityMappings",
+      "schema_sha256": "f5fea725cfd1e376fa5b5d5f5e7f5ba886b5d58f2d3ed82b5e6ebacef26b9229",
+      "version": 1
+    },
+    "prompt": {
+      "name": "mapping",
+      "version": 1
+    },
+    "provider": "anthropic",
+    "rendered_prompt_sha256": "c7e4b3aa06d44c9cb7b46f62fed82f519cdeacd7bb28c7545ee503710af3d92b",
+    "settings": {
+      "max_tokens": 16000,
+      "temperature": null
+    }
+  },
+  "input_tokens": 8501,
+  "key": "7356fb3c0c904cde060638ca68a600da35a38470128ec4f512b1b5997e490e53",
+  "latency_ms": 6479.364666010952,
+  "output": {
+    "mappings": [
+      {
+        "alternatives": [],
+        "column": "business_id",
+        "confidence": "high",
+        "rationale": "The business_id root field is a string that is the same for every category element of a record, so it passes through unchanged.",
+        "source_paths": [
+          "business_id"
+        ],
+        "transform": [],
+        "unsupported": null
+      },
+      {
+        "alternatives": [
+          {
+            "rationale": "This is the unsplit comma-separated string, which would give one row per record rather than one per category.",
+            "source_paths": [
+              "categories"
+            ]
+          }
+        ],
+        "column": "category",
+        "confidence": "medium",
+        "rationale": "Each element of the split categories array is already a trimmed string label, and the profile's &amp; is only prompt escaping of a plain &, so no decoding is needed.",
+        "source_paths": [
+          "@elem"
+        ],
+        "transform": [],
+        "unsupported": null
+      }
+    ]
+  },
+  "output_tokens": 614,
+  "prompt_sha256": "cdcd3d4ca33aa77b2c33d1a094da6e065156e20ba7b0210a33d651046b5e8b87",
+  "recorded_at": "2026-12-09T23:17:48+00:00",
+  "resolved_model": "claude-sonnet-5-5"
+}

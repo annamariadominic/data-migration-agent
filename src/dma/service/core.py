@@ -17,10 +17,19 @@ from typing import Any
 from dma import profile as profiler
 from dma.agent.design import DesignInvalid as L2DesignInvalid
 from dma.agent.design import DesignRerun, design_silver
+from dma.agent.mapping import map_entity
 from dma.agent.objective import frame_objective
 from dma.config import Settings, load_config
 from dma.llm import PROVIDER_ERRORS, LLMClient, LLMError, Transport, default_transports
-from dma.service import batches, design_validation, designs, jobs, objectives, runs
+from dma.service import (
+    agent_spec,
+    batches,
+    design_validation,
+    designs,
+    jobs,
+    objectives,
+    runs,
+)
 from dma.service.drift import drift_report
 from dma.service.errors import (
     BatchNotFound,
@@ -29,6 +38,7 @@ from dma.service.errors import (
     DesignInvalid,
     InvalidBatch,
     InvalidSpec,
+    MappingFailed,
     MigrationNotFound,
     ObjectiveFramingFailed,
     ObjectiveNotFound,
@@ -824,6 +834,67 @@ class Service:
         """Run a queued job in this process: what the detached runner does."""
         self._require(migration_id)
         return jobs.run(self, migration_id, job_id)
+
+    # --- mappings (L4) --------------------------------------------------------------------------
+
+    def map_design(self, migration_id: str, design_version: int | None = None) -> MigrationSpec:
+        """L4 on a design version L3 and L4 may run on (the latest by default): one call per
+        entity, in parallel, results in entity order. The mappings, rules generated from the
+        design and the source dispositions are saved as the next spec version, a draft whose
+        design carries the data-check validation. Raises DesignNotReady for a design whose
+        checks have not run, failed with no decision, or that was abandoned or re-designed."""
+        state = self.require_ready_design(migration_id, design_version)
+        record = state.record
+        batch_id = record.generation.batch_id
+        contract = self.get_contract(migration_id, batch_id)
+        profile = self.get_profile(migration_id, batch_id)
+        client = self._llm(migration_id)
+        inputs = [
+            batch_id,
+            profile.profile_id,
+            f"design:v{record.design_version:03d}",
+            f"objective:v{record.objective_ref:03d}",
+        ]
+        try:
+            results = client.parallel_map(
+                lambda entity: map_entity(
+                    client, entity=entity, profile=profile, fields=contract.fields, inputs=inputs
+                ),
+                record.design.entities,
+            )
+        except (LLMError, *PROVIDER_ERRORS) as exc:
+            raise MappingFailed(f"mapping (L4) failed: {exc}") from exc
+        versions = self.workspace.list_spec_versions(migration_id)
+        migration = self.get_migration(migration_id)
+        spec = agent_spec.build_spec(
+            spec_version=(versions[-1] + 1) if versions else 1,
+            parent_version=versions[-1] if versions else None,
+            source=Source(
+                source_id=migration.source_id,
+                record_format="jsonl",
+                contract_id=batch_id,
+                schema_fingerprint=contract.schema_fingerprint,
+            ),
+            objective_ref=record.objective_ref,
+            design=record.design.model_copy(update={"validation": state.validation}),
+            results=results,
+            dispositions=record.source_dispositions,
+            fields=contract.fields,
+        )
+        problems = agent_spec.package_findings(spec, contract.spark_schema)
+        if problems:
+            raise MappingFailed(
+                "the package generated from the agent spec does not compile:\n"
+                + "\n".join(f"  - {p}" for p in problems)
+            )
+        self.workspace.write_spec(migration_id, spec.spec_version, spec.to_json())
+        return spec
+
+    def start_map_design(self, migration_id: str, design_version: int | None = None) -> Job:
+        """`map_design` as a detached job; DesignNotReady now, not in the job."""
+        state = self.require_ready_design(migration_id, design_version)
+        params = {"migration_id": migration_id, "design_version": state.record.design_version}
+        return self.start_job(migration_id, "map_design", params)
 
     # --- specs ----------------------------------------------------------------------------------
 
