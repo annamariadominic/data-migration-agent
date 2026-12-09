@@ -39,7 +39,7 @@ def readiness_findings(
     spec: MigrationSpec, *, batch: Batch, contract: SourceContract, source_id: str
 ) -> list[str]:
     """Every reason `spec` cannot run on `batch`; empty when it can."""
-    types = _ContractTypes(contract)
+    types = ContractTypes(contract)
     return (
         _contract_findings(batch, contract)
         + _pinning_findings(spec, contract, source_id)
@@ -93,7 +93,7 @@ def _pinning_findings(spec: MigrationSpec, contract: SourceContract, source_id: 
     return findings
 
 
-def _design_findings(spec: MigrationSpec, types: _ContractTypes) -> list[str]:
+def _design_findings(spec: MigrationSpec, types: ContractTypes) -> list[str]:
     findings = []
     design = spec.design
     if design.validation is not None and design.validation.status == "failed":
@@ -208,7 +208,7 @@ def _iso(column_type: str, value: str) -> bool:
     return True
 
 
-def _mapping_findings(spec: MigrationSpec, types: _ContractTypes) -> list[str]:
+def _mapping_findings(spec: MigrationSpec, types: ContractTypes) -> list[str]:
     findings = []
     design = spec.design
     columns = {f"{e.name}.{c.name}": c.type for e in design.entities for c in e.columns}
@@ -263,7 +263,7 @@ def _mapping_findings(spec: MigrationSpec, types: _ContractTypes) -> list[str]:
     return findings
 
 
-class _ContractTypes:
+class ContractTypes:
     """The contract's paths as Spark type strings, containers spelled out from their
     children: `struct<a:string,b:bigint>`, `array<string>`."""
 

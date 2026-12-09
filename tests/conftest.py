@@ -33,6 +33,52 @@ def _no_spark_subprocess_outside_the_spark_tier(request, monkeypatch):
     monkeypatch.setattr("dma.service.batches.run_infer_schema", _stub_infer_schema)
 
 
+_TYPES = {bool: "boolean", int: "bigint", float: "double", str: "string"}
+
+
+def _flat_infer_schema(landing, out, batch_id):
+    """A contract from flat records' top-level keys: enough lineage for drift, no Spark."""
+    import json
+
+    import pyarrow.parquet as pq
+
+    from dma.spec.fingerprint import schema_fingerprint
+    from dma.workspace import write_json
+
+    rows = pq.read_table(landing, columns=["_raw", "_parse_error"]).to_pylist()
+    records = [json.loads(r["_raw"]) for r in rows if r["_parse_error"] is None]
+    types: dict[str, str] = {}
+    holding: set[str] = set()
+    for record in records:
+        for key, value in record.items():
+            if value is not None:
+                types[key] = _TYPES[type(value)]
+                holding.add(key)
+            types.setdefault(key, "string")
+    fields = [
+        {"path": k, "type": t, "all_null": k not in holding} for k, t in sorted(types.items())
+    ]
+    write_json(
+        out,
+        {
+            "batch_id": batch_id,
+            "spark_schema": {"type": "struct", "fields": []},
+            "fields": fields,
+            "schema_fingerprint": schema_fingerprint(
+                (f["path"], f["type"], f["all_null"]) for f in fields
+            ),
+            "parseable_records": len(records),
+            "parse_error_records": len(rows) - len(records),
+        },
+    )
+
+
+@pytest.fixture
+def flat_contracts(monkeypatch):
+    """Contracts from flat records' top-level keys in place of the unit-tier stub's empty ones."""
+    monkeypatch.setattr("dma.service.batches.run_infer_schema", _flat_infer_schema)
+
+
 @pytest.fixture(scope="session")
 def spark():
     """One Spark session for the whole run, built by the runtime factory (ADR-0014)."""

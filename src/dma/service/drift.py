@@ -1,0 +1,408 @@
+"""Drift: a batch's contract C2 diffed against the approved spec's contract C1 (ADR-0019,
+contract J).
+
+Every path is classed `added`, `removed` (absent, or newly all-null), `widened` (a wider
+number, or a type for a path that was all-null) or `type_changed`. A removed and an added
+scalar path of compatible type are a rename candidate, ranked by how alike their profiles are;
+candidates are reported, never remapped here.
+
+The blast radius follows the spec's lineage: a path reaches the executable mappings that read
+it (or a value inside it), through any of their source paths, and the entities whose rows come
+from it (an explode's array, or the raw value its pre-transform turns into one). A widened path
+has no impact when every reader still type-checks on the batch's contract, as readiness checks
+it. Each blocked entity then blocks the entities whose foreign keys refer to it and the gold
+tables built on it. The verdict is `incompatible` when a root entity is blocked, the record
+format changed or more than half the records fail to parse; `requires_remap` when other tables
+are blocked; `compatible_with_warnings` when a removed path only empties nullable columns;
+`compatible` otherwise.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+from dma.profile.models import PathProfile, SampleProfile
+from dma.service.models import (
+    ContractField,
+    DriftImpact,
+    DriftReport,
+    DriftVerdict,
+    PathChange,
+    RenameCandidate,
+    SourceContract,
+)
+from dma.service.readiness import ContractTypes
+from dma.spec.models import (
+    Entity,
+    ExplodeRowSource,
+    Mapping,
+    MigrationSpec,
+    executable_mappings,
+)
+from dma.spec.operators import chain_type
+from dma.spec.paths import ELEMENT, SpecPath, from_record_root
+
+MAX_PARSE_FAILURE_RATE = 0.5
+"""More than this share of unparseable records makes a batch incompatible."""
+MIN_RENAME_SIMILARITY = 0.5
+"""Profile similarity below which a type-compatible pair is not a rename candidate. A starting
+prior, not a tuned value."""
+
+_INTEGRAL_ORDER = ("tinyint", "smallint", "int", "bigint")
+_CONTAINERS = frozenset({"struct", "array"})
+
+
+def drift_report(
+    spec: MigrationSpec,
+    *,
+    baseline: SourceContract,
+    contract: SourceContract,
+    record_format: str,
+    baseline_profile: SampleProfile | None = None,
+    profile: SampleProfile | None = None,
+) -> DriftReport:
+    """The drift of `contract` (C2) from `baseline` (C1, the contract `spec` is pinned to).
+
+    Profiles, when given, rank rename candidates; without both, candidates are listed with
+    their similarity not assessed."""
+    lineage = _Lineage(spec)
+    old = {f.path: f for f in baseline.fields}
+    new = {f.path: f for f in contract.fields}
+    raw_changes = [
+        c for c in (_classify(p, old.get(p), new.get(p)) for p in sorted(old | new)) if c
+    ]
+    candidates = _rename_candidates(raw_changes, baseline_profile, profile)
+    renamed = {c.removed for c in candidates}
+    types = ContractTypes(contract)
+
+    changes: list[PathChange] = []
+    blocked: dict[str, list[str]] = {}
+    warnings: list[str] = []
+    for change in raw_changes:
+        change = _with_impact(change, lineage, types, renamed)
+        changes.append(change)
+        if change.impact == "blocked":
+            for entity in lineage.entities_of(change):
+                blocked.setdefault(entity, []).append(change.detail)
+        elif change.impact == "warning":
+            warnings.append(change.detail)
+
+    blocked_tables = lineage.blast_radius(blocked)
+    total = contract.parseable_records + contract.parse_error_records
+    failure_rate = contract.parse_error_records / total if total else 0.0
+    reasons = [f"root entity {e} is blocked" for e in lineage.roots if e in blocked_tables]
+    if record_format != spec.source.record_format:
+        reasons.append(
+            f"the record format changed from {spec.source.record_format} to {record_format}"
+        )
+    if failure_rate > MAX_PARSE_FAILURE_RATE:
+        reasons.append(
+            f"{failure_rate:.0%} of the records failed to parse "
+            f"(more than {MAX_PARSE_FAILURE_RATE:.0%})"
+        )
+    verdict: DriftVerdict = (
+        "incompatible"
+        if reasons
+        else "requires_remap"
+        if blocked_tables
+        else "compatible_with_warnings"
+        if warnings
+        else "compatible"
+    )
+    return DriftReport(
+        batch_id=contract.batch_id,
+        baseline_batch_id=baseline.batch_id,
+        spec_version=spec.spec_version,
+        schema_fingerprint=contract.schema_fingerprint,
+        baseline_fingerprint=baseline.schema_fingerprint,
+        verdict=verdict,
+        reasons=tuple(reasons),
+        changes=tuple(changes),
+        rename_candidates=tuple(candidates),
+        blocked_tables=blocked_tables,
+        warnings=tuple(warnings),
+        parse_failure_rate=failure_rate,
+    )
+
+
+# --- path classes ------------------------------------------------------------------------------
+
+
+def _classify(path: str, old: ContractField | None, new: ContractField | None) -> PathChange | None:
+    if old is None:
+        assert new is not None
+        return PathChange(
+            path=path, change="added", old_type=None, new_type=new.type, impact="unmapped"
+        )
+    if new is None:
+        return PathChange(
+            path=path, change="removed", old_type=old.type, new_type=None, impact="none"
+        )
+    if new.all_null and not old.all_null:
+        return PathChange(
+            path=path,
+            change="removed",
+            old_type=old.type,
+            new_type=new.type,
+            newly_all_null=True,
+            impact="none",
+        )
+    if old.type == new.type:
+        return None
+    kind = "widened" if old.all_null or widens(old.type, new.type) else "type_changed"
+    return PathChange(path=path, change=kind, old_type=old.type, new_type=new.type, impact="none")
+
+
+def widens(old: str, new: str) -> bool:
+    """Whether every `old` value fits `new` without loss: a wider integer, or any number
+    (but decimals) to double."""
+    if old in _INTEGRAL_ORDER and new in _INTEGRAL_ORDER:
+        return _INTEGRAL_ORDER.index(old) < _INTEGRAL_ORDER.index(new)
+    return new == "double" and (old in _INTEGRAL_ORDER or old == "float")
+
+
+# --- rename candidates -------------------------------------------------------------------------
+
+
+def _rename_candidates(
+    changes: list[PathChange],
+    baseline_profile: SampleProfile | None,
+    profile: SampleProfile | None,
+) -> list[RenameCandidate]:
+    removed = [c for c in changes if c.change == "removed" and c.old_type not in _CONTAINERS]
+    added = [c for c in changes if c.change == "added" and c.new_type not in _CONTAINERS]
+    old_profiles = _by_path(baseline_profile)
+    new_profiles = _by_path(profile)
+    assessed = baseline_profile is not None and profile is not None
+    candidates = []
+    for gone in removed:
+        for came in added:
+            assert gone.old_type is not None and came.new_type is not None
+            if gone.old_type != came.new_type and not widens(gone.old_type, came.new_type):
+                continue
+            similarity = (
+                similarity_of(old_profiles.get(gone.path), new_profiles.get(came.path))
+                if assessed
+                else None
+            )
+            if similarity is not None and similarity < MIN_RENAME_SIMILARITY:
+                continue
+            candidates.append(
+                RenameCandidate(
+                    removed=gone.path,
+                    added=came.path,
+                    old_type=gone.old_type,
+                    new_type=came.new_type,
+                    similarity=similarity,
+                )
+            )
+    return sorted(
+        candidates,
+        key=lambda c: (c.removed, c.similarity is None, -(c.similarity or 0.0), c.added),
+    )
+
+
+def _by_path(profile: SampleProfile | None) -> dict[str, PathProfile]:
+    return {p.path: p for p in profile.paths} if profile is not None else {}
+
+
+def similarity_of(old: PathProfile | None, new: PathProfile | None) -> float:
+    """How alike two paths' values look, 0 to 1: the mean of null-rate closeness, distinct-rate
+    ratio, and the overlap of their top-value and pattern shares, each where both have one.
+    A path missing from either profile scores 0."""
+    if old is None or new is None:
+        return 0.0
+    scores = [1.0 - abs(old.null_rate - new.null_rate)]
+    old_rate, new_rate = _distinct_rate(old), _distinct_rate(new)
+    if old_rate is not None and new_rate is not None and max(old_rate, new_rate) > 0:
+        scores.append(min(old_rate, new_rate) / max(old_rate, new_rate))
+    if old.top_values and new.top_values:
+        old_values = _shares(((repr(v.value), v.count) for v in old.top_values), old)
+        new_values = _shares(((repr(v.value), v.count) for v in new.top_values), new)
+        scores.append(_overlap(old_values, new_values))
+    if old.patterns and new.patterns:
+        old_patterns = _shares(((p.pattern, p.count) for p in old.patterns), old)
+        new_patterns = _shares(((p.pattern, p.count) for p in new.patterns), new)
+        scores.append(_overlap(old_patterns, new_patterns))
+    return sum(scores) / len(scores)
+
+
+def _distinct_rate(p: PathProfile) -> float | None:
+    values = p.count - p.null_count
+    return p.distinct_count / values if p.distinct_count is not None and values > 0 else None
+
+
+def _shares(counts: Iterable[tuple[str, int]], profile: PathProfile) -> dict[str, float]:
+    """Each top value's share of all the path's non-null values, not of the top k alone, so
+    a value common in one path and rare in the other does not look alike."""
+    total = profile.count - profile.null_count
+    return {k: n / total for k, n in counts} if total > 0 else {}
+
+
+def _overlap(old: dict[str, float], new: dict[str, float]) -> float:
+    return sum(min(share, new[k]) for k, share in old.items() if k in new)
+
+
+# --- blast radius ------------------------------------------------------------------------------
+
+
+class _Lineage:
+    """Who reads each path in the spec: executable mappings and explode row sources."""
+
+    def __init__(self, spec: MigrationSpec) -> None:
+        self.spec = spec
+        self.entities = {e.name: e for e in spec.design.entities}
+        self.roots = [e.name for e in spec.design.entities if e.row_source.kind == "root"]
+        self.row_sources = {
+            e.name: e.row_source
+            for e in spec.design.entities
+            if isinstance(e.row_source, ExplodeRowSource)
+        }
+        self.explodes = {name: source.path for name, source in self.row_sources.items()}
+        self.mappings = [
+            (
+                m,
+                [
+                    from_record_root(p, self.explodes.get(m.target.split(".")[0]))
+                    for p in m.source_paths
+                ],
+            )
+            for m in executable_mappings(spec)
+        ]
+
+    def readers(self, path: str) -> tuple[list[tuple[Mapping, SpecPath]], list[str]]:
+        """Executable mappings whose source path is `path` or holds it (an ancestor: a change
+        inside a struct or array changes the value read), each with that source path from the
+        record root, and the entities whose rows come from `path`. A mapping reading a value
+        inside `path` is reached through that value's own row: the contract lists every node."""
+        segments = SpecPath.parse(path).segments
+        mappings = [
+            (m, p)
+            for m, paths in self.mappings
+            for p in paths
+            if segments[: len(p.segments)] == p.segments
+        ]
+        explodes = [
+            e for e, source in self.row_sources.items() if segments in _row_source_paths(source)
+        ]
+        return mappings, explodes
+
+    def entities_of(self, change: PathChange) -> list[str]:
+        targets = {m.split(".")[0] for m in self._targets(change)}
+        return sorted(targets | set(change.row_source_of))
+
+    def _targets(self, change: PathChange) -> list[str]:
+        by_id = {m.mapping_id: m for m, _ in self.mappings}
+        return [by_id[i].target for i in change.mappings]
+
+    def is_key_or_required(self, target: str) -> bool:
+        entity_name, column_name = target.split(".")
+        entity: Entity | None = self.entities.get(entity_name)
+        if entity is None:
+            return False
+        keys = set(entity.primary_key) | {c for fk in entity.foreign_keys for c in fk.columns}
+        column = next((c for c in entity.columns if c.name == column_name), None)
+        return column_name in keys or (column is not None and not column.nullable)
+
+    def column_type(self, target: str) -> str | None:
+        entity_name, column_name = target.split(".")
+        entity = self.entities.get(entity_name)
+        if entity is None:
+            return None
+        return next((c.type for c in entity.columns if c.name == column_name), None)
+
+    def blast_radius(self, blocked: dict[str, list[str]]) -> dict[str, str]:
+        """Blocked entities, then the entities whose foreign keys refer to a blocked one and
+        the gold tables over a blocked entity, each with why."""
+        tables = {name: "; ".join(reasons) for name, reasons in blocked.items()}
+        grew = True
+        while grew:
+            grew = False
+            for entity in self.spec.design.entities:
+                if entity.name in tables:
+                    continue
+                refs = sorted({fk.ref_entity for fk in entity.foreign_keys} & set(tables))
+                if refs:
+                    tables[entity.name] = f"refers to blocked {', '.join(refs)}"
+                    grew = True
+        for gold in self.spec.design.gold:
+            sources = [gold.source] + ([gold.join.to] if gold.join else [])
+            hit = [s for s in sources if s in tables]
+            if hit:
+                tables[gold.name] = f"built on blocked {', '.join(hit)}"
+        return dict(sorted(tables.items()))
+
+
+def _with_impact(
+    change: PathChange, lineage: _Lineage, types: ContractTypes, renamed: set[str]
+) -> PathChange:
+    readers, explodes = lineage.readers(change.path)
+    mappings = [m for m, _ in readers]
+    change = change.model_copy(
+        update={
+            "mappings": tuple(sorted(m.mapping_id for m in mappings)),
+            "row_source_of": tuple(sorted(explodes)),
+        }
+    )
+    if change.change == "added":
+        return change.model_copy(update={"detail": f"{change.path} is new and unmapped"})
+    if not mappings and not explodes:
+        return change
+    path = change.path
+    if change.change == "removed":
+        gone = "is all-null now" if change.newly_all_null else "was removed"
+        if path in renamed:
+            detail = f"{path} {gone} and has a rename candidate; remap it"
+            return _impact(change, "blocked", detail)
+        if explodes or any(lineage.is_key_or_required(m.target) for m in mappings):
+            detail = f"{path} {gone} and feeds a row source, key or non-nullable column"
+            return _impact(change, "blocked", detail)
+        columns = ", ".join(sorted(m.target for m in mappings))
+        return _impact(change, "warning", f"{path} {gone}; {columns} will be null")
+    if change.change == "widened":
+        refusals = sorted(
+            {m.mapping_id for m in mappings if not _accepts(lineage, m, types)}
+            | {e for e in explodes if not _row_source_accepts(lineage.row_sources[e], change)}
+        )
+        if not refusals:
+            return change
+        detail = f"{path} widened to {change.new_type}, which {', '.join(refusals)} cannot take"
+        return _impact(change, "blocked", detail)
+    detail = f"{path} changed type from {change.old_type} to {change.new_type}"
+    return _impact(change, "blocked", detail)
+
+
+def _accepts(lineage: _Lineage, mapping: Mapping, types: ContractTypes) -> bool:
+    """Whether the mapping's chain still turns its source paths' new types (every one, for a
+    multi-input chain; `@elem` through its entity's explode) into its column's type: the
+    check readiness runs, on the batch's contract."""
+    entity = lineage.entities[mapping.target.split(".")[0]]
+    kinds = []
+    for path in mapping.source_paths:
+        kind, problem = types.path_type(path, entity)
+        if problem is not None:
+            return False
+        kinds.append(kind)
+    output, findings = chain_type(kinds, mapping.transform)
+    return not findings and output == lineage.column_type(mapping.target)
+
+
+def _row_source_paths(source: ExplodeRowSource) -> tuple[tuple, ...]:
+    """The contract paths an explode reads: its array (the raw value a pre-transform turns into
+    one) and that array's element."""
+    array = source.path.segments[:-1] if source.path.segments[-1] is ELEMENT else ()
+    return tuple(p for p in (array, source.path.segments) if p)
+
+
+def _row_source_accepts(source: ExplodeRowSource, change: PathChange) -> bool:
+    """Whether an explode reads a widened path as before: its pre-transform still makes the
+    same array of it. Without a pre-transform the array is read as it is, so it is not."""
+    if source.pre_transform is None or change.old_type is None or change.new_type is None:
+        return False
+    old, _ = chain_type(change.old_type, [source.pre_transform])
+    new, findings = chain_type(change.new_type, [source.pre_transform])
+    return not findings and new == old
+
+
+def _impact(change: PathChange, impact: DriftImpact, detail: str) -> PathChange:
+    return change.model_copy(update={"impact": impact, "detail": detail})

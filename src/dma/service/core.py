@@ -17,6 +17,7 @@ from dma.agent.objective import frame_objective
 from dma.config import Settings, load_config
 from dma.llm import PROVIDER_ERRORS, LLMClient, LLMError, Transport, default_transports
 from dma.service import batches, jobs, objectives, runs
+from dma.service.drift import drift_report
 from dma.service.errors import (
     BatchNotFound,
     InvalidBatch,
@@ -31,6 +32,7 @@ from dma.service.errors import (
 from dma.service.models import (
     Batch,
     Dataset,
+    DriftReport,
     Job,
     JobKind,
     Migration,
@@ -159,7 +161,9 @@ class Service:
         """Register uploaded files as a batch; their bytes are copied into the batch's raw/."""
         migration = self.get_migration(migration_id)
         inputs = batches.uploads_to_inputs(uploads)
-        return batches.register(self.workspace, migration_id, migration.source_id, inputs)
+        batch = batches.register(self.workspace, migration_id, migration.source_id, inputs)
+        self.get_drift_report(migration_id, batch.batch_id)
+        return batch
 
     def register_files(
         self, migration_id: str, paths: Sequence[Path | str], copy: bool = False
@@ -170,7 +174,9 @@ class Service:
         """
         migration = self.get_migration(migration_id)
         inputs = batches.paths_to_inputs(paths, copy=copy)
-        return batches.register(self.workspace, migration_id, migration.source_id, inputs)
+        batch = batches.register(self.workspace, migration_id, migration.source_id, inputs)
+        self.get_drift_report(migration_id, batch.batch_id)
+        return batch
 
     def list_batches(self, migration_id: str) -> list[Batch]:
         self._require(migration_id)
@@ -195,6 +201,46 @@ class Service:
         self._require(migration_id)
         return batches.load_contract(self.workspace, migration_id, batch_id)
 
+    def get_drift_report(self, migration_id: str, batch_id: str) -> DriftReport | None:
+        """The batch's drift from the approved spec's contract (ADR-0019), written to its
+        `drift_report.json`; registering a batch writes it. None when the migration has no
+        approved spec yet, or when the spec is pinned to this batch's own contract. A stored
+        report is made again when the approved spec version or either profile id (profiler
+        version, sampling config) differs from the ones it was made from."""
+        spec = self.approved_spec(migration_id)
+        if spec is None or spec.source.contract_id == batch_id:
+            return None
+        baseline_id = spec.source.contract_id
+        inputs = (spec.spec_version, self._profile_id(baseline_id), self._profile_id(batch_id))
+        stored = self.workspace.read_drift_report(migration_id, batch_id)
+        if stored is not None:
+            report = DriftReport.model_validate(stored)
+            if (report.spec_version, report.baseline_profile_id, report.profile_id) == inputs:
+                return report
+        batch = batches.load(self.workspace, migration_id, batch_id)
+        baseline_profile = self.get_profile(migration_id, baseline_id)
+        profile = self.get_profile(migration_id, batch_id)
+        report = drift_report(
+            spec,
+            baseline=self.get_contract(migration_id, baseline_id),
+            contract=self.get_contract(migration_id, batch_id),
+            record_format=batch.record_format,
+            baseline_profile=baseline_profile,
+            profile=profile,
+        ).model_copy(
+            update={
+                "baseline_profile_id": baseline_profile.profile_id,
+                "profile_id": profile.profile_id,
+            }
+        )
+        self.workspace.write_drift_report(migration_id, batch_id, report.model_dump(mode="json"))
+        return report
+
+    def drift_report_path(self, migration_id: str, batch_id: str) -> Path:
+        """Where the batch's drift report is (or would be) written."""
+        self._require(migration_id)
+        return self.workspace.drift_report_path(migration_id, batch_id)
+
     # --- profiles -----------------------------------------------------------------------------
 
     def get_profile(self, migration_id: str, batch_id: str) -> Profile:
@@ -206,7 +252,7 @@ class Service:
         contract = self.get_contract(migration_id, batch_id)
         sampling = self.settings.config.sampling
         size, seed, top_k = sampling.design_sample_size, sampling.seed, sampling.top_k
-        profile_id = profiler.profile_id(batch_id, size, seed, top_k)
+        profile_id = self._profile_id(batch_id)
         cached = self.workspace.read_profile(migration_id, profile_id)
         if cached is not None:
             return Profile.model_validate(cached)
@@ -225,6 +271,13 @@ class Service:
         )
         self.workspace.write_profile(migration_id, profile_id, profile.model_dump(mode="json"))
         return profile
+
+    def _profile_id(self, batch_id: str) -> str:
+        """The id the batch's profile has under the current profiler and sampling config."""
+        sampling = self.settings.config.sampling
+        return profiler.profile_id(
+            batch_id, sampling.design_sample_size, sampling.seed, sampling.top_k
+        )
 
     def profile_summary(self, migration_id: str, batch_id: str) -> str:
         """The profile as one line per path, for LLM prompts."""
@@ -402,6 +455,11 @@ class Service:
             raise SpecNotFound(f"migration {migration_id!r} has no spec version {version}")
         assert version is not None
         return MigrationSpec.from_json(self.workspace.read_spec(migration_id, version))
+
+    def approved_spec(self, migration_id: str) -> MigrationSpec | None:
+        """The latest spec version with final approval, or None."""
+        approved = [s for s in self.list_specs(migration_id) if s.status == "approved"]
+        return approved[-1] if approved else None
 
     def use_dev_spec(self, migration_id: str, batch_id: str) -> MigrationSpec:
         """Save the hand-written development spec as the migration's next spec version, pinned

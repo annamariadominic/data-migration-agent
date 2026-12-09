@@ -14,7 +14,7 @@ import typer
 from dma import __version__, runtime
 
 if TYPE_CHECKING:
-    from dma.service import Job, Service
+    from dma.service import DriftReport, Job, Service
     from dma.spec.objective import CriticalField, Framing, MigrationObjective, ObjectiveDraft
 
 app = typer.Typer(help="Data migration agent.", no_args_is_help=True)
@@ -178,6 +178,29 @@ def batch_add(
             f"{_plural(batch.record_count, 'record')}, "
             f"{_plural(batch.parse_error_count, 'parse error')}"
         )
+        report = service.get_drift_report(migration_id, batch.batch_id)
+        if report is not None:
+            _echo_drift(report)
+            typer.echo(f"  report: {service.drift_report_path(migration_id, batch.batch_id)}")
+
+
+def _echo_drift(report: DriftReport) -> None:
+    typer.echo(
+        f"drift: {report.verdict} against spec v{report.spec_version} "
+        f"(batch {report.baseline_batch_id}), "
+        f"{_plural(len(report.changes), 'changed path')}"
+    )
+    for reason in report.reasons:
+        typer.echo(f"  {reason}")
+    for change in report.changes:
+        typer.echo(f"  {change.change}: {change.path} ({change.old_type} -> {change.new_type})")
+    for c in report.rename_candidates:
+        similarity = "not assessed" if c.similarity is None else f"{c.similarity:.0%}"
+        typer.echo(f"  rename candidate: {c.removed} -> {c.added} (similarity {similarity})")
+    for table, why in report.blocked_tables.items():
+        typer.echo(f"  blocked: {table}: {why}")
+    for warning in report.warnings:
+        typer.echo(f"  warning: {warning}")
 
 
 @batch_app.command("verify")
