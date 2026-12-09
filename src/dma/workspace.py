@@ -222,9 +222,7 @@ class Workspace:
     def job_pid_path(self, migration_id: str, job_id: str) -> Path:
         return self.job_path(migration_id, job_id).with_suffix(".pid")
 
-    def write_job_pid(
-        self, migration_id: str, job_id: str, pid: int, role: str = "runner"
-    ) -> None:
+    def write_job_pid(self, migration_id: str, job_id: str, pid: int, role: str = "runner") -> None:
         """The PID of the process that owns the job, and its role: the `starter` that queued
         it, until the `runner` that runs it takes over. Only ever about this one job."""
         write_json(self.job_pid_path(migration_id, job_id), {"pid": pid, "role": role})

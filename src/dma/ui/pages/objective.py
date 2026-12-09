@@ -67,6 +67,8 @@ if not batches:
     st.caption("This migration has no batches yet. L1 frames the objective from a profile.")
     st.stop()
 by_id = {b.batch_id: b for b in batches}
+
+
 def _drafts_key(migration_id: str, batch: str) -> str:
     return f"objective_drafts:{migration_id}:{batch}"
 
