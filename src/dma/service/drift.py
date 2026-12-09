@@ -7,11 +7,14 @@ scalar path of compatible type are a rename candidate, ranked by how alike their
 candidates are reported, never remapped here.
 
 The blast radius follows the spec's lineage: a path reaches the executable mappings that read
-it (or a value inside it) and the entities exploding it, then each blocked entity blocks the
-entities whose foreign keys refer to it and the gold tables built on it. The verdict is
-`incompatible` when a root entity is blocked, the record format changed or more than half the
-records fail to parse; `requires_remap` when other tables are blocked; `compatible_with_warnings`
-when a removed path only empties nullable columns; `compatible` otherwise.
+it (or a value inside it), through any of their source paths, and the entities whose rows come
+from it (an explode's array, or the raw value its pre-transform turns into one). A widened path
+has no impact when every reader still type-checks on the batch's contract, as readiness checks
+it. Each blocked entity then blocks the entities whose foreign keys refer to it and the gold
+tables built on it. The verdict is `incompatible` when a root entity is blocked, the record
+format changed or more than half the records fail to parse; `requires_remap` when other tables
+are blocked; `compatible_with_warnings` when a removed path only empties nullable columns;
+`compatible` otherwise.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from dma.service.models import (
     RenameCandidate,
     SourceContract,
 )
+from dma.service.readiness import ContractTypes
 from dma.spec.models import (
     Entity,
     ExplodeRowSource,
@@ -36,7 +40,7 @@ from dma.spec.models import (
     executable_mappings,
 )
 from dma.spec.operators import chain_type
-from dma.spec.paths import SpecPath, from_record_root
+from dma.spec.paths import ELEMENT, SpecPath, from_record_root
 
 MAX_PARSE_FAILURE_RATE = 0.5
 """More than this share of unparseable records makes a batch incompatible."""
@@ -69,7 +73,7 @@ def drift_report(
     ]
     candidates = _rename_candidates(raw_changes, baseline_profile, profile)
     renamed = {c.removed for c in candidates}
-    types = {f.path: f.type for f in contract.fields}
+    types = ContractTypes(contract)
 
     changes: list[PathChange] = []
     blocked: dict[str, list[str]] = {}
@@ -249,11 +253,12 @@ class _Lineage:
         self.spec = spec
         self.entities = {e.name: e for e in spec.design.entities}
         self.roots = [e.name for e in spec.design.entities if e.row_source.kind == "root"]
-        self.explodes = {
-            e.name: e.row_source.path
+        self.row_sources = {
+            e.name: e.row_source
             for e in spec.design.entities
             if isinstance(e.row_source, ExplodeRowSource)
         }
+        self.explodes = {name: source.path for name, source in self.row_sources.items()}
         self.mappings = [
             (
                 m,
@@ -268,8 +273,8 @@ class _Lineage:
     def readers(self, path: str) -> tuple[list[tuple[Mapping, SpecPath]], list[str]]:
         """Executable mappings whose source path is `path` or holds it (an ancestor: a change
         inside a struct or array changes the value read), each with that source path from the
-        record root, and the entities exploding `path`. A mapping reading a value inside
-        `path` is reached through that value's own row: the contract lists every node."""
+        record root, and the entities whose rows come from `path`. A mapping reading a value
+        inside `path` is reached through that value's own row: the contract lists every node."""
         segments = SpecPath.parse(path).segments
         mappings = [
             (m, p)
@@ -277,7 +282,9 @@ class _Lineage:
             for p in paths
             if segments[: len(p.segments)] == p.segments
         ]
-        explodes = [e for e, p in self.explodes.items() if p.segments == segments]
+        explodes = [
+            e for e, source in self.row_sources.items() if segments in _row_source_paths(source)
+        ]
         return mappings, explodes
 
     def entities_of(self, change: PathChange) -> list[str]:
@@ -327,7 +334,7 @@ class _Lineage:
 
 
 def _with_impact(
-    change: PathChange, lineage: _Lineage, types: dict[str, str], renamed: set[str]
+    change: PathChange, lineage: _Lineage, types: ContractTypes, renamed: set[str]
 ) -> PathChange:
     readers, explodes = lineage.readers(change.path)
     mappings = [m for m, _ in readers]
@@ -352,8 +359,11 @@ def _with_impact(
             return _impact(change, "blocked", detail)
         columns = ", ".join(sorted(m.target for m in mappings))
         return _impact(change, "warning", f"{path} {gone}; {columns} will be null")
-    if change.change == "widened" and not explodes:
-        refusals = [m.mapping_id for m, p in readers if not _accepts(lineage, m, p, types)]
+    if change.change == "widened":
+        refusals = sorted(
+            {m.mapping_id for m in mappings if not _accepts(lineage, m, types)}
+            | {e for e in explodes if not _row_source_accepts(lineage.row_sources[e], change)}
+        )
         if not refusals:
             return change
         detail = f"{path} widened to {change.new_type}, which {', '.join(refusals)} cannot take"
@@ -362,26 +372,36 @@ def _with_impact(
     return _impact(change, "blocked", detail)
 
 
-def _accepts(lineage: _Lineage, mapping: Mapping, path: SpecPath, types: dict[str, str]) -> bool:
-    """Whether the mapping's chain still turns the path's new type into its column's type.
-    The chain applies to the first source path (ADR-0008); a widening anywhere else is not
-    checked here, so it does not count as accepted."""
-    first = next(paths[0] for m, paths in lineage.mappings if m is mapping)
-    if path != first:
-        return False
-    source = _source_type(str(path), types)
-    if source is None:
-        return False
-    output, findings = chain_type(source, mapping.transform)
+def _accepts(lineage: _Lineage, mapping: Mapping, types: ContractTypes) -> bool:
+    """Whether the mapping's chain still turns its source paths' new types (every one, for a
+    multi-input chain; `@elem` through its entity's explode) into its column's type: the
+    check readiness runs, on the batch's contract."""
+    entity = lineage.entities[mapping.target.split(".")[0]]
+    kinds = []
+    for path in mapping.source_paths:
+        kind, problem = types.path_type(path, entity)
+        if problem is not None:
+            return False
+        kinds.append(kind)
+    output, findings = chain_type(kinds, mapping.transform)
     return not findings and output == lineage.column_type(mapping.target)
 
 
-def _source_type(path: str, types: dict[str, str]) -> str | None:
-    """A path's type as an operator sees it: `array<elem>` for an array of scalars."""
-    kind = types.get(path)
-    if kind == "array" and types.get(f"{path}[]") not in (None, "struct", "array"):
-        return f"array<{types[f'{path}[]']}>"
-    return kind
+def _row_source_paths(source: ExplodeRowSource) -> tuple[tuple, ...]:
+    """The contract paths an explode reads: its array (the raw value a pre-transform turns into
+    one) and that array's element."""
+    array = source.path.segments[:-1] if source.path.segments[-1] is ELEMENT else ()
+    return tuple(p for p in (array, source.path.segments) if p)
+
+
+def _row_source_accepts(source: ExplodeRowSource, change: PathChange) -> bool:
+    """Whether an explode reads a widened path as before: its pre-transform still makes the
+    same array of it. Without a pre-transform the array is read as it is, so it is not."""
+    if source.pre_transform is None or change.old_type is None or change.new_type is None:
+        return False
+    old, _ = chain_type(change.old_type, [source.pre_transform])
+    new, findings = chain_type(change.new_type, [source.pre_transform])
+    return not findings and new == old
 
 
 def _impact(change: PathChange, impact: DriftImpact, detail: str) -> PathChange:

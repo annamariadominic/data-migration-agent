@@ -383,6 +383,76 @@ def test_every_source_path_of_a_mapping_is_in_its_blast_radius():
     assert change.impact == "warning"
 
 
+def _split_categories_spec():
+    """business_category explodes the raw `categories` string through split_to_array, so the
+    contract has no `categories[]`."""
+    spec = _spec().model_dump(mode="json")
+    category = spec["design"]["entities"][1]
+    category["row_source"]["pre_transform"] = {"op": "split_to_array", "delimiter": ","}
+    return MigrationSpec.model_validate(spec)
+
+
+SPLIT_C1 = {**_without("categories", "categories[]"), "categories": "string"}
+
+
+@pytest.mark.parametrize(
+    ("c2", "change"),
+    [
+        ({**SPLIT_C1, "categories": "bigint"}, "type_changed"),
+        ({k: t for k, t in SPLIT_C1.items() if k != "categories"}, "removed"),
+    ],
+)
+def test_a_change_to_the_raw_field_a_pre_transform_explodes_blocks_the_entity(c2, change):
+    report = drift_report(
+        _split_categories_spec(),
+        baseline=_contract(SPLIT_C1, batch_id="1111111111111111"),
+        contract=_contract(c2),
+        record_format="jsonl",
+    )
+    found = _change(report, "categories")
+    assert (found.change, found.row_source_of, found.impact) == (
+        change,
+        ("business_category",),
+        "blocked",
+    )
+    assert set(report.blocked_tables) == {"business_category", "businesses_by_category"}
+
+
+def _coalesce_spec():
+    """business.stars is coalesce(stars, rating) cast to double."""
+    spec = _spec()
+    mappings = [m.model_dump(mode="json") for m in spec.mappings]
+    for m in mappings:
+        if m["mapping_id"] == "m-003":
+            m["source_paths"] = ["stars", "rating"]
+            m["transform"] = [{"op": "coalesce"}, {"op": "cast", "to": "double"}]
+    return _spec(mappings=mappings)
+
+
+COALESCE_C1 = {**C1, "stars": "bigint", "rating": "bigint"}
+
+
+def _coalesce_report(c2):
+    return drift_report(
+        _coalesce_spec(),
+        baseline=_contract(COALESCE_C1, batch_id="1111111111111111"),
+        contract=_contract(c2),
+        record_format="jsonl",
+    )
+
+
+def test_a_multi_input_chain_accepts_inputs_that_widen_together():
+    report = _coalesce_report({**COALESCE_C1, "stars": "double", "rating": "double"})
+    assert {c.path: c.impact for c in report.changes} == {"rating": "none", "stars": "none"}
+    assert report.verdict == "compatible"
+
+
+def test_a_multi_input_chain_refuses_inputs_that_no_longer_share_a_type():
+    report = _coalesce_report({**COALESCE_C1, "rating": "double"})
+    change = _change(report, "rating")
+    assert (change.change, change.mappings, change.impact) == ("widened", ("m-003",), "blocked")
+
+
 def test_mappings_that_do_not_run_are_outside_the_blast_radius():
     spec = _spec()
     mappings = [m.model_dump(mode="json") for m in spec.mappings]
