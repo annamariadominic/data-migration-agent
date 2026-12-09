@@ -67,3 +67,11 @@ class ObjectiveFramingFailed(ServiceError):
 class InvalidObjective(ServiceError):
     """An objective to confirm does not validate (for example a critical field that is not a
     path of the batch it was framed on)."""
+
+
+class JobNotFound(ServiceError):
+    pass
+
+
+class JobRunning(ServiceError):
+    """The migration already has a job running: one job per migration (ADR-0013)."""

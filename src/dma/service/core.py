@@ -10,12 +10,13 @@ import secrets
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from dma import profile as profiler
 from dma.agent.objective import frame_objective
 from dma.config import Settings, load_config
 from dma.llm import PROVIDER_ERRORS, LLMClient, LLMError, Transport, default_transports
-from dma.service import batches, objectives, runs
+from dma.service import batches, jobs, objectives, runs
 from dma.service.errors import (
     BatchNotFound,
     InvalidBatch,
@@ -23,12 +24,15 @@ from dma.service.errors import (
     MigrationNotFound,
     ObjectiveFramingFailed,
     RunNotFound,
+    ServiceError,
     SpecNotFound,
     SpecNotReady,
 )
 from dma.service.models import (
     Batch,
     Dataset,
+    Job,
+    JobKind,
     Migration,
     MigrationSummary,
     Profile,
@@ -291,6 +295,38 @@ class Service:
             for v in self.workspace.list_objective_versions(migration_id)
         ]
 
+    def start_frame_objective(
+        self, migration_id: str, batch_id: str, objective_text: str | None
+    ) -> Job:
+        """`frame_objective` as a detached job; its drafts are read with `objective_drafts`
+        once it has succeeded. Raises JobRunning while the migration has a job running."""
+        self.get_batch(migration_id, batch_id)  # fail now, not in the job, for a bad id
+        params = {
+            "migration_id": migration_id,
+            "batch_id": batch_id,
+            "objective_text": objective_text,
+        }
+        return self.start_job(migration_id, "frame_objective", params)
+
+    def objective_drafts(self, job: Job) -> tuple[ObjectiveDraft, ...]:
+        """The drafts a succeeded frame_objective job proposed."""
+        if job.kind != "frame_objective" or job.status != "succeeded":
+            raise ServiceError(f"job {job.job_id} is a {job.status} {job.kind} job")
+        return tuple(ObjectiveDraft.model_validate(d) for d in job.result)
+
+    def unconfirmed_framing(self, migration_id: str) -> Job | None:
+        """The latest frame_objective job if it succeeded and no objective was confirmed after
+        it ended: its drafts still wait for a decision, and `objective_drafts` reads them back
+        without another L1 call. None otherwise, so confirmed drafts never come back."""
+        framings = [j for j in self.list_jobs(migration_id) if j.kind == "frame_objective"]
+        if not framings or framings[0].status != "succeeded":
+            return None
+        job = framings[0]
+        confirmed = [o.confirmed_at for o in self.list_objectives(migration_id)]
+        if confirmed and job.finished_at is not None and max(confirmed) >= job.finished_at:
+            return None
+        return job
+
     def _llm(self, migration_id: str) -> LLMClient:
         transports = self._transports
         if transports is None:  # an injected mapping, even an empty one, is never replaced
@@ -307,6 +343,46 @@ class Service:
             migration_id=migration_id,
             transports=transports,
         )
+
+    # --- jobs ---------------------------------------------------------------------------------
+
+    def start_job(self, migration_id: str, kind: JobKind, params: dict[str, Any]) -> Job:
+        """Start a long stage as a detached job of the migration (ADR-0013): one at a time,
+        so this raises JobRunning while another job of the migration is alive."""
+        self._require(migration_id)
+        return jobs.start(self, migration_id, kind, params)
+
+    def get_job(self, migration_id: str, job_id: str) -> Job:
+        """A job's status. A job whose process died is reported failed ("process died")."""
+        self._require(migration_id)
+        return jobs.load(self.workspace, migration_id, job_id)
+
+    def list_jobs(self, migration_id: str) -> list[Job]:
+        """The migration's jobs, newest first."""
+        self._require(migration_id)
+        return jobs.list_jobs(self.workspace, migration_id)
+
+    def active_job(self, migration_id: str) -> Job | None:
+        """The migration's running job, if any: one job per migration."""
+        self._require(migration_id)
+        return jobs.active(self.workspace, migration_id)
+
+    def wait_job(
+        self, migration_id: str, job_id: str, *, poll: float = 0.5, timeout: float | None = None
+    ) -> Job:
+        """Block until the job has ended; TimeoutError after `timeout` seconds."""
+        self._require(migration_id)
+        return jobs.wait(self.workspace, migration_id, job_id, poll=poll, timeout=timeout)
+
+    def job_log(self, migration_id: str, job_id: str) -> str:
+        """The job's log: its status lines and the runner's output."""
+        self.get_job(migration_id, job_id)
+        return self.workspace.read_job_log(migration_id, job_id)
+
+    def run_job(self, migration_id: str, job_id: str) -> Job:
+        """Run a queued job in this process: what the detached runner does."""
+        self._require(migration_id)
+        return jobs.run(self, migration_id, job_id)
 
     # --- specs ----------------------------------------------------------------------------------
 
