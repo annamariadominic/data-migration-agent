@@ -100,6 +100,8 @@ mappings:
     - review_count
     transform_class:
     - cast
+    when_source_types:
+    - string
     note: when the source contract types review_count as a string (the fixture does)
   note: ''
 - id: rm-011
@@ -128,6 +130,7 @@ mappings:
     - trim
     - null_if
     - map_values
+    when_source_types: []
     note: 'D6a: map_values also strips the quoting'
   note: ''
 - id: rm-013
@@ -146,6 +149,7 @@ mappings:
     - trim
     - null_if
     - map_values
+    when_source_types: []
     note: 'D6a: map_values also strips the quoting'
   note: '''none'' (serves no alcohol) stays the string none; only the bare string None becomes null'
 - id: rm-014

@@ -35,7 +35,7 @@ faults:
     value: null
   records: 5
   target: business.business_id
-  expected_rule: unique
+  expected_rule: dedup
   expected_outcome: deduplicated
   expected_blocked_tables: []
   note: business dedup keeps the first occurrence by source order; the copy is traced in _merged_ingest_ids.
