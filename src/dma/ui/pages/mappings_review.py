@@ -1,3 +1,159 @@
-from dma.ui.common import not_built
+"""Mappings & Review: L4 maps the checked design into an agent spec, as a job the page polls;
+each spec version lists its mappings with their source paths, operator chain, confidence and
+status, blocked ones with why (T18). Reviewing them comes with the review stage."""
 
-not_built("Mappings & Review", "It will list each mapping with its evidence for review.")
+from __future__ import annotations
+
+import streamlit as st
+
+from dma.service import ServiceError
+from dma.spec.models import MigrationSpec
+from dma.ui.common import get_service, pick_migration
+
+service = get_service()
+
+st.title("Mappings & Review")
+if flash := st.session_state.pop("mapping_flash", None):
+    st.success(flash)
+
+migration_id = pick_migration(service, key="migration")
+if migration_id is None:
+    st.stop()
+assert migration_id is not None
+
+job_key = f"mapping_job:{migration_id}"
+spec_key = f"mapping_spec:{migration_id}"
+active = service.active_job(migration_id)
+if active is not None and active.kind == "map_design":
+    st.session_state[job_key] = active.job_id
+
+try:
+    design = service.design_state(migration_id)
+except ServiceError:
+    design = None
+
+with st.container(border=True):
+    st.subheader("Map the design (L4)")
+    if design is None:
+        st.caption("Design silver on the Design page first: L4 maps a checked design.")
+    elif not design.ready:
+        st.warning("L4 waits for the design: " + "; ".join(design.blocked))
+    else:
+        v = design.record.design_version
+        status = design.validation.status if design.validation else "passed"
+        st.caption(
+            f"Maps design v{v:03d} (data checks {status}): one L4 call per entity, at most two "
+            "repairs; a mapping still invalid after that is blocked. The result is the next "
+            "spec version, a draft."
+        )
+    running = job_key in st.session_state
+    if st.button(
+        "Propose mappings",
+        key="map_design",
+        type="primary",
+        disabled=design is None or not design.ready or running,
+    ):
+        try:
+            job = service.start_map_design(migration_id)
+        except ServiceError as error:
+            st.error(str(error))
+        else:
+            st.session_state[job_key] = job.job_id
+            st.rerun()
+
+    @st.fragment(run_every=2)
+    def _poll(migration_id: str, job_id: str) -> None:
+        job = service.get_job(migration_id, job_id)
+        if not job.done:
+            st.info(f"Mapping the design (L4) as job {job.job_id}: {job.status}...")
+            return
+        st.session_state.pop(job_key, None)
+        if job.status == "succeeded":
+            r = job.result
+            st.session_state["mapping_flash"] = (
+                f"Saved spec v{r['spec_version']:03d}: {r['mappings']} mappings, "
+                f"{r['blocked']} blocked."
+            )
+            st.session_state[spec_key] = r["spec_version"]
+        else:
+            st.session_state["mapping_error"] = job.error or "no error recorded"
+        st.rerun()
+
+    if job_key in st.session_state:
+        _poll(migration_id, st.session_state[job_key])
+        st.stop()
+
+if error := st.session_state.pop("mapping_error", None):
+    st.error("The last mapping attempt failed:")
+    st.code(error, language=None)
+
+specs = [s for s in reversed(service.list_specs(migration_id)) if s.origin == "agent"]
+if not specs:
+    st.caption("No agent spec yet.")
+    st.stop()
+
+
+def _chain(spec: MigrationSpec, mapping_id: str) -> str:
+    mapping = next(m for m in spec.mappings if m.mapping_id == mapping_id)
+    return " | ".join(c.op for c in mapping.transform) or "identity"
+
+
+# LLM text (rationales, paths, notes) echoes source data: st.dataframe and st.text only.
+def _show(spec: MigrationSpec) -> None:
+    blocked = [m for m in spec.mappings if m.review.status == "blocked"]
+    st.caption(
+        f"spec v{spec.spec_version:03d} · {spec.status} · design v{spec.design.design_version:03d}"
+        f" · objective v{spec.objective_ref or 0:03d} · {len(spec.mappings)} mappings, "
+        f"{len(blocked)} blocked · {len(spec.rules)} generated rules"
+    )
+    validation = spec.design.validation
+    if validation is not None and validation.status == "overridden":
+        st.warning(
+            f"The design failed its data checks; {validation.who or 'someone'} chose to proceed:"
+        )
+        st.text(validation.reason)
+    if blocked:
+        st.error(f"{len(blocked)} mapping(s) are blocked: they never run until fixed in review.")
+        st.dataframe(
+            [{"mapping": m.mapping_id, "target": m.target, "why": m.review.note} for m in blocked],
+            hide_index=True,
+        )
+    for entity in spec.design.entities:
+        mine = [m for m in spec.mappings if m.target.split(".")[0] == entity.name]
+        with st.expander(f"{entity.name}: {len(mine)} mappings", expanded=True):
+            st.dataframe(
+                [
+                    {
+                        "mapping": m.mapping_id,
+                        "column": m.target.split(".")[1],
+                        "source": ", ".join(str(p) for p in m.source_paths) or "-",
+                        "transform": "-" if m.unsupported else _chain(spec, m.mapping_id),
+                        "confidence": m.proposer_confidence or "",
+                        "status": m.review.status.replace("_", " "),
+                        "rationale": m.unsupported or m.rationale or "",
+                    }
+                    for m in mine
+                ],
+                hide_index=True,
+            )
+    st.subheader("Source dispositions")
+    st.caption("Every source leaf no mapping reads, with why; it stays recoverable in bronze.")
+    if spec.source_dispositions:
+        st.dataframe(
+            [
+                {"path": str(d.path), "status": d.status, "reason": d.reason}
+                for d in spec.source_dispositions
+            ],
+            hide_index=True,
+        )
+    else:
+        st.caption("None: every source leaf is read by a mapping.")
+
+
+version = st.selectbox(
+    "Spec version",
+    [s.spec_version for s in specs],
+    key=spec_key,
+    format_func=lambda v: f"v{v:03d}" + (" (latest)" if v == specs[0].spec_version else ""),
+)
+_show(next(s for s in specs if s.spec_version == version))
