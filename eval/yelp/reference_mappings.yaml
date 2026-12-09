@@ -1,0 +1,218 @@
+version: 1
+design_version: 1
+mappings:
+- id: rm-001
+  target: business.business_id
+  no_match: false
+  source_paths:
+  - business_id
+  transform_class:
+  - trim
+  - null_if
+  alternatives: []
+  note: ''
+- id: rm-002
+  target: business.name
+  no_match: false
+  source_paths:
+  - name
+  transform_class:
+  - trim
+  - null_if
+  alternatives: []
+  note: ''
+- id: rm-003
+  target: business.address
+  no_match: false
+  source_paths:
+  - address
+  transform_class:
+  - trim
+  - null_if
+  alternatives: []
+  note: ''
+- id: rm-004
+  target: business.city
+  no_match: false
+  source_paths:
+  - city
+  transform_class:
+  - trim
+  - null_if
+  alternatives: []
+  note: ''
+- id: rm-005
+  target: business.state
+  no_match: false
+  source_paths:
+  - state
+  transform_class:
+  - trim
+  - null_if
+  alternatives: []
+  note: ''
+- id: rm-006
+  target: business.postal_code
+  no_match: false
+  source_paths:
+  - postal_code
+  transform_class:
+  - trim
+  - null_if
+  alternatives: []
+  note: ''
+- id: rm-007
+  target: business.latitude
+  no_match: false
+  source_paths:
+  - latitude
+  transform_class:
+  - cast
+  alternatives: []
+  note: ''
+- id: rm-008
+  target: business.longitude
+  no_match: false
+  source_paths:
+  - longitude
+  transform_class:
+  - cast
+  alternatives: []
+  note: ''
+- id: rm-009
+  target: business.stars
+  no_match: false
+  source_paths:
+  - stars
+  transform_class:
+  - cast
+  alternatives: []
+  note: ''
+- id: rm-010
+  target: business.review_count
+  no_match: false
+  source_paths:
+  - review_count
+  transform_class:
+  - identity
+  alternatives:
+  - source_paths:
+    - review_count
+    transform_class:
+    - cast
+    note: when the source contract types review_count as a string (the fixture does)
+  note: ''
+- id: rm-011
+  target: business.is_open
+  no_match: false
+  source_paths:
+  - is_open
+  transform_class:
+  - cast
+  - to_boolean
+  alternatives: []
+  note: ''
+- id: rm-012
+  target: business.wifi
+  no_match: false
+  source_paths:
+  - attributes.`WiFi`
+  transform_class:
+  - trim
+  - null_if
+  - regex_extract
+  alternatives:
+  - source_paths:
+    - attributes.`WiFi`
+    transform_class:
+    - trim
+    - null_if
+    - map_values
+    note: 'D6a: map_values also strips the quoting'
+  note: ''
+- id: rm-013
+  target: business.alcohol
+  no_match: false
+  source_paths:
+  - attributes.`Alcohol`
+  transform_class:
+  - trim
+  - null_if
+  - regex_extract
+  alternatives:
+  - source_paths:
+    - attributes.`Alcohol`
+    transform_class:
+    - trim
+    - null_if
+    - map_values
+    note: 'D6a: map_values also strips the quoting'
+  note: '''none'' (serves no alcohol) stays the string none; only the bare string None becomes null'
+- id: rm-014
+  target: business.restaurants_delivery
+  no_match: false
+  source_paths:
+  - attributes.`RestaurantsDelivery`
+  transform_class:
+  - null_if
+  - to_boolean
+  alternatives: []
+  note: ''
+- id: rm-015
+  target: business.outdoor_seating
+  no_match: false
+  source_paths:
+  - attributes.`OutdoorSeating`
+  transform_class:
+  - null_if
+  - to_boolean
+  alternatives: []
+  note: ''
+- id: rm-016
+  target: business.restaurants_price_range2
+  no_match: false
+  source_paths:
+  - attributes.`RestaurantsPriceRange2`
+  transform_class:
+  - cast
+  alternatives: []
+  note: ''
+- id: rm-017
+  target: business.business_parking_lot
+  no_match: false
+  source_paths:
+  - attributes.`BusinessParking`
+  transform_class:
+  - parse_embedded
+  - get_field
+  alternatives: []
+  note: ''
+- id: rm-018
+  target: business.ambience_casual
+  no_match: false
+  source_paths:
+  - attributes.`Ambience`
+  transform_class:
+  - parse_embedded
+  - get_field
+  alternatives: []
+  note: ''
+- id: rm-019
+  target: business_category.business_id
+  no_match: false
+  source_paths:
+  - business_id
+  transform_class:
+  - trim
+  - null_if
+  alternatives: []
+  note: ''
+- id: rm-020
+  target: business_category.category
+  no_match: false
+  source_paths:
+  - '@elem'
+  transform_class:
+  - identity
+  alternatives: []
+  note: ''

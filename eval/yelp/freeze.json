@@ -1,0 +1,20 @@
+{
+  "exported_at": "2026-12-09T20:35:55+00:00",
+  "source_sample": {
+    "file": "yelp_academic_dataset_business.sample2000.seed42.jsonl",
+    "sha256": "c3dbbc2a7c0e66ad8349e5a748b12b0f39f01395c863d77414366cedf3b70468",
+    "records": 2000
+  },
+  "golden_records": {
+    "path": "<data_dir>/eval/yelp/golden_records.yaml",
+    "sha256": "36abc5a8269bff47ddcef97fc763e70a7119c93fd7271a06fe95ecb6a1a266ea",
+    "records": 10
+  },
+  "committed_files": {
+    "eval/fixtures/golden_records.yaml": "533b5490f764272cc5ac9221c7fc2302baf9950851b800c7eeae24909787c7e1",
+    "eval/yelp/drift_scenarios.yaml": "92b498227e356aca5714a0bfc251f0f5e41f6e818ef2d6dc9cebfcfe39bfafb4",
+    "eval/yelp/faults.yaml": "1a39191f8b45228544a96077eaac60f758c5ca07c30995d739bb3dc92e3b5b4d",
+    "eval/yelp/reference_design.json": "08f014c83230a123ed2b70f21e1d22761ed27e4687a78e19c22e2d20646c0f50",
+    "eval/yelp/reference_mappings.yaml": "d371c06ccb3a60326cda55b6f13be6956cd2db8267c9adb5a820471e554d815d"
+  }
+}
