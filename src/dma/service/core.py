@@ -14,14 +14,15 @@ from typing import Any
 
 from dma import profile as profiler
 from dma.agent.design import DesignInvalid as L2DesignInvalid
-from dma.agent.design import design_silver
+from dma.agent.design import DesignRerun, design_silver
 from dma.agent.objective import frame_objective
 from dma.config import Settings, load_config
 from dma.llm import PROVIDER_ERRORS, LLMClient, LLMError, Transport, default_transports
-from dma.service import batches, designs, jobs, objectives, runs
+from dma.service import batches, design_validation, designs, jobs, objectives, runs
 from dma.service.drift import drift_report
 from dma.service.errors import (
     BatchNotFound,
+    DesignDecisionRefused,
     DesignFailed,
     DesignInvalid,
     InvalidBatch,
@@ -37,6 +38,7 @@ from dma.service.errors import (
 from dma.service.models import (
     Batch,
     Dataset,
+    DesignState,
     DriftReport,
     Job,
     JobKind,
@@ -49,7 +51,7 @@ from dma.service.models import (
     Upload,
 )
 from dma.service.readiness import readiness_findings
-from dma.spec.design import DesignVersion
+from dma.spec.design import DesignCheckReport, DesignDecision, DesignVersion
 from dma.spec.models import MigrationSpec, Source
 from dma.spec.objective import MigrationObjective, ObjectiveDraft
 from dma.workspace import Workspace
@@ -427,6 +429,198 @@ class Service:
             objective_ref=objective.objective_version,
             schema_fingerprint=contract.schema_fingerprint,
         )
+
+    def rerun_design(self, migration_id: str, version: int, *, who: str = "user") -> DesignVersion:
+        """Re-run a design whose data checks failed: one scoped L2 call (repaired at most
+        twice if it breaks a static rule) given the findings, changing only the affected
+        entities. The result is frozen as the next design version and checked in turn; the
+        `rerun` decision is recorded on the old version once the new one exists."""
+        state = self.design_state(migration_id, version)
+        self._refuse_unless_awaiting(state)
+        assert state.checks is not None
+        record = state.record
+        objective = self.get_objective(migration_id, record.objective_ref)
+        batch_id = record.generation.batch_id
+        contract = self.get_contract(migration_id, batch_id)
+        profile = self.get_profile(migration_id, batch_id)
+        findings = tuple(c.finding for c in state.checks.failures)
+        rerun = DesignRerun(
+            design_version=record.design_version,
+            design=record.design,
+            dispositions=record.source_dispositions,
+            findings=findings,
+            entities=design_validation.affected_entities(record.design, state.checks),
+        )
+        try:
+            result = design_silver(
+                self._llm(migration_id),
+                objective=objective,
+                profile=profile,
+                fields=contract.fields,
+                batch_id=batch_id,
+                profile_id=profile.profile_id,
+                design_version=designs.next_version(self.workspace, migration_id),
+                rerun=rerun,
+            )
+        except L2DesignInvalid as exc:
+            raise DesignInvalid(str(exc), exc.findings) from exc
+        except (LLMError, *PROVIDER_ERRORS) as exc:
+            raise DesignFailed(f"silver design re-run (L2) failed: {exc}") from exc
+        new = designs.freeze(
+            self.workspace,
+            migration_id,
+            result,
+            objective_ref=objective.objective_version,
+            schema_fingerprint=contract.schema_fingerprint,
+            revises=record.design_version,
+            revision_findings=findings,
+        )
+        self._decide(
+            DesignDecision(
+                design_version=record.design_version,
+                action="rerun",
+                who=who,
+                decided_at=datetime.now(UTC),
+                rerun_design_version=new.design_version,
+            ),
+            migration_id,
+        )
+        self.check_design(migration_id, new.design_version)
+        return new
+
+    def check_design(self, migration_id: str, version: int | None = None) -> DesignCheckReport:
+        """The design version's data checks on the validation sample (a Spark subprocess),
+        written once as `designs/v<NNN>.checks.json`; a checked version returns its report."""
+        record = self.get_design(migration_id, version)
+        stored = design_validation.load_checks(self.workspace, migration_id, record.design_version)
+        if stored is not None:
+            return stored
+        batch_id = record.generation.batch_id
+        contract = self.get_contract(migration_id, batch_id)
+        profile = self.get_profile(migration_id, batch_id)
+        sampling = self.settings.config.sampling
+        key_paths, value_paths = design_validation.key_and_value_paths(record.design)
+        raws, edge_cases = profiler.validation_sample(
+            lambda: self.workspace.iter_parseable_raws(migration_id, batch_id),
+            sampling.design_sample_size,
+            sampling.seed,
+            key_paths,
+            value_paths,
+        )
+        measured = design_validation.run_sample_execute(
+            raws, contract, record.design, design_validation.not_assessed(profile, contract)
+        )
+        checks = design_validation.evaluate(
+            record.design, measured, self.settings.config.design_checks
+        )
+        report = design_validation.report(
+            record, checks, sample_records=len(raws), edge_cases=edge_cases
+        )
+        try:
+            self.workspace.write_design_file(
+                migration_id, record.design_version, "checks", report.to_json()
+            )
+        except FileExistsError:  # checked meanwhile: the first report stands
+            stored = design_validation.load_checks(
+                self.workspace, migration_id, record.design_version
+            )
+            assert stored is not None
+            return stored
+        return report
+
+    def design_state(self, migration_id: str, version: int | None = None) -> DesignState:
+        """A design version with its checks, decision, spec validation and readiness."""
+        record = self.get_design(migration_id, version)
+        v = record.design_version
+        checks = design_validation.load_checks(self.workspace, migration_id, v)
+        decision = design_validation.load_decision(self.workspace, migration_id, v)
+        return DesignState(
+            record=record,
+            checks=checks,
+            decision=decision,
+            validation=design_validation.validation(checks, decision),
+            blocked=tuple(design_validation.ready_findings(record, checks, decision)),
+        )
+
+    def require_ready_design(self, migration_id: str, version: int | None = None) -> DesignState:
+        """The design version L3 and L4 may run on (the latest by default); DesignNotReady
+        while its data checks have not run, failed with no decision, or it was abandoned or
+        re-designed."""
+        state = self.design_state(migration_id, version)
+        design_validation.require_ready(state.record, state.checks, state.decision)
+        return state
+
+    def abandon_design(
+        self, migration_id: str, version: int, *, reason: str | None = None, who: str = "user"
+    ) -> DesignDecision:
+        """Abandon a design whose data checks failed: L3 and L4 never run on it."""
+        state = self.design_state(migration_id, version)
+        self._refuse_unless_awaiting(state)
+        return self._decide(
+            DesignDecision(
+                design_version=version,
+                action="abandon",
+                reason=(reason or "").strip() or None,
+                who=who,
+                decided_at=datetime.now(UTC),
+            ),
+            migration_id,
+        )
+
+    def override_design(
+        self, migration_id: str, version: int, *, reason: str, who: str = "user"
+    ) -> DesignDecision:
+        """Proceed past failed data checks with a recorded reason: the spec carries
+        `validation: overridden` with the reason and who, and the run report shows it."""
+        state = self.design_state(migration_id, version)
+        self._refuse_unless_awaiting(state)
+        if not reason.strip():
+            raise DesignDecisionRefused("proceeding past failed data checks needs a reason")
+        return self._decide(
+            DesignDecision(
+                design_version=version,
+                action="override",
+                reason=reason.strip(),
+                who=who,
+                decided_at=datetime.now(UTC),
+            ),
+            migration_id,
+        )
+
+    def start_check_design(self, migration_id: str, version: int | None = None) -> Job:
+        """`check_design` as a detached job."""
+        record = self.get_design(migration_id, version)
+        params = {"migration_id": migration_id, "version": record.design_version}
+        return self.start_job(migration_id, "check_design", params)
+
+    def start_rerun_design(self, migration_id: str, version: int, *, who: str = "user") -> Job:
+        """`rerun_design` as a detached job; refused now, not in the job, when the version
+        is not waiting for a decision."""
+        self._refuse_unless_awaiting(self.design_state(migration_id, version))
+        params = {"migration_id": migration_id, "version": version, "who": who}
+        return self.start_job(migration_id, "rerun_design", params)
+
+    def _refuse_unless_awaiting(self, state: DesignState) -> None:
+        version = f"design v{state.record.design_version:03d}"
+        if state.checks is None:
+            raise DesignDecisionRefused(f"{version} has not been checked against the data yet")
+        if state.decision is not None:
+            raise DesignDecisionRefused(
+                f"{version} already has a decision: {state.decision.action} by {state.decision.who}"
+            )
+        if state.checks.status != "failed":
+            raise DesignDecisionRefused(f"{version} passed its data checks; nothing to decide")
+
+    def _decide(self, decision: DesignDecision, migration_id: str) -> DesignDecision:
+        try:
+            self.workspace.write_design_file(
+                migration_id, decision.design_version, "decision", decision.to_json()
+            )
+        except FileExistsError:
+            raise DesignDecisionRefused(
+                f"design v{decision.design_version:03d} was decided meanwhile; reload"
+            ) from None
+        return decision
 
     def start_design_silver(self, migration_id: str, objective_version: int | None = None) -> Job:
         """`design_silver` as a detached job; raises JobRunning while the migration has a job

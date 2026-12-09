@@ -102,3 +102,23 @@ _PROPOSAL = {
 def proposal() -> dict:
     """A fresh copy of a valid answer, to plant faults in."""
     return copy.deepcopy(_PROPOSAL)
+
+
+def measurements(design, **changes) -> dict:
+    """What the design-validation sample_execute would measure for `design` when every check
+    passes on 10 rows; `changes` replaces parts of an entity's counts, by entity name."""
+    entities = {}
+    for e in design.entities:
+        hinted = [c for c in e.columns if c.source_hints]
+        entities[e.name] = {
+            "rows": 10,
+            "primary_key": {"complete_rows": 10, "distinct_keys": 10},
+            "types": [
+                {"column": c.name, "hint": str(c.source_hints[0]), "values": 10, "contradicted": 0}
+                for c in hinted
+            ],
+            "foreign_keys": [
+                {"name": fk.name, "child_rows": 10, "contained": 10} for fk in e.foreign_keys
+            ],
+        } | changes.get(e.name, {})
+    return {"records": 10, "entities": entities}

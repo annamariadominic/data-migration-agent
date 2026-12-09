@@ -23,6 +23,8 @@ def freeze(
     *,
     objective_ref: int,
     schema_fingerprint: str,
+    revises: int | None = None,
+    revision_findings: tuple[str, ...] = (),
 ) -> DesignVersion:
     """Write the design as its version, which L2 was told; refused if it exists meanwhile."""
     version = result.design.design_version
@@ -35,6 +37,8 @@ def freeze(
         design=result.design,
         source_dispositions=result.dispositions,
         generation=result.generation,
+        revises=revises,
+        revision_findings=revision_findings,
         created_at=datetime.now(UTC),
     )
     try:
