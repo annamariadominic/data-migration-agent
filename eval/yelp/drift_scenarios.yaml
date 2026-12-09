@@ -1,0 +1,62 @@
+version: 1
+scenarios:
+- id: d-001
+  kind: added_field
+  description: a new top-level field in every record
+  perturbation:
+    op: add_field
+    path: loyalty_tier
+    to: null
+    value: gold
+  share: 1.0
+  expected_verdict: compatible
+  expected_changes:
+  - path: loyalty_tier
+    change: added
+  expected_rename_candidates: []
+  expected_blocked_tables: []
+  note: ''
+- id: d-002
+  kind: renamed_field
+  description: categories renamed in every record
+  perturbation:
+    op: rename_field
+    path: categories
+    to: category_list
+    value: null
+  share: 1.0
+  expected_verdict: requires_remap
+  expected_changes:
+  - path: categories
+    change: removed
+  - path: category_list
+    change: added
+  expected_rename_candidates:
+  - removed: categories
+    added: category_list
+  expected_blocked_tables:
+  - business_category
+  - business_by_category
+  note: categories feeds only business_category's row source, a non-root entity
+- id: d-003
+  kind: number_as_string
+  description: review_count written as a string in every record
+  perturbation:
+    op: stringify
+    path: review_count
+    to: null
+    value: null
+  share: 1.0
+  expected_verdict: incompatible
+  expected_changes:
+  - path: review_count
+    change: type_changed
+  expected_rename_candidates: []
+  expected_blocked_tables:
+  - business
+  - business_category
+  - business_by_state
+  - business_by_city_state
+  - open_business_by_state
+  - business_by_category
+  note: bigint to string is a type change; business (root) is blocked, so everything built on it is

@@ -1,0 +1,29 @@
+{
+  "exported_at": "2026-12-09T21:16:29+00:00",
+  "source_sample": {
+    "file": "yelp_academic_dataset_business.sample2000.seed42.jsonl",
+    "sha256": "c3dbbc2a7c0e66ad8349e5a748b12b0f39f01395c863d77414366cedf3b70468",
+    "records": 2000
+  },
+  "golden_records": {
+    "path": "<data_dir>/eval/yelp/golden_records.yaml",
+    "sha256": "36abc5a8269bff47ddcef97fc763e70a7119c93fd7271a06fe95ecb6a1a266ea",
+    "records": 10
+  },
+  "committed_files": {
+    "eval/fixtures/golden_records.yaml": "533b5490f764272cc5ac9221c7fc2302baf9950851b800c7eeae24909787c7e1",
+    "eval/yelp/benchmark_prerequisites.yaml": "a5ac231104008071830c52ff2049d86ea166355caa32dff00439c409f2bb60ec",
+    "eval/yelp/drift_scenarios.yaml": "92b498227e356aca5714a0bfc251f0f5e41f6e818ef2d6dc9cebfcfe39bfafb4",
+    "eval/yelp/faults.yaml": "01c09d03e65dff8f3054bb2061025f15a80fddb762b8978ba635ab0a54e221a6",
+    "eval/yelp/reference_design.json": "3e78f96ed4793c37e31fedacbb3072fac6f9f3d8901cf7e345c720c8a036cd10",
+    "eval/yelp/reference_mappings.yaml": "dab7f6c51952129e918482f532503124a33efd6a965efac74a01497dae243b7f"
+  },
+  "corrects": "256dfcd",
+  "corrections": [
+    "reference_design.json: business_category's explode path is written categories[] instead of categories. Readiness and code generation require the path to name the array element; the entity, its split pre-transform and its rows are unchanged.",
+    "reference_mappings.yaml: rm-010's cast alternative now carries when_source_types [string], so the existing note (cast is accepted when the source holds review_count as a string) is machine-checkable. The label (identity) and the alternative's class are unchanged. rm-012's and rm-013's alternatives gain the field's explicit default, when_source_types [] (always accepted), since the suite files write every field.",
+    "faults.yaml: f-003's expected_rule is dedup instead of unique. Its expected outcome stays deduplicated; a successful dedup is not a uniqueness-rule violation, and the model now refuses that pairing.",
+    "benchmark_prerequisites.yaml (new): the executable chains carrying out each approved transform policy, the not_null and range rules that f-001 and f-002 depend on, and the fixture profile (review_count cast; rm-013, 014, 015, 018 unsupported). Frozen with the suite.",
+    "golden_records.yaml (data_dir, both suites): unchanged in content; re-hashed with the new freeze."
+  ]
+}

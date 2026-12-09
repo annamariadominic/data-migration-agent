@@ -66,6 +66,7 @@ include = [
     "src/dma/runtime/reader.py",
     "src/dma/jobs",
     "src/dma/codegen",
+    "src/dma/evaluation",
     "src/dma/ui",
     "src/dma/cli.py",
 ]

@@ -1,0 +1,95 @@
+# Benchmark prerequisites for the frozen reference suite (dma.evaluation.benchmark).
+# Chains carry out the approved transform policies; rules are what the fault expectations need;
+# profiles adjust for each benchmark source. Frozen with the suite: see freeze.json.
+version: 1
+chains:
+  rm-001: &id001
+  - &id002
+    op: trim
+  - &id003
+    op: null_if
+    values:
+    - ''
+  rm-002: *id001
+  rm-003: *id001
+  rm-004: *id001
+  rm-005: *id001
+  rm-006: *id001
+  rm-007:
+  - op: cast
+    to: decimal(13,10)
+  rm-008:
+  - op: cast
+    to: decimal(13,10)
+  rm-009:
+  - op: cast
+    to: decimal(2,1)
+  rm-010: []
+  rm-011:
+  - op: cast
+    to: string
+  - op: to_boolean
+  rm-012: &id004
+  - *id002
+  - *id003
+  - op: regex_extract
+    pattern: ^u?'(.*)'$
+    group: 1
+  rm-013: *id004
+  rm-014: &id005
+  - op: null_if
+    values:
+    - None
+  - op: to_boolean
+  rm-015: *id005
+  rm-016:
+  - op: cast
+    to: int
+  rm-017:
+  - op: parse_embedded
+    format: python_literal
+    ddl: struct<garage:boolean,lot:boolean,street:boolean,valet:boolean,validated:boolean>
+  - op: get_field
+    path:
+    - lot
+  rm-018:
+  - op: parse_embedded
+    format: python_literal
+    ddl: struct<casual:boolean,classy:boolean,divey:boolean,hipster:boolean,intimate:boolean,romantic:boolean,touristy:boolean,trendy:boolean,upscale:boolean>
+  - op: get_field
+    path:
+    - casual
+  rm-019: *id001
+  rm-020: []
+rules:
+- rule_id: r-001
+  target: business.business_id
+  kind: not_null
+  severity: quarantine
+  origin: hand_written
+  rationale: 'f-001: a null key is quarantined; without this rule the primary-key check fails the table'
+- rule_id: r-002
+  target: business.stars
+  kind: range
+  params:
+    min: 1
+    max: 5
+  severity: quarantine
+  origin: hand_written
+  rationale: 'f-002 and fx_biz_stars_high: stars must be between 1 and 5 inclusive'
+profiles:
+  sample:
+    description: 'The frozen sample the labels were written for: the reference chains as they are.'
+  fixture:
+    description: The committed synthetic fixture (examples/fixtures/yelp_like_50.jsonl). Its contract
+      types review_count as string (one planted "1,204"), and its attributes hold only RestaurantsTakeOut,
+      WiFi, BusinessParking and RestaurantsPriceRange2.
+    chains:
+      rm-010:
+      - op: cast
+        to: bigint
+    unsupported:
+      rm-013: the fixture has no attributes.Alcohol
+      rm-014: the fixture has no attributes.RestaurantsDelivery
+      rm-015: the fixture has no attributes.OutdoorSeating
+      rm-018: the fixture has no attributes.Ambience

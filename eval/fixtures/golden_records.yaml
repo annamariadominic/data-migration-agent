@@ -1,0 +1,239 @@
+version: 1
+design_version: 1
+source_file: yelp_like_50.jsonl
+source_file_sha256: a02752f63f13e7332ad79729ab48cd4756634c6529dec20d74820b921ebe46b5
+records:
+- occurrence:
+    file_sha256: a02752f63f13e7332ad79729ab48cd4756634c6529dec20d74820b921ebe46b5
+    position: L000001
+  record_hash: 038c1ad4dbae0c5b8a445ad0b871f25d373740d2643be30a1c0e72d200c4fa1e
+  case: 'fx_biz_empty_attrs: attributes is an empty object -> all 7 attribute columns null'
+  expected:
+    business:
+    - disposition: loaded
+      values:
+        business_id: fx_biz_empty_attrs
+        name: Copper Bistro
+        address: 4316 Park Blvd
+        city: Tucson
+        state: AZ
+        postal_code: '85732'
+        latitude: '35.153633'
+        longitude: '-115.743567'
+        stars: '3.0'
+        review_count: 864
+        is_open: false
+        wifi: null
+        alcohol: null
+        restaurants_delivery: null
+        outdoor_seating: null
+        restaurants_price_range2: null
+        business_parking_lot: null
+        ambience_casual: null
+      note: ''
+    business_category:
+    - disposition: loaded
+      values:
+        business_id: fx_biz_empty_attrs
+        category: Nightlife
+      note: ''
+    - disposition: loaded
+      values:
+        business_id: fx_biz_empty_attrs
+        category: Mexican
+      note: ''
+- occurrence:
+    file_sha256: a02752f63f13e7332ad79729ab48cd4756634c6529dec20d74820b921ebe46b5
+    position: L000023
+  record_hash: 63179cc7cb743c4fcdc4b7e14dd5e42b5708b66381449be5b7250fdfcbe2a80e
+  case: 'fx_biz_unknown_field: extra loyalty_tier field is ignored; record loads'
+  expected:
+    business:
+    - disposition: loaded
+      values:
+        business_id: fx_biz_unknown_field
+        name: Corner Cafe
+        address: 5821 Oak Ave
+        city: Boise
+        state: ID
+        postal_code: '83795'
+        latitude: '30.339556'
+        longitude: '-82.533816'
+        stars: '1.5'
+        review_count: 626
+        is_open: false
+        wifi: 'no'
+        alcohol: null
+        restaurants_delivery: null
+        outdoor_seating: null
+        restaurants_price_range2: null
+        business_parking_lot: true
+        ambience_casual: null
+      note: ''
+    business_category:
+    - disposition: loaded
+      values:
+        business_id: fx_biz_unknown_field
+        category: Sandwiches
+      note: ''
+    - disposition: loaded
+      values:
+        business_id: fx_biz_unknown_field
+        category: Bars
+      note: ''
+- occurrence:
+    file_sha256: a02752f63f13e7332ad79729ab48cd4756634c6529dec20d74820b921ebe46b5
+    position: L000031
+  record_hash: 61912f7160325e5233d0bc4f7c3f050b96818b52fbf4ef577608d24ef9d4d1ca
+  case: 'fx_biz_bad_literal: truncated BusinessParking literal -> business row quarantined'
+  expected:
+    business:
+    - disposition: quarantined
+      values:
+        business_id: fx_biz_bad_literal
+      note: 'transform_failed: parse_embedded on the truncated BusinessParking literal'
+    business_category:
+    - disposition: quarantined
+      values:
+        business_id: fx_biz_bad_literal
+        category: Sandwiches
+      note: 'cascade: its business row is quarantined (G1; the runtime does not do this today)'
+    - disposition: quarantined
+      values:
+        business_id: fx_biz_bad_literal
+        category: Mexican
+      note: 'cascade: its business row is quarantined (G1; the runtime does not do this today)'
+- occurrence:
+    file_sha256: a02752f63f13e7332ad79729ab48cd4756634c6529dec20d74820b921ebe46b5
+    position: L000049
+  record_hash: null
+  case: 'fx_biz_truncated: malformed JSON -> parse_error, one quarantined row per entity, each with a
+    ledger row'
+  expected:
+    business:
+    - disposition: quarantined
+      values: {}
+      note: parse_error
+    business_category:
+    - disposition: quarantined
+      values: {}
+      note: parse_error
+- occurrence:
+    file_sha256: a02752f63f13e7332ad79729ab48cd4756634c6529dec20d74820b921ebe46b5
+    position: L000020
+  record_hash: d858719dea36889988aa36b8b9e5e4e71f0d0ee243efb929800580a8e48962a8
+  case: 'fx_biz_0004 exact duplicate line, first occurrence: kept'
+  expected:
+    business:
+    - disposition: loaded
+      values:
+        business_id: fx_biz_0004
+        name: Maple Pizza
+        address: 5148 Oak Ave
+        city: Tucson
+        state: AZ
+        postal_code: '85743'
+        latitude: '32.915717'
+        longitude: '-93.132391'
+        stars: '3.0'
+        review_count: 471
+        is_open: true
+        wifi: free
+        alcohol: null
+        restaurants_delivery: null
+        outdoor_seating: null
+        restaurants_price_range2: null
+        business_parking_lot: true
+        ambience_casual: null
+      note: ''
+    business_category:
+    - disposition: loaded
+      values:
+        business_id: fx_biz_0004
+        category: Breakfast & Brunch
+      note: ''
+    - disposition: loaded
+      values:
+        business_id: fx_biz_0004
+        category: Bars
+      note: ''
+- occurrence:
+    file_sha256: a02752f63f13e7332ad79729ab48cd4756634c6529dec20d74820b921ebe46b5
+    position: L000050
+  record_hash: d858719dea36889988aa36b8b9e5e4e71f0d0ee243efb929800580a8e48962a8
+  case: 'fx_biz_0004 exact duplicate line, second occurrence: deduplicated'
+  expected:
+    business:
+    - disposition: deduplicated
+      values:
+        business_id: fx_biz_0004
+      note: exact repeat of L000020; traced in the survivor's _merged_ingest_ids
+    business_category:
+    - disposition: deduplicated
+      values:
+        business_id: fx_biz_0004
+        category: Breakfast & Brunch
+      note: same (business_id, category) as L000020
+    - disposition: deduplicated
+      values:
+        business_id: fx_biz_0004
+        category: Bars
+      note: same (business_id, category) as L000020
+- occurrence:
+    file_sha256: a02752f63f13e7332ad79729ab48cd4756634c6529dec20d74820b921ebe46b5
+    position: L000030
+  record_hash: 2995f743d3156b29ff7d64307d7c42169258a91178798626912c130c9fb5b6c4
+  case: 'fx_biz_0007 conflicting duplicate key, first occurrence: kept'
+  expected:
+    business:
+    - disposition: loaded
+      values:
+        business_id: fx_biz_0007
+        name: Copper Cafe
+        address: 5001 Oak Ave
+        city: Boise
+        state: ID
+        postal_code: '83738'
+        latitude: '25.473289'
+        longitude: '-112.274808'
+        stars: '3.5'
+        review_count: 288
+        is_open: false
+        wifi: paid
+        alcohol: null
+        restaurants_delivery: null
+        outdoor_seating: null
+        restaurants_price_range2: null
+        business_parking_lot: true
+        ambience_casual: null
+      note: ''
+    business_category:
+    - disposition: loaded
+      values:
+        business_id: fx_biz_0007
+        category: Coffee & Tea
+      note: ''
+- occurrence:
+    file_sha256: a02752f63f13e7332ad79729ab48cd4756634c6529dec20d74820b921ebe46b5
+    position: L000039
+  record_hash: 65582676214ecacf1face982a5ee88dd295577522bba6b13a40c7bd241963f5f
+  case: 'fx_biz_0007 conflicting duplicate key, second occurrence: deduplicated'
+  expected:
+    business:
+    - disposition: deduplicated
+      values:
+        business_id: fx_biz_0007
+      note: same business_id as L000030 with different content; first occurrence kept
+    business_category:
+    - disposition: deduplicated
+      values:
+        business_id: fx_biz_0007
+        category: Sandwiches
+      note: discarded with its business occurrence; first occurrence L000030 kept (G2; the runtime keeps
+        a category the first occurrence lacks today)
+    - disposition: deduplicated
+      values:
+        business_id: fx_biz_0007
+        category: Coffee & Tea
+      note: discarded with its business occurrence; first occurrence L000030 kept (G2; the runtime keeps
+        a category the first occurrence lacks today)

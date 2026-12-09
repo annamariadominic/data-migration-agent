@@ -1,0 +1,54 @@
+version: 1
+seed: 42
+faults:
+- id: f-001
+  category: null_required
+  source_path: business_id
+  injection:
+    kind: set_null
+    value: null
+  records: 5
+  target: business.business_id
+  expected_rule: not_null
+  expected_outcome: quarantined
+  expected_blocked_tables: []
+  note: not_null on business_id, severity quarantine; needs a declared quality rule in the evaluated spec.
+    Without it the primary-key check fails business.
+- id: f-002
+  category: out_of_range
+  source_path: stars
+  injection:
+    kind: set_value
+    value: 7.5
+  records: 5
+  target: business.stars
+  expected_rule: range
+  expected_outcome: quarantined
+  expected_blocked_tables: []
+  note: range 1-5 inclusive on stars, severity quarantine; needs a declared quality rule in the evaluated
+    spec.
+- id: f-003
+  category: duplicate_key
+  source_path: business_id
+  injection:
+    kind: duplicate_record
+    value: null
+  records: 5
+  target: business.business_id
+  expected_rule: dedup
+  expected_outcome: deduplicated
+  expected_blocked_tables: []
+  note: business dedup keeps the first occurrence by source order; the copy is traced in _merged_ingest_ids.
+- id: f-004
+  category: unparseable
+  source_path: attributes.`BusinessParking`
+  injection:
+    kind: set_value
+    value: '{''garage'': False, ''street'':'
+  records: 5
+  target: business.business_parking_lot
+  expected_rule: parse
+  expected_outcome: quarantined
+  expected_blocked_tables: []
+  note: 'truncated Python literal: parse_embedded fails, the row is quarantined as transform_failed. Keeps
+    the contract unchanged.'
