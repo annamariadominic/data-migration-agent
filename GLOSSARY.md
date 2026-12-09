@@ -16,6 +16,9 @@
 - **Entity**: a silver table with a row source (`root` or `explode`), grain, primary key and optional dedup policy.
 - **Spec (MigrationSpec)**: the versioned, immutable JSON document holding the design, mappings, rules and source dispositions.
 - **Design (TargetDesign)**: silver entities and gold tables, frozen per `design_version`.
+- **Design version**: `designs/v<NNN>.json`, immutable: the `TargetDesign` L2 produced, the source dispositions, the objective version and contract fingerprint it was checked against, and each L2 answer with the static findings its repair fixed.
+- **Static design validator**: pure-Python checks every L2 answer must pass before it is frozen: names (snake_case, no collisions once lower-cased without underscores, no reserved table or column names), hint and explode paths in the contract, keys present and non-nullable, foreign keys onto the parent's primary key with matching types, and full leaf coverage. At most two repairs; then `design_invalid` and nothing is frozen.
+- **Source leaf**: a contract path that is not a struct or array container. Each one is read by a column's source hint or has a source disposition.
 - **Mapping**: source paths plus an operator chain that fills one target column. Identified by `mapping_id`.
 - **Operator**: a registered transform. Its type rules live in the app registry; its implementation is one function in `ops.py`.
 - **Step column**: a generated intermediate column holding the output of one operator in a mapping chain.
