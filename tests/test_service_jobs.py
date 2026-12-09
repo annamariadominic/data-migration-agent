@@ -11,7 +11,7 @@ import sys
 import pytest
 
 from dma.llm import ScriptedTransport, default_transports
-from dma.service import JobNotFound, JobRunning, Upload
+from dma.service import JobNotFound, JobRunning, ServiceError, Upload, jobs
 
 pytestmark = pytest.mark.unit
 
@@ -104,7 +104,7 @@ def run_job_inline_for(service):
 
 
 def _runner_dies(service, mid, job_id):
-    service.workspace.write_job_pid(mid, job_id, _dead_pid())
+    service.workspace.write_job_pid(mid, job_id, _dead_pid(), role="runner")
 
 
 def test_a_dead_runner_frees_the_lock_and_fails_its_job(service, migration, monkeypatch, request):
@@ -174,9 +174,9 @@ def test_jobs_are_listed_newest_first(service, migration, inline_jobs):
     first = service.start_frame_objective(mid, batch, "one")
     second = service.start_frame_objective(mid, batch, "two")
 
-    assert [j.job_id for j in service.list_jobs(mid)] == sorted(
-        [first.job_id, second.job_id], reverse=True
-    )
+    listed = service.list_jobs(mid)
+    assert [j.job_id for j in listed] == [second.job_id, first.job_id]
+    assert listed[0].created_at > listed[1].created_at
 
 
 def test_an_unknown_job_is_not_found(service, migration):
@@ -267,3 +267,57 @@ def test_the_lock_is_released_only_by_its_job(service, migration, no_spawn):
     service.workspace.remove_lock(mid, "20261208T120000Z-abcdef")
 
     assert service.workspace.read_lock(mid) == job.job_id
+
+
+def _starter_dies_during_handoff(service, migration, monkeypatch):
+    """A job whose starter died after starting its runner but before recording it: the PID
+    file still names the dead starter, and the runner has not claimed the job yet."""
+    mid, batch = migration([proposal("Ratings by city")])
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: os.getpid())
+    job = service.start_frame_objective(mid, batch, "ratings")
+    service.workspace.write_job_pid(mid, job.job_id, _dead_pid(), role="starter")
+    return mid, batch, job
+
+
+def test_a_runner_keeps_its_job_when_its_starter_dies_during_handoff(
+    service, migration, monkeypatch
+):
+    mid, batch, job = _starter_dies_during_handoff(service, migration, monkeypatch)
+
+    # another start, and polls, find the lock held and the job still queued
+    with pytest.raises(JobRunning, match=job.job_id):
+        service.start_frame_objective(mid, batch, "ratings")
+    assert service.get_job(mid, job.job_id).status == "queued"
+    assert service.active_job(mid) is not None
+
+    done = service.run_job(mid, job.job_id)  # the runner claims it and runs it
+
+    assert done.status == "succeeded"
+    assert service.workspace.read_job_pid(mid, job.job_id) == (os.getpid(), "runner")
+    assert service.workspace.read_lock(mid) is None
+
+
+def test_a_runner_never_runs_a_job_it_lost(service, migration, monkeypatch):
+    mid, _, job = _starter_dies_during_handoff(service, migration, monkeypatch)
+    monkeypatch.setattr("dma.service.jobs.HANDOFF_GRACE", 0.0)  # its runner never claimed it
+    assert service.get_job(mid, job.job_id).error == "process died"
+    assert service.workspace.read_lock(mid) is None
+    ran = []
+    monkeypatch.setitem(jobs.KINDS, "frame_objective", lambda *_: ran.append(True))
+
+    with pytest.raises(ServiceError, match="no longer this runner's"):
+        service.run_job(mid, job.job_id)
+
+    assert ran == []
+    assert service.get_job(mid, job.job_id).status == "failed"
+
+
+def test_a_runner_never_runs_a_job_whose_lock_another_holds(service, migration, monkeypatch):
+    mid, _, job = _starter_dies_during_handoff(service, migration, monkeypatch)
+    lock = service.workspace.migration_dir(mid) / "lock"
+    lock.write_text("20261208T120000Z-abcdef\n")  # the lock names some other job
+
+    with pytest.raises(ServiceError, match="no longer this runner's"):
+        service.run_job(mid, job.job_id)
+
+    assert service.workspace.read_job(mid, job.job_id)["status"] == "queued"

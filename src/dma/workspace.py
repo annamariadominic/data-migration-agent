@@ -222,21 +222,30 @@ class Workspace:
     def job_pid_path(self, migration_id: str, job_id: str) -> Path:
         return self.job_path(migration_id, job_id).with_suffix(".pid")
 
-    def write_job_pid(self, migration_id: str, job_id: str, pid: int) -> None:
-        """The PID of the process that runs the job; only ever about this one job."""
-        write_json(self.job_pid_path(migration_id, job_id), pid)
+    def write_job_pid(
+        self, migration_id: str, job_id: str, pid: int, role: str = "runner"
+    ) -> None:
+        """The PID of the process that owns the job, and its role: the `starter` that queued
+        it, until the `runner` that runs it takes over. Only ever about this one job."""
+        write_json(self.job_pid_path(migration_id, job_id), {"pid": pid, "role": role})
 
-    def read_job_pid(self, migration_id: str, job_id: str) -> int | None:
+    def read_job_pid(self, migration_id: str, job_id: str) -> tuple[int, str] | None:
+        """The owner's PID and role; None when there is no readable record."""
         try:
-            pid = read_json(self.job_pid_path(migration_id, job_id))
+            record = read_json(self.job_pid_path(migration_id, job_id))
         except (FileNotFoundError, ValueError):
             return None
-        return pid if isinstance(pid, int) and not isinstance(pid, bool) else None
+        if not isinstance(record, dict):
+            return None
+        pid, role = record.get("pid"), record.get("role")
+        if not isinstance(pid, int) or isinstance(pid, bool) or role not in ("starter", "runner"):
+            return None
+        return pid, role
 
     def create_lock(self, migration_id: str, job_id: str) -> bool:
         """Take the migration's lock for `job_id`: written whole, and only if no lock exists
         (False)."""
-        with self._lock_guard(migration_id):
+        with self.lock_guard(migration_id):
             try:
                 write_new(self.migration_dir(migration_id) / LOCK_FILE, job_id + "\n")
             except FileExistsError:
@@ -255,20 +264,27 @@ class Workspace:
     def remove_lock(self, migration_id: str, job_id: str) -> None:
         """Release the lock if it still holds `job_id` ("" for a lock that names no job).
         Checked and removed under the guard, so a lock another job took meanwhile stays."""
-        with self._lock_guard(migration_id):
+        with self.lock_guard(migration_id):
             if self.read_lock(migration_id) == job_id:
                 (self.migration_dir(migration_id) / LOCK_FILE).unlink(missing_ok=True)
 
     @contextmanager
-    def _lock_guard(self, migration_id: str) -> Iterator[None]:
-        """Serialise changes to the lock across processes: an OS file lock on `lock.guard`,
-        held for a moment and released by the OS even if its holder dies."""
+    def lock_guard(self, migration_id: str) -> Iterator[None]:
+        """Serialise changes to the lock and to a job's ownership across processes: an OS file
+        lock on `lock.guard`, held for a moment and released by the OS even if its holder dies.
+        Re-entrant within a thread, so a guarded step may call another."""
         path = self.migration_dir(migration_id) / LOCK_GUARD_FILE
+        held = _GUARDS_HELD.__dict__.setdefault("paths", set())
+        if path in held:
+            yield
+            return
         with path.open("a+b") as handle:
             _os_lock(handle.fileno())
+            held.add(path)
             try:
                 yield
             finally:
+                held.discard(path)
                 _os_unlock(handle.fileno())
 
     # --- runs ---------------------------------------------------------------------------------
@@ -483,6 +499,7 @@ class Workspace:
         )
 
 
+_GUARDS_HELD = threading.local()  # the guard files this thread holds (lock_guard)
 _LOG_LOCK = threading.Lock()  # parallel calls append whole lines, never interleaved
 
 

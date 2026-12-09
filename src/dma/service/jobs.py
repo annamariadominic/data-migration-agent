@@ -6,10 +6,18 @@ the migration's `lock` file, which names the job. A lock whose job has ended is 
 whose job's process is dead is stale: the next start, or a poll of the job, clears it and
 marks the job failed with "process died". So reading a job can write its failure.
 
-Who writes what: the starter writes the job `queued` with its own PID, then takes the lock,
-then starts the detached runner (`python -m dma.jobs.runner`) and records the runner's PID.
-The runner records its own PID too (a starter that dies before doing so leaves no gap), writes
-every later status and releases the lock when its job ends.
+Who owns a job: `jobs/<job_id>.pid` names its owner's PID and role. The starter writes the job
+`queued` with itself as owner, takes the lock, starts the detached runner
+(`python -m dma.jobs.runner`) and records the runner as owner. The runner claims the job before
+it runs: under the lock guard it checks that the lock still names its job and that the job is
+still queued, then records itself and writes `running`; a runner that finds otherwise has lost
+the job and exits without running it. It writes every later status and releases the lock when
+its job ends.
+
+Stale recovery takes the same guard and checks the owner again before failing a job, so it
+never races a claim. A dead starter is given `HANDOFF_GRACE` seconds from the job's creation:
+it may have died after starting its runner but before recording it, and that runner is about
+to claim the job.
 """
 
 from __future__ import annotations
@@ -33,6 +41,7 @@ if TYPE_CHECKING:
     from dma.service.core import Service
 
 PROCESS_DIED = "process died"
+HANDOFF_GRACE = 30.0  # seconds a queued job's runner has to claim it once its starter is dead
 
 # What each kind of job does, given the service and the job's params. Its result is JSON.
 Kind = Callable[["Service", dict[str, Any]], Any]
@@ -58,8 +67,8 @@ def load(workspace: Workspace, migration_id: str, job_id: str) -> Job:
     if record is None:
         raise JobNotFound(f"migration {migration_id!r} has no job {job_id!r}")
     job = Job.model_validate(record)
-    if not job.done and not _process_alive(workspace, job):
-        job = _died(workspace, job)
+    if not job.done and not _owner_alive(workspace, job):
+        job = _recover(workspace, migration_id, job_id) or job
     return job
 
 
@@ -103,7 +112,7 @@ def start(service: Service, migration_id: str, kind: JobKind, params: dict[str, 
     )
     # The job exists, with a live PID, before the lock names it: a lock never names a job
     # that another starter could take for stale.
-    workspace.write_job_pid(migration_id, job.job_id, os.getpid())
+    workspace.write_job_pid(migration_id, job.job_id, os.getpid(), role="starter")
     _write(workspace, job)
     if not workspace.create_lock(migration_id, job.job_id):
         workspace.remove_job(migration_id, job.job_id)
@@ -118,7 +127,10 @@ def start(service: Service, migration_id: str, kind: JobKind, params: dict[str, 
     except BaseException as exc:
         _finish(workspace, job, error=f"could not start the job: {exc}")
         raise
-    workspace.write_job_pid(migration_id, job.job_id, pid)  # the runner writes the same
+    with workspace.lock_guard(migration_id):  # unless the runner has claimed it already
+        record = workspace.read_job(migration_id, job.job_id)
+        if record is not None and record.get("status") == "queued":
+            workspace.write_job_pid(migration_id, job.job_id, pid, role="runner")
     return load(workspace, migration_id, job.job_id)
 
 
@@ -126,14 +138,7 @@ def run(service: Service, migration_id: str, job_id: str) -> Job:
     """Run a queued job in this process (the runner), writing each status, then release the
     lock."""
     workspace = service.workspace
-    workspace.write_job_pid(migration_id, job_id, os.getpid())
-    job = load(workspace, migration_id, job_id)
-    if job.status != "queued":
-        raise ServiceError(f"job {job_id} is {job.status}, not queued")
-    job = job.model_copy(
-        update={"status": "running", "started_at": datetime.now(UTC), "pid": os.getpid()}
-    )
-    _write(workspace, job)
+    job = _claim(workspace, migration_id, job_id)
     workspace.append_job_log(migration_id, job_id, f"{_now()} running {job.kind} (pid {job.pid})")
     try:
         result = KINDS[job.kind](service, job.params)
@@ -211,37 +216,65 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
-def _process_alive(workspace: Workspace, job: Job) -> bool:
-    pid = workspace.read_job_pid(job.migration_id, job.job_id)
-    return pid is not None and pid_alive(pid)
+def _claim(workspace: Workspace, migration_id: str, job_id: str) -> Job:
+    """Make this process the job's runner and write it `running`, if the job is still queued
+    and still holds the lock; otherwise it was given up (recovered, or never ours), and it
+    must not run."""
+    with workspace.lock_guard(migration_id):
+        record = workspace.read_job(migration_id, job_id)
+        if record is None:
+            raise JobNotFound(f"migration {migration_id!r} has no job {job_id!r}")
+        job = Job.model_validate(record)
+        if job.status != "queued" or workspace.read_lock(migration_id) != job_id:
+            raise ServiceError(f"job {job_id} is {job.status} and no longer this runner's to run")
+        workspace.write_job_pid(migration_id, job_id, os.getpid(), role="runner")
+        job = job.model_copy(
+            update={"status": "running", "started_at": datetime.now(UTC), "pid": os.getpid()}
+        )
+        _write(workspace, job)
+    return job
+
+
+def _owner_alive(workspace: Workspace, job: Job) -> bool:
+    """Whether the job's owner may still be working on it: its process is alive, or it is a
+    starter that died within the handoff grace, whose runner may be about to claim the job."""
+    owner = workspace.read_job_pid(job.migration_id, job.job_id)
+    if owner is None:
+        return False
+    pid, role = owner
+    if pid_alive(pid):
+        return True
+    age = (datetime.now(UTC) - job.created_at).total_seconds()
+    return role == "starter" and job.status == "queued" and age < HANDOFF_GRACE
 
 
 def _clear_stale_lock(workspace: Workspace, migration_id: str) -> None:
-    """Free a lock whose job has ended or whose process is dead, failing that job."""
+    """Free a lock whose job has ended or whose owner is gone, failing that job."""
     job_id = workspace.read_lock(migration_id)
     if job_id is None:
         return
-    record = workspace.read_job(migration_id, job_id) if job_id else None
-    if record is not None:
+    if not job_id:  # a lock that names no job
+        workspace.remove_lock(migration_id, job_id)
+        return
+    _recover(workspace, migration_id, job_id)
+
+
+def _recover(workspace: Workspace, migration_id: str, job_id: str) -> Job | None:
+    """Under the guard, read the job and its owner again: fail it if its owner is gone, and
+    release the lock if its job has ended. A runner writes its last status before it exits,
+    so a status read after its death is final. None when the job no longer exists."""
+    with workspace.lock_guard(migration_id):
+        record = workspace.read_job(migration_id, job_id)
+        if record is None:
+            workspace.remove_lock(migration_id, job_id)
+            return None
         job = Job.model_validate(record)
-        if not job.done:
-            if _process_alive(workspace, job):
-                return
-            _died(workspace, job)  # releases the lock
-            return
-    workspace.remove_lock(migration_id, job_id)
-
-
-def _died(workspace: Workspace, job: Job) -> Job:
-    """Fail a job whose process is dead, unless it ended meanwhile: a runner writes its last
-    status before it exits, so a status read after its death is final."""
-    current = Job.model_validate(
-        workspace.read_job(job.migration_id, job.job_id) or job.model_dump()
-    )
-    if current.done:
-        workspace.remove_lock(job.migration_id, job.job_id)
-        return current
-    return _finish(workspace, current, error=PROCESS_DIED)
+        if job.done:
+            workspace.remove_lock(migration_id, job_id)
+            return job
+        if _owner_alive(workspace, job):
+            return job
+        return _finish(workspace, job, error=PROCESS_DIED)
 
 
 def _finish(workspace: Workspace, job: Job, *, error: str | None = None, result: Any = None) -> Job:
