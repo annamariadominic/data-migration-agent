@@ -164,3 +164,57 @@ def test_hygiene_flags_identifiers_from_the_sample(tmp_path):
 def test_elem_paths_for_exploded_entities():
     opts = core.mapping_path_options(["items", "items[].sku", "name"], "items")
     assert opts[:2] == ["@elem", "@elem.sku"]
+
+
+def test_a_stale_copy_never_overwrites_a_newer_save(tmp_path):
+    loc = core.Locations(data_dir=tmp_path, workspace=tmp_path)
+    tab_a, tab_b = core.load_draft(loc), core.load_draft(loc)
+    tab_a["mappings"].append({"id": "rm-001"})
+    core.save_draft(loc, tab_a)
+    tab_b["mappings"].append({"id": "rm-999"})
+    with pytest.raises(core.DraftConflict):
+        core.save_draft(loc, tab_b)
+    assert core.load_draft(loc)["mappings"] == [{"id": "rm-001"}]
+
+
+def test_revisions_count_up_and_the_previous_file_is_kept(tmp_path):
+    loc = core.Locations(data_dir=tmp_path, workspace=tmp_path)
+    d = core.load_draft(loc)
+    core.save_draft(loc, d)
+    d = core.load_draft(loc)
+    d["drift"].append({"id": "d-001"})
+    core.save_draft(loc, d)
+    assert core.load_draft(loc)["meta"]["revision"] == 2
+    previous = json.loads((loc.backups / "annotation_draft.previous.json").read_text())
+    assert previous["meta"]["revision"] == 1 and previous["drift"] == []
+    assert not list(loc.draft.parent.glob(".*.tmp"))
+
+
+def test_an_unreadable_draft_is_reported_and_left_alone(tmp_path):
+    loc = core.Locations(data_dir=tmp_path, workspace=tmp_path)
+    loc.draft.parent.mkdir(parents=True)
+    loc.draft.write_text('{"design": ')
+    with pytest.raises(core.DraftUnreadable):
+        core.load_draft(loc)
+    assert loc.draft.read_text() == '{"design": '
+
+
+def test_an_old_draft_without_a_revision_still_loads_and_saves(tmp_path):
+    loc = core.Locations(data_dir=tmp_path, workspace=tmp_path)
+    old = core.empty_draft()
+    del old["meta"]["revision"]
+    loc.draft.parent.mkdir(parents=True)
+    loc.draft.write_text(json.dumps(old))
+    d = core.load_draft(loc)
+    core.save_draft(loc, d)
+    assert core.load_draft(loc)["meta"]["revision"] == 1
+
+
+def test_incomplete_golden_records_are_saved_but_block_export(tmp_path):
+    src = core.load_source(core.FIXTURE_FILE)
+    d = synthetic_draft(src.sha256)
+    d["golden"]["yelp"][0]["_problems"] = ["shop row 1, shop_id: blank"]
+    d["golden"]["yelp"][0]["_cells"] = {"shop": [{"disposition": "loaded", "shop_id": ""}]}
+    built = core.build(d, src, src)
+    assert built.yelp_golden is None
+    assert "incomplete" in built.errors["yelp_golden"][0]

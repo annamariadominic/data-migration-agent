@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import re
 import uuid
 from collections import Counter
@@ -235,34 +236,79 @@ def empty_draft() -> dict:
         "golden": {"yelp": [], "fixture": []},
         "faults": {"seed": 42, "faults": []},
         "drift": [],
-        "meta": {"created_at": _now(), "updated_at": None},
+        "meta": {"created_at": _now(), "updated_at": None, "revision": 0},
     }
 
 
+class DraftUnreadable(RuntimeError):
+    """The draft file exists but cannot be read; it is never replaced by an empty draft."""
+
+
+class DraftConflict(RuntimeError):
+    """The draft on disk changed since this page loaded it (another tab saved)."""
+
+
 def load_draft(loc: Locations) -> dict:
-    if loc.draft.is_file():
+    """The draft on disk, or an empty one if there is none yet. A file that exists but does not
+    parse raises `DraftUnreadable`: nothing overwrites it."""
+    if not loc.draft.exists():
+        return empty_draft()
+    try:
         draft = json.loads(loc.draft.read_text(encoding="utf-8"))
-        base = empty_draft()
-        base.update(draft)
-        return base
-    return empty_draft()
+        if not isinstance(draft, dict) or "design" not in draft:
+            raise ValueError("not an annotation draft")
+    except (OSError, ValueError) as e:
+        raise DraftUnreadable(f"{loc.draft}: {e}") from e
+    base = empty_draft()
+    base.update(draft)
+    base["meta"].setdefault("revision", 0)
+    return base
+
+
+def disk_revision(loc: Locations) -> int | None:
+    if not loc.draft.exists():
+        return None
+    return load_draft(loc)["meta"].get("revision", 0)
 
 
 def save_draft(loc: Locations, draft: dict) -> None:
-    """Atomic write, plus a timestamped backup at most every five minutes (last 30 kept)."""
+    """Write the draft atomically (temp file, fsync, rename), refusing if another tab saved
+    since `draft` was loaded. Keeps the previous file as `annotation_draft.previous.json` and a
+    timestamped copy at most every five minutes (last 30)."""
+    expected = draft["meta"].get("revision", 0)
+    on_disk = disk_revision(loc)
+    if on_disk is not None and on_disk != expected:
+        raise DraftConflict(
+            f"the draft was saved elsewhere (revision {on_disk}, this page has {expected})"
+        )
+    draft["meta"]["revision"] = expected + 1
     draft["meta"]["updated_at"] = _now()
-    loc.draft.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(draft, indent=2, ensure_ascii=False)
-    tmp = loc.draft.with_suffix(".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(loc.draft)
+    loc.draft.parent.mkdir(parents=True, exist_ok=True)
     loc.backups.mkdir(exist_ok=True)
-    backups = sorted(loc.backups.glob("annotation_draft.*.json"))
+    if loc.draft.exists():
+        _atomic_write(loc.backups / "annotation_draft.previous.json", loc.draft.read_bytes())
+    _atomic_write(loc.draft, text.encode("utf-8"))
+    backups = sorted(loc.backups.glob("annotation_draft.2*.json"))
     if not backups or _older_than(backups[-1], 300):
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-        (loc.backups / f"annotation_draft.{stamp}.json").write_text(text, encoding="utf-8")
-        for old in sorted(loc.backups.glob("annotation_draft.*.json"))[:-30]:
+        _atomic_write(loc.backups / f"annotation_draft.{stamp}.json", text.encode("utf-8"))
+        for old in sorted(loc.backups.glob("annotation_draft.2*.json"))[:-30]:
             old.unlink()
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    with tmp.open("wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    dir_fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
 
 
 def _older_than(path: Path, seconds: int) -> bool:
@@ -382,8 +428,19 @@ def design_payload(draft: dict) -> dict:
     }
 
 
+def incomplete_golden(draft: dict, which: str) -> list[str]:
+    return [
+        f"{r['occurrence']['position']}: incomplete: {'; '.join(r['_problems'])}"
+        for r in draft["golden"][which]
+        if r.get("_problems")
+    ]
+
+
 def golden_payload(draft: dict, which: str, source: Source | None) -> dict | None:
-    records = strip_uids(draft["golden"][which])
+    records = [
+        {k: v for k, v in r.items() if k not in ("_cells", "_problems")}
+        for r in strip_uids(draft["golden"][which])
+    ]
     if not records or source is None:
         return None
     return {
@@ -412,6 +469,10 @@ def build(draft: dict, yelp: Source | None, fixture: Source | None) -> Built:
         "fixture_golden": (GoldenRecords, golden_payload(draft, "fixture", fixture)),
     }
     for name, (model, payload) in attempts.items():
+        which = {"yelp_golden": "yelp", "fixture_golden": "fixture"}.get(name)
+        if which and incomplete_golden(draft, which):
+            out.errors[name] = incomplete_golden(draft, which)
+            continue
         if payload is None:
             out.errors[name] = ["nothing labelled yet"]
             continue

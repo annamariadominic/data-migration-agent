@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
+from collections import Counter
 
 import core
 import streamlit as st
@@ -45,16 +47,62 @@ def source(which: str) -> core.Source | None:
     return yelp_source() if which == "yelp" else fixture_source()
 
 
+def reload() -> None:
+    """Read the draft from disk. Called at the top of every run (app.py), so every page works
+    on what is saved, never on a stale copy held by this browser tab."""
+    try:
+        st.session_state.draft = core.load_draft(loc())
+    except core.DraftUnreadable as e:
+        st.error(
+            f"The draft file cannot be read, so nothing will be written to it: {e}. Restore a "
+            f"copy from `{loc().backups}` (e.g. `annotation_draft.previous.json`), then reload.",
+            icon=":material/error:",
+        )
+        st.stop()
+
+
 def draft() -> dict:
     if "draft" not in st.session_state:
-        st.session_state.draft = core.load_draft(loc())
+        reload()
     return st.session_state.draft
 
 
-def save(message: str | None = None) -> None:
-    core.save_draft(loc(), draft())
+def save(message: str | None = None) -> bool:
+    """Write the draft now. Partial or invalid work is saved too; validation never blocks it.
+    Returns False, saving nothing, if another tab saved in between."""
+    try:
+        core.save_draft(loc(), draft())
+    except core.DraftConflict as e:
+        st.session_state.conflict = str(e)
+        reload()
+        return False
     if message:
         st.toast(message, icon=":material/save:")
+    return True
+
+
+def select_next(key: str, value: str) -> None:
+    """Make a selectbox show `value` on the next run (set before it is drawn)."""
+    st.session_state[f"_next_{key}"] = value
+
+
+def selection(key: str, options: list[str]) -> None:
+    """Apply a pending selection, and drop a selection that is no longer an option (e.g. a
+    deleted item). Call before drawing the selectbox, which then takes no `index`."""
+    pending = st.session_state.pop(f"_next_{key}", None)
+    if pending in options:
+        st.session_state[key] = pending
+    elif st.session_state.get(key) not in options:
+        st.session_state[key] = options[min(1, len(options) - 1)]
+
+
+def table_key(name: str) -> str:
+    """A dataframe key that changes after each save or delete, clearing its row selection."""
+    return f"{name}_{st.session_state.get(f'_rev_{name}', 0)}"
+
+
+def reset_table(name: str) -> None:
+    st.session_state[f"_rev_{name}"] = st.session_state.get(f"_rev_{name}", 0) + 1
 
 
 def entities() -> list[dict]:
@@ -108,3 +156,38 @@ def clear(prefix: str) -> None:
     """Forget widget values under a key prefix, so the next form starts empty."""
     for k in [k for k in st.session_state if isinstance(k, str) and k.startswith(prefix)]:
         del st.session_state[k]
+
+
+def done(message: str, kind: str = "success") -> None:
+    """Rerun now, showing `message` on the next run (where the sidebar is up to date)."""
+    st.session_state.setdefault("_flash", []).append((kind, message))
+    st.rerun()
+
+
+def show_flash() -> None:
+    for kind, message in st.session_state.pop("_flash", []):
+        if kind == "success":
+            st.toast(message, icon=":material/save:")
+        else:
+            getattr(st, kind)(message)
+
+
+NAME = re.compile(r"[a-z_][a-z0-9_]*")
+
+
+def name_problem(name: str, taken: list[str]) -> str | None:
+    """Why `name` cannot be used for a new or renamed entity or gold table, if it cannot."""
+    if not NAME.fullmatch(name):
+        return f"{name!r} is not a snake_case name ([a-z_][a-z0-9_]*)"
+    if name in taken:
+        return f"{name!r} is already used"
+    return None
+
+
+def labels(items: list[dict]) -> dict[str, str]:
+    """Selectbox labels by uid; repeated names get a position suffix so they stay apart."""
+    counts = Counter(i["name"] for i in items)
+    return {
+        i["_uid"]: (i["name"] or "(unnamed)") + (f"  · #{n + 1}" if counts[i["name"]] > 1 else "")
+        for n, i in enumerate(items)
+    }
