@@ -690,7 +690,7 @@ def review_show(
                 f"  {m.mapping_id}  {m.target}  {m.review.status}  score {score}, {m.coverage_text}"
             )
             for r in m.mandatory_review:
-                typer.echo(f"      ({r.condition}) {r.reason}")
+                typer.echo(f"      {r}")
             if m.refinement:
                 typer.echo(f"      refinement: {m.refinement}")
         ids = [e.approval_id for e in state.pending]

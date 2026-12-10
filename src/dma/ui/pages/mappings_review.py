@@ -256,7 +256,7 @@ def _queue_row(item) -> dict:
         "score": None if evidence is None else evidence.score,
         "evidence": m.coverage_text,
         "missing": "" if evidence is None else ", ".join(evidence.missing),
-        "mandatory review": "; ".join(f"({r.condition}) {r.reason}" for r in reasons),
+        "mandatory review": "; ".join(str(r) for r in reasons),
         "refinement": m.refinement or "",
         "queue": group_label[item.group],
     }
