@@ -135,3 +135,57 @@ def test_objective_critical_fields_make_their_mapped_columns_critical(hand_writt
     )
     assert "business.stars" in critical_targets(spec, objective)
     assert "business.is_open" not in critical_targets(spec, objective)
+
+
+def _crit(*paths):
+    return MigrationObjective.model_validate(
+        _objective(critical_fields=[{"path": p, "reason": "needed"} for p in paths])
+    )
+
+
+def test_a_critical_container_marks_columns_read_from_its_fields(hand_written_spec):
+    hand_written_spec["mappings"][1]["source_paths"] = ["attributes.stars"]
+    spec = MigrationSpec.model_validate(hand_written_spec)
+    assert "business.stars" in critical_targets(spec, _crit("attributes"))
+
+
+def test_a_critical_field_marks_a_column_holding_its_whole_parent(hand_written_spec):
+    hand_written_spec["mappings"][1]["source_paths"] = ["attributes"]
+    spec = MigrationSpec.model_validate(hand_written_spec)
+    assert "business.stars" in critical_targets(spec, _crit("attributes.stars"))
+    assert "business.stars" not in critical_targets(spec, _crit("attributes_x"))
+
+
+def test_a_critical_raw_string_marks_the_elements_its_pre_transform_explodes(
+    hand_written_spec,
+):
+    category = hand_written_spec["design"]["entities"][1]
+    category["row_source"] = {
+        "kind": "explode",
+        "path": "categories",
+        "pre_transform": {"op": "split_to_array", "delimiter": ","},
+    }
+    hand_written_spec["mappings"].append(
+        {
+            "mapping_id": "m-004",
+            "target": "business_category.category",
+            "design_version": 1,
+            "source_paths": ["@elem"],
+            "review": {"status": "approved", "reviewer": "hand_written"},
+        }
+    )
+    spec = MigrationSpec.model_validate(hand_written_spec)
+    objective = _crit("categories")
+    assert "business_category.category" in critical_targets(spec, objective)
+
+
+def test_a_columns_design_source_hint_makes_it_critical(hand_written_spec):
+    hand_written_spec["design"]["entities"][0]["columns"][1]["source_hints"] = ["rating"]
+    spec = MigrationSpec.model_validate(hand_written_spec)  # mapped from `Stars-Raw`
+    assert "business.stars" in critical_targets(spec, _crit("rating"))
+
+
+def test_dedup_keys_are_always_critical(hand_written_spec):
+    hand_written_spec["design"]["entities"][0]["dedup"] = {"keys": ["city"]}
+    spec = MigrationSpec.model_validate(hand_written_spec)
+    assert "business.city" in critical_targets(spec, None)
