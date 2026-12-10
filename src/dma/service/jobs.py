@@ -54,7 +54,35 @@ def _frame_objective(service: Service, params: dict[str, Any]) -> Any:
     return [d.model_dump(mode="json") for d in drafts]
 
 
-KINDS: dict[JobKind, Kind] = {"frame_objective": _frame_objective}
+def _design_silver(service: Service, params: dict[str, Any]) -> Any:
+    """L2, then the data checks of the frozen design (ADR-0020)."""
+    design = service.design_silver(params["migration_id"], params.get("objective_version"))
+    checks = service.check_design(params["migration_id"], design.design_version)
+    return _checked(design.design_version, checks)
+
+
+def _checked(version: int, checks: Any) -> dict[str, Any]:
+    return {"design_version": version, "checks": checks.status, "coverage": checks.coverage}
+
+
+def _check_design(service: Service, params: dict[str, Any]) -> Any:
+    checks = service.check_design(params["migration_id"], params["version"])
+    return _checked(checks.design_version, checks)
+
+
+def _rerun_design(service: Service, params: dict[str, Any]) -> Any:
+    mid = params["migration_id"]
+    design = service.rerun_design(mid, params["version"], who=params.get("who", "user"))
+    checks = service.check_design(mid, design.design_version)
+    return _checked(design.design_version, checks)
+
+
+KINDS: dict[JobKind, Kind] = {
+    "frame_objective": _frame_objective,
+    "design_silver": _design_silver,
+    "check_design": _check_design,
+    "rerun_design": _rerun_design,
+}
 
 
 def new_job_id() -> str:

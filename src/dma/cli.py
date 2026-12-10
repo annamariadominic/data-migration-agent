@@ -14,7 +14,7 @@ import typer
 from dma import __version__, runtime
 
 if TYPE_CHECKING:
-    from dma.service import DriftReport, Job, Service
+    from dma.service import DesignState, DriftReport, Job, Service
     from dma.spec.objective import CriticalField, Framing, MigrationObjective, ObjectiveDraft
 
 app = typer.Typer(help="Data migration agent.", no_args_is_help=True)
@@ -23,9 +23,11 @@ batch_app = typer.Typer(help="Register input batches.", no_args_is_help=True)
 run_app = typer.Typer(help="List runs.", no_args_is_help=True)
 objective_app = typer.Typer(help="Frame and confirm the objective.", no_args_is_help=True)
 job_app = typer.Typer(help="Follow long stages run as jobs.", no_args_is_help=True)
+design_app = typer.Typer(help="Design silver from the objective.", no_args_is_help=True)
 app.add_typer(migration_app, name="migration")
 app.add_typer(batch_app, name="batch")
 app.add_typer(objective_app, name="objective")
+app.add_typer(design_app, name="design")
 app.add_typer(run_app, name="run")
 app.add_typer(job_app, name="job")
 
@@ -336,6 +338,194 @@ def _echo_parts(
     typer.echo("  assumptions:")
     for assumption in assumptions or ("none stated",):
         typer.echo(f"    - {assumption}")
+
+
+@design_app.command("run")
+def design_run(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    objective: Annotated[
+        int | None, typer.Option(help="Objective version (default: the latest).")
+    ] = None,
+    wait: Annotated[
+        bool, typer.Option("--wait/--detach", help="Wait for the job, or leave it running.")
+    ] = True,
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Design silver with L2 from a confirmed objective; the design is frozen as the next
+    design version once it passes the static validator. Runs as a job of the migration."""
+    with _service(config) as service:
+        job = service.start_design_silver(migration_id, objective)
+        _echo_design_job(service, migration_id, job, wait, config)
+
+
+@design_app.command("check")
+def design_check(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    version: Annotated[int | None, typer.Option(help="Version (default: the latest).")] = None,
+    wait: Annotated[
+        bool, typer.Option("--wait/--detach", help="Wait for the job, or leave it running.")
+    ] = True,
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Check a design version against the data (Spark, on the validation sample). `dma design
+    run` already does; a version is checked once and keeps its report."""
+    with _service(config) as service:
+        job = service.start_check_design(migration_id, version)
+        _echo_design_job(service, migration_id, job, wait, config)
+
+
+@design_app.command("rerun")
+def design_rerun(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    version: Annotated[int, typer.Option(help="The design version whose data checks failed.")],
+    who: Annotated[str, typer.Option(help="Who decides.")] = "user",
+    wait: Annotated[
+        bool, typer.Option("--wait/--detach", help="Wait for the job, or leave it running.")
+    ] = True,
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Re-run a design whose data checks failed: one L2 call given the findings, changing
+    only the affected entities, frozen as the next version and checked in turn."""
+    with _service(config) as service:
+        job = service.start_rerun_design(migration_id, version, who=who)
+        _echo_design_job(service, migration_id, job, wait, config)
+
+
+@design_app.command("abandon")
+def design_abandon(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    version: Annotated[int, typer.Option(help="The design version whose data checks failed.")],
+    reason: Annotated[str | None, typer.Option(help="Why, optionally.")] = None,
+    who: Annotated[str, typer.Option(help="Who decides.")] = "user",
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Abandon a design whose data checks failed: L3 and L4 never run on it."""
+    with _service(config) as service:
+        service.abandon_design(migration_id, version, reason=reason, who=who)
+        typer.echo(f"design v{version:03d}: abandoned")
+
+
+@design_app.command("override")
+def design_override(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    version: Annotated[int, typer.Option(help="The design version whose data checks failed.")],
+    reason: Annotated[str, typer.Option(help="Why proceeding is right; recorded in the spec.")],
+    who: Annotated[str, typer.Option(help="Who decides.")] = "user",
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Proceed past failed data checks with a recorded reason: the spec carries `validation:
+    overridden` and the run report shows it."""
+    with _service(config) as service:
+        decision = service.override_design(migration_id, version, reason=reason, who=who)
+        typer.echo(f"design v{version:03d}: proceeding past failed data checks ({decision.reason})")
+
+
+def _echo_design_job(
+    service: Service, migration_id: str, job: Job, wait: bool, config: Path
+) -> None:
+    follow = f"  dma job show {migration_id} {job.job_id} --config {shlex.quote(str(config))}"
+    if not wait:
+        typer.echo(f"started job {job.job_id}; follow it with:\n{follow}")
+        return
+    try:
+        job = service.wait_job(migration_id, job.job_id)
+    except KeyboardInterrupt:
+        typer.echo(f"stopped waiting; job {job.job_id} runs on. Follow it with:\n{follow}")
+        raise typer.Exit(130) from None
+    if job.status != "succeeded":
+        typer.echo(f"error: {job.error}", err=True)
+        raise typer.Exit(1)
+    _echo_design(
+        service.design_state(migration_id, job.result["design_version"]), migration_id, config
+    )
+
+
+@design_app.command("show")
+def design_show(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    version: Annotated[int | None, typer.Option(help="Version (default: the latest).")] = None,
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Show a frozen design version."""
+    with _service(config) as service:
+        _echo_design(service.design_state(migration_id, version), migration_id, config)
+
+
+def _echo_design(state: DesignState, migration_id: str, config: Path) -> None:
+    record = state.record
+    generation = record.generation
+    revises = f"; revises v{record.revises:03d}" if record.revises else ""
+    typer.echo(
+        f"design v{record.design_version:03d} ({generation.source}, objective "
+        f"v{record.objective_ref:03d}, {_plural(generation.repairs, 'repair')}{revises})"
+    )
+    for attempt in generation.attempts[:-1]:
+        typer.echo("  repaired:")
+        for finding in attempt.findings:
+            typer.echo(f"    - {finding}")
+    for entity in record.design.entities:
+        source = entity.row_source
+        row = "root" if source.kind == "root" else f"explode {source.path}"
+        if source.kind == "explode" and source.pre_transform is not None:
+            row += f" after {source.pre_transform.op}"
+        dedup = ", dedup" if entity.dedup is not None else ""
+        typer.echo(f"  {entity.name} ({row}; key {', '.join(entity.primary_key)}{dedup})")
+        typer.echo(f"    grain: {entity.grain}")
+        for fk in entity.foreign_keys:
+            typer.echo(
+                f"    {fk.name}: ({', '.join(fk.columns)}) -> "
+                f"{fk.ref_entity}({', '.join(fk.ref_columns)})"
+            )
+        for column in entity.columns:
+            hints = ", ".join(str(h) for h in column.source_hints) or "no hint"
+            null = "" if column.nullable else " not null"
+            typer.echo(f"    {column.name}: {column.type}{null} <- {hints}")
+    typer.echo("  source dispositions:")
+    for d in record.source_dispositions or ():
+        typer.echo(f"    {d.path}: {d.status} ({d.reason})")
+    if not record.source_dispositions:
+        typer.echo("    none")
+    _echo_checks(state, migration_id, config)
+
+
+def _echo_checks(state: DesignState, migration_id: str, config: Path) -> None:
+    checks = state.checks
+    if checks is None:
+        typer.echo("  data checks: not run yet (dma design check)")
+        return
+    counted = (
+        f"{len(checks.failures)} of {checks.assessed} failed"
+        if checks.failures
+        else (f"{checks.assessed} checks")
+    )
+    typer.echo(
+        f"  data checks: {checks.status} ({counted}; {checks.sample_records:,} sample records, "
+        f"{_plural(checks.edge_cases, 'edge case')}; "
+        f"{len(checks.not_assessed)} not assessed)"
+    )
+    if checks.coverage == "none":
+        typer.echo("  coverage: none: no check could be assessed; the design is unverified")
+    elif checks.coverage == "partial":
+        typer.echo(
+            f"  coverage: partial: {len(checks.not_assessed)} of {len(checks.checks)} checks "
+            "unverified (they do not block L3/L4)"
+        )
+    for check in checks.failures:
+        typer.echo(f"    FAILED {check.finding}")
+    decision = state.decision
+    if decision is not None:
+        said = f": {decision.reason}" if decision.reason else ""
+        rerun = f" as v{decision.rerun_design_version:03d}" if decision.rerun_design_version else ""
+        typer.echo(f"  decision: {decision.action}{rerun} by {decision.who}{said}")
+    if state.validation is not None and state.ready:
+        typer.echo(f"  validation: {state.validation.status}")
+    if state.awaiting_decision:
+        where = f"{migration_id} --version {state.record.design_version}"
+        where += f" --config {shlex.quote(str(config))}"
+        typer.echo("  L3 and L4 wait for your decision:")
+        for command in ("rerun", "abandon", 'override --reason "..."'):
+            verb, *rest = command.split(" ", 1)
+            typer.echo(f"    dma design {verb} {where}{' ' + rest[0] if rest else ''}")
 
 
 @job_app.command("list")

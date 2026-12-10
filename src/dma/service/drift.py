@@ -36,7 +36,7 @@ from dma.service.models import (
     RenameCandidate,
     SourceContract,
 )
-from dma.service.readiness import ContractTypes
+from dma.spec.contract import ContractTypes
 from dma.spec.models import (
     Entity,
     ExplodeRowSource,
@@ -78,7 +78,7 @@ def drift_report(
     ]
     candidates = _rename_candidates(raw_changes, baseline_profile, profile)
     renamed = {c.removed for c in candidates}
-    types = ContractTypes(contract)
+    types = ContractTypes(contract.fields)
 
     changes: list[PathChange] = []
     blocked: dict[str, list[str]] = {}

@@ -1,3 +1,331 @@
-from dma.ui.common import not_built
+"""Design: L2 designs silver from the confirmed objective as a job the page polls; each frozen
+design version shows its entities, grain, keys, dispositions, its static validation and its
+data checks on the sample. When a data check fails, L3 and L4 wait for the user: re-run the
+design with the findings, abandon it, or proceed with a recorded reason (ADR-0020)."""
 
-not_built("Design", "It will propose the silver and gold tables for the objective.")
+from __future__ import annotations
+
+from collections.abc import Callable
+from functools import partial
+
+import streamlit as st
+
+from dma.service import DesignState, Job, ServiceError
+from dma.spec.design import DesignCheck, DesignVersion
+from dma.spec.models import Entity, ExplodeRowSource
+from dma.ui.common import get_service, pick_migration
+
+service = get_service()
+
+st.title("Design")
+if flash := st.session_state.pop("design_flash", None):
+    # an unverified design is never shown as a success
+    (st.warning if st.session_state.pop("design_flash_unverified", False) else st.success)(flash)
+
+migration_id = pick_migration(service, key="migration")
+if migration_id is None:
+    st.stop()
+
+try:
+    objective = service.get_objective(migration_id)
+except ServiceError:
+    objective = None
+designs = list(reversed(service.list_designs(migration_id)))  # newest first
+DESIGN_JOBS = ("design_silver", "check_design", "rerun_design")
+job_key = f"design_job:{migration_id}"
+version_key = f"design_version:{migration_id}"
+
+
+def _badge(source: str | None) -> None:
+    if source == "live":
+        st.badge("Live", icon=":material/bolt:", color="green")
+    else:
+        st.badge("Replayed", icon=":material/replay:", color="blue")
+
+
+def _row_source(entity: Entity) -> str:
+    source = entity.row_source
+    if not isinstance(source, ExplodeRowSource):
+        return "root"
+    pre = f" after {source.pre_transform.op}" if source.pre_transform is not None else ""
+    return f"explode {source.path}{pre}"
+
+
+# LLM text (names, descriptions, reasons, paths) echoes source data: st.dataframe and st.text,
+# never Markdown (st.table renders its cells as Markdown).
+def _show(state: DesignState, migration_id: str) -> None:
+    record = state.record
+    generation = record.generation
+    _badge(generation.source)
+    st.caption(
+        f"design v{record.design_version:03d} · objective v{record.objective_ref:03d} · "
+        f"batch {generation.batch_id} · {generation.prompt} · "
+        f"created {record.created_at:%Y-%m-%d %H:%M} UTC"
+    )
+    if record.revises is not None:
+        st.info(f"Re-run of design v{record.revises:03d}, given its failed data checks:")
+        st.dataframe([{"finding": f} for f in record.revision_findings], hide_index=True)
+
+    st.subheader("Validation")
+    repairs = generation.repairs
+    st.success(
+        "Static validation passed"
+        + (f" after {repairs} repair(s)." if repairs else " on L2's first answer.")
+    )
+    for n, attempt in enumerate(generation.attempts[:-1], start=1):
+        with st.expander(f"Findings L2 repaired (answer {n})"):
+            st.dataframe([{"finding": f} for f in attempt.findings], hide_index=True)
+    _data_checks(state, migration_id)
+
+    design = record.design
+    st.subheader("Entities")
+    st.dataframe(
+        [
+            {
+                "entity": e.name,
+                "row source": _row_source(e),
+                "grain": e.grain,
+                "primary key": ", ".join(e.primary_key),
+                "dedup": "first by source order" if e.dedup is not None else "no (duplicates fail)",
+                "foreign keys": "; ".join(
+                    f"{', '.join(fk.columns)} -> {fk.ref_entity}({', '.join(fk.ref_columns)})"
+                    for fk in e.foreign_keys
+                )
+                or "-",
+                "columns": len(e.columns),
+            }
+            for e in design.entities
+        ],
+        hide_index=True,
+    )
+    for entity in design.entities:
+        with st.expander(f"{entity.name}: {len(entity.columns)} columns"):
+            if entity.description:
+                st.text(entity.description)
+            st.dataframe(
+                [
+                    {
+                        "column": c.name,
+                        "type": c.type,
+                        "nullable": "yes" if c.nullable else "no",
+                        "key": "PK" if c.name in entity.primary_key else "",
+                        "semantic role": c.semantic_role or "",
+                        "expected domain": c.expected_domain or "",
+                        "source hints": ", ".join(str(h) for h in c.source_hints) or "-",
+                        "description": c.description,
+                    }
+                    for c in entity.columns
+                ],
+                hide_index=True,
+            )
+
+    st.subheader("Source dispositions")
+    st.caption("Every source leaf no column reads, with why; it stays recoverable in bronze.")
+    if record.source_dispositions:
+        st.dataframe(
+            [
+                {"path": str(d.path), "status": d.status, "reason": d.reason}
+                for d in record.source_dispositions
+            ],
+            hide_index=True,
+        )
+    else:
+        st.caption("None: every source leaf is read by a column.")
+
+
+def _check_rows(checks: tuple[DesignCheck, ...]) -> list[dict]:
+    return [
+        {
+            "entity": c.entity,
+            "check": c.check.replace("_", " "),
+            "target": c.target,
+            "status": c.status.replace("_", " "),
+            "detail": c.detail,
+        }
+        for c in checks
+    ]
+
+
+def _start(start: Callable[[], Job]) -> None:
+    try:
+        job = start()
+    except ServiceError as error:
+        st.error(str(error))
+    else:
+        st.session_state[job_key] = job.job_id
+        st.rerun()
+
+
+def _data_checks(state: DesignState, migration_id: str) -> None:
+    """The data checks on the validation sample, the decision if any, and the three choices
+    while L3 and L4 wait for one."""
+    st.subheader("Data checks")
+    v = state.record.design_version
+    checks = state.checks
+    if checks is None:
+        st.warning("Not checked against the data yet: L3 and L4 wait for the checks.")
+        if st.button("Check against the data", key="check_design"):
+            _start(partial(service.start_check_design, migration_id, v))
+        return
+    sample = (
+        f"{checks.sample_records:,} sample records ({checks.edge_cases} edge cases), "
+        f"batch {checks.batch_id}"
+    )
+    unassessed = len(checks.not_assessed)
+    if checks.status == "failed":
+        st.error(f"{len(checks.failures)} of {checks.assessed} data checks failed on {sample}:")
+        st.dataframe(_check_rows(checks.failures), hide_index=True)
+    elif checks.coverage == "complete":
+        st.success(f"All {checks.assessed} data checks passed on {sample}.")
+    elif checks.coverage == "partial":
+        st.success(f"{checks.assessed} data checks passed on {sample}.")
+        st.warning(
+            f"{unassessed} of {len(checks.checks)} checks could not be assessed from the "
+            "raw values: they are unverified, not passed. They do not block L3 and L4."
+        )
+    else:
+        st.warning(
+            f"None of the {len(checks.checks)} data checks could be assessed on {sample}: "
+            "the design is unverified, not validated. Not-assessed checks do not block L3 "
+            "and L4."
+        )
+    with st.expander(f"Every check ({len(checks.checks)}, {unassessed} not assessed)"):
+        st.dataframe(_check_rows(checks.checks), hide_index=True)
+
+    decision = state.decision
+    if decision is not None:
+        said = {
+            "rerun": f"Re-run as design v{decision.rerun_design_version or 0:03d}",
+            "abandon": "Abandoned",
+            "override": "Proceeding past the failed checks",
+        }[decision.action]
+        st.info(f"{said} by {decision.who} on {decision.decided_at:%Y-%m-%d %H:%M} UTC.")
+        if decision.reason:
+            st.caption("Reason:")
+            st.text(decision.reason)
+    if state.ready:
+        status = state.validation.status if state.validation else "passed"
+        st.caption(f"L3 and L4 may run on this version (validation: {status}).")
+        return
+    if not state.awaiting_decision:
+        for why in state.blocked:
+            st.caption(why)
+        return
+
+    st.warning("L3 and L4 wait for your decision on this version.")
+    rerun, abandon, override = st.columns(3)
+    with rerun, st.container(border=True):
+        st.markdown("**Re-run the design**")
+        st.caption("One L2 call given the findings, changing only the affected entities.")
+        if st.button("Re-run with the findings", key="rerun_design", type="primary"):
+            _start(partial(service.start_rerun_design, migration_id, v))
+    with abandon, st.container(border=True):
+        st.markdown("**Abandon this design**")
+        st.caption("L3 and L4 never run on it; design again from the objective.")
+        if st.button("Abandon", key="abandon_design"):
+            _decide(partial(service.abandon_design, migration_id, v), "Abandoned")
+    with override, st.container(border=True):
+        st.markdown("**Proceed anyway**")
+        reason = st.text_input(
+            "Reason (recorded in the spec)", key=f"override_reason:{migration_id}:{v}"
+        )
+        if st.button("Proceed with this reason", key="override_design"):
+            _decide(
+                partial(service.override_design, migration_id, v, reason=reason),
+                "Proceeding past the failed checks",
+            )
+
+
+def _decide(decide: Callable[[], object], flash: str) -> None:
+    try:
+        decide()
+    except ServiceError as error:
+        st.error(str(error))
+    else:
+        st.session_state["design_flash"] = f"{flash}."
+        st.rerun()
+
+
+active = service.active_job(migration_id)
+if active is not None and active.kind in DESIGN_JOBS:
+    st.session_state[job_key] = active.job_id
+
+with st.container(border=True):
+    st.subheader("Design silver (L2)")
+    if objective is None:
+        st.caption("Confirm an objective on the Objective page first: L2 designs for it.")
+    else:
+        st.caption(
+            f"Designs for objective v{objective.objective_version:03d}: "
+            f"{len(objective.key_questions)} key question(s). The design is frozen as the next "
+            "version once it passes the static validator (at most two repairs)."
+        )
+    running = job_key in st.session_state
+    if st.button(
+        "Design silver",
+        key="design",
+        type="primary",
+        disabled=objective is None or running,
+    ):
+        _start(partial(service.start_design_silver, migration_id))
+
+    @st.fragment(run_every=2)
+    def _poll(migration_id: str, job_id: str) -> None:
+        job = service.get_job(migration_id, job_id)
+        if not job.done:
+            doing = {
+                "design_silver": "Designing silver (L2), then checking it against the data",
+                "check_design": "Checking the design against the data",
+                "rerun_design": "Re-running the design (L2), then checking it",
+            }[job.kind]
+            st.info(f"{doing} as job {job.job_id}: {job.status}...")
+            return
+        st.session_state.pop(job_key, None)
+        if job.status == "succeeded":
+            version = job.result["design_version"]
+            froze = "Checked" if job.kind == "check_design" else "Froze"
+            outcome = job.result["checks"]
+            coverage = job.result.get("coverage", "complete")
+            if outcome == "passed" and coverage == "none":
+                outcome = "not assessed (none could be measured; unverified)"
+                st.session_state["design_flash_unverified"] = True
+            elif coverage == "partial":
+                outcome += " (some checks not assessed)"
+            st.session_state["design_flash"] = (
+                f"{froze} design v{version:03d}: data checks {outcome}."
+            )
+            st.session_state[version_key] = version  # show the new design, not the last pick
+        st.rerun()
+
+    if job_key in st.session_state:
+        _poll(migration_id, st.session_state[job_key])
+        st.stop()
+
+
+def _last_failure(migration_id: str, designs: list[DesignVersion]) -> Job | None:
+    """The newest design job, if it failed after the newest design was frozen: shown until a
+    design succeeds, so a failure that ended unwatched is still seen."""
+    runs = [j for j in service.list_jobs(migration_id) if j.kind in DESIGN_JOBS and j.done]
+    if not runs or runs[0].status != "failed":
+        return None
+    failed = runs[0]
+    if designs and failed.finished_at is not None and failed.finished_at < designs[0].created_at:
+        return None
+    return failed
+
+
+if (failed := _last_failure(migration_id, designs)) is not None:
+    st.error(f"The last design attempt (job {failed.job_id}) failed:")
+    st.code(failed.error or "no error recorded", language=None)
+
+if not designs:
+    st.caption("No design yet.")
+    st.stop()
+
+version = st.selectbox(
+    "Design version",
+    [d.design_version for d in designs],
+    key=version_key,
+    format_func=lambda v: f"v{v:03d}" + (" (latest)" if v == designs[0].design_version else ""),
+)
+_show(service.design_state(migration_id, version), migration_id)

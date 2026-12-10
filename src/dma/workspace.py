@@ -60,6 +60,7 @@ LANDING_DIR = "landing"
 LANDING_FILE = "part-00000.parquet"
 PROFILES_DIR = "profiles"
 OBJECTIVES_DIR = "objectives"
+DESIGNS_DIR = "designs"
 JOBS_DIR = "jobs"
 LOCK_FILE = "lock"
 LOCK_GUARD_FILE = "lock.guard"
@@ -173,6 +174,42 @@ class Workspace:
     def write_objective(self, migration_id: str, version: int, text: str) -> None:
         """Write a new objective version; an existing one is refused (FileExistsError)."""
         write_new(self.migration_dir(migration_id) / OBJECTIVES_DIR / f"v{version:03d}.json", text)
+
+    # --- designs ------------------------------------------------------------------------------
+
+    def list_design_versions(self, migration_id: str) -> list[int]:
+        folder = self.migration_dir(migration_id) / DESIGNS_DIR
+        names = (VERSION_FILE.fullmatch(p.name) for p in folder.glob("v*.json"))
+        return sorted(int(m.group(1)) for m in names if m)
+
+    def read_design(self, migration_id: str, version: int) -> str:
+        path = self.migration_dir(migration_id) / DESIGNS_DIR / f"v{version:03d}.json"
+        return path.read_text(encoding="utf-8")
+
+    def write_design(self, migration_id: str, version: int, text: str) -> None:
+        """Write a new design version; an existing one is refused (FileExistsError)."""
+        write_new(self.migration_dir(migration_id) / DESIGNS_DIR / f"v{version:03d}.json", text)
+
+    def read_design_file(self, migration_id: str, version: int, kind: str) -> str | None:
+        """A design version's `checks`, `decision` or `claim` file; None when it is not
+        written."""
+        path = self._design_file(migration_id, version, kind)
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+
+    def write_design_file(self, migration_id: str, version: int, kind: str, text: str) -> None:
+        """Write a design version's `checks`, `decision` or `claim` once (FileExistsError
+        after)."""
+        write_new(self._design_file(migration_id, version, kind), text)
+
+    def remove_design_claim(self, migration_id: str, version: int) -> None:
+        """Remove a design version's `claim`: the only design file that is ever removed, since
+        it marks a decision in progress, not a decision."""
+        self._design_file(migration_id, version, "claim").unlink(missing_ok=True)
+
+    def _design_file(self, migration_id: str, version: int, kind: str) -> Path:
+        if kind not in ("checks", "decision", "claim"):
+            raise ValueError(f"unknown design file {kind!r}")
+        return self.migration_dir(migration_id) / DESIGNS_DIR / f"v{version:03d}.{kind}.json"
 
     # --- jobs and the migration lock -----------------------------------------------------------
 

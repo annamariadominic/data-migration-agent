@@ -109,6 +109,9 @@ class DesignChecks(_Strict):
     pk_unique_min_with_dedup: float
     fk_containment_min: float
     type_contradiction_max: float
+    pre_transform_failure_max: float = 0.01
+    """Records whose array the explode pre-transform cannot read: their elements never become
+    rows. At most this share of the records holding a value there."""
 
 
 class Config(_Strict):
