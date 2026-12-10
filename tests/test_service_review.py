@@ -90,6 +90,7 @@ def test_save_review_writes_one_version_listing_the_approval_ids(mapped):
     assert service.workspace.list_spec_versions(mid) == [1, 2]
     (entry,) = saved.change_log
     assert entry.spec_version == 2 and entry.approval_ids == (a.approval_id, b.approval_id)
+    assert "saved by ana" in entry.summary
     by = {m.mapping_id: m for m in saved.mappings}
     assert (by[name].review.status, by[name].review.reviewer) == ("approved", "ana")
     assert by[qty].review.note == "checked the pairs"
@@ -168,6 +169,16 @@ def test_final_approval_is_refused_when_a_key_has_no_executable_mapping(mapped):
     _review_everything(service, mid, spec, reject=["order.order_id"])
     with pytest.raises(ReviewRefused, match=r"order\.order_id: a key column"):
         service.approve_spec(mid, who="ana")
+
+
+def test_final_approval_lists_every_failing_precondition_at_once(mapped, monkeypatch):
+    service, mid, _ = mapped
+    monkeypatch.setattr(
+        "dma.service.core.readiness_findings", lambda *a, **k: ["the spec fails readiness"]
+    )
+    findings = service.review_state(mid).final_approval_findings
+    assert any("needs review" in f for f in findings)
+    assert "the spec fails readiness" in findings
 
 
 def test_review_actions_are_refused_on_an_approved_spec(mapped):

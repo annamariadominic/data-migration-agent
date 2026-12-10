@@ -83,6 +83,8 @@ def saved_version(
     entries: Sequence[ApprovalEntry],
     fields: Sequence[ContractPath],
     version: int,
+    *,
+    who: str,
 ) -> MigrationSpec:
     """The spec version Save review writes: the pending actions applied, rejected columns'
     leaves excluded and gold that read them rejected, with one change-log entry."""
@@ -91,8 +93,8 @@ def saved_version(
     approved = sum(1 for m in mappings if m.review.status == "approved" and m not in spec.mappings)
     rejected = sum(1 for m in mappings if m.review.status == "rejected" and m not in spec.mappings)
     summary = (
-        f"review of v{spec.spec_version:03d}: {len(entries)} action(s), {approved} mapping(s) "
-        f"approved, {rejected} rejected"
+        f"review of v{spec.spec_version:03d} saved by {who}: {len(entries)} action(s), "
+        f"{approved} mapping(s) approved, {rejected} rejected"
     )
     saved = spec.model_copy(
         update={
