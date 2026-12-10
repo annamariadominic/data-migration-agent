@@ -8,12 +8,21 @@ from dma.agent.verify import ToVerify, verify_entity
 from dma.config import load_config
 from dma.llm import LLMClient, ScriptedTransport
 from dma.spec.evidence import SamplePair
-from dma.spec.models import Column, ExpectedDomain, Mapping
+from dma.spec.models import Column, Entity, ExpectedDomain, Mapping
 from dma.workspace import Workspace
 
 pytestmark = pytest.mark.unit
 
 MIGRATION = "verify-abc123"
+BUSINESS = Entity.model_validate(
+    {
+        "name": "business",
+        "row_source": {"kind": "root"},
+        "grain": "one row per business",
+        "primary_key": ["stars"],
+        "columns": [{"name": "stars", "type": "double", "nullable": False}],
+    }
+)
 
 
 @pytest.fixture
@@ -72,7 +81,7 @@ def test_one_call_judges_every_mapping_of_the_entity_without_the_rationale(clien
         [{"verdicts": [_verdict("stars"), _verdict("rating", "disagree", "unit")]}]
     )
     result = verify_entity(
-        llm, entity="business", items=[_item(1, "stars"), _item(2, "rating")], inputs=["b"]
+        llm, entity=BUSINESS, items=[_item(1, "stars"), _item(2, "rating")], inputs=["b"]
     )
     assert result.verified["m-001"].verdict == "agree"
     assert result.verified["m-001"].issue is None
@@ -91,7 +100,7 @@ def test_one_call_judges_every_mapping_of_the_entity_without_the_rationale(clien
 def test_a_skipped_column_has_no_verdict(client):
     llm, _ = client([{"verdicts": [_verdict("stars")]}])
     result = verify_entity(
-        llm, entity="business", items=[_item(1, "stars"), _item(2, "rating")], inputs=[]
+        llm, entity=BUSINESS, items=[_item(1, "stars"), _item(2, "rating")], inputs=[]
     )
     assert set(result.verified) == {"m-001"}
     assert "no verdict" in result.missing["m-002"]
@@ -99,6 +108,80 @@ def test_a_skipped_column_has_no_verdict(client):
 
 def test_a_failed_call_leaves_every_mapping_unverified(client):
     llm, _ = client([{"verdicts": "nope"}])
-    result = verify_entity(llm, entity="business", items=[_item(1, "stars")], inputs=[])
+    result = verify_entity(llm, entity=BUSINESS, items=[_item(1, "stars")], inputs=[])
     assert result.verified == {}
     assert "L5 call for business failed" in result.missing["m-001"]
+
+
+def test_the_prompt_gives_ordered_paths_grain_and_the_row_source(client):
+    tag = Entity.model_validate(
+        {
+            "name": "tag",
+            "row_source": {
+                "kind": "explode",
+                "path": "tags[]",
+                "pre_transform": {"op": "split_to_array", "delimiter": ","},
+            },
+            "grain": "one row per tag of a business",
+            "primary_key": ["tag"],
+            "columns": [{"name": "tag", "type": "string", "nullable": False}],
+        }
+    )
+    item = _item(1, "stars")
+    llm, transport = client([{"verdicts": [_verdict("stars")]}])
+    coalesced = Mapping.model_validate(
+        {
+            **item.mapping.model_dump(mode="json"),
+            "source_paths": ["@elem", "fallback"],
+            "transform": [{"op": "coalesce"}],
+        }
+    )
+    verify_entity(
+        llm, entity=tag, items=[ToVerify(coalesced, item.column, "", item.pairs)], inputs=[]
+    )
+    (request,) = transport.requests
+    assert "One row per: one row per tag of a business" in request.prompt
+    assert "each element of tags[], read through the pre-transform" in request.prompt
+    assert '"split_to_array"' in request.prompt
+    assert "1. @elem\n2. fallback" in request.prompt
+
+
+def test_a_column_answered_twice_differently_has_no_verdict(client):
+    llm, _ = client(
+        [
+            {
+                "verdicts": [
+                    _verdict("stars"),
+                    _verdict("stars", "disagree", "unit"),
+                    _verdict("rating"),
+                ]
+            }
+        ]
+    )
+    result = verify_entity(
+        llm, entity=BUSINESS, items=[_item(1, "stars"), _item(2, "rating")], inputs=[]
+    )
+    assert set(result.verified) == {"m-002"}
+    assert "2 different verdicts" in result.missing["m-001"]
+
+
+def test_the_same_answer_given_twice_counts_once(client):
+    llm, _ = client([{"verdicts": [_verdict("stars"), _verdict("stars")]}])
+    result = verify_entity(llm, entity=BUSINESS, items=[_item(1, "stars")], inputs=[])
+    assert result.verified["m-001"].verdict == "agree"
+
+
+def test_an_answer_naming_an_unknown_column_is_not_trusted_for_any(client):
+    llm, _ = client([{"verdicts": [_verdict("stars"), _verdict("ratng")]}])
+    result = verify_entity(
+        llm, entity=BUSINESS, items=[_item(1, "stars"), _item(2, "rating")], inputs=[]
+    )
+    assert result.verified == {}
+    assert "ratng" in result.missing["m-001"] and "not trusted" in result.missing["m-002"]
+
+
+@pytest.mark.parametrize(("verdict", "issue"), [("agree", "unit"), ("disagree", "none")])
+def test_a_verdict_its_issue_contradicts_earns_nothing(client, verdict, issue):
+    llm, _ = client([{"verdicts": [_verdict("stars", verdict, issue)]}])
+    result = verify_entity(llm, entity=BUSINESS, items=[_item(1, "stars")], inputs=[])
+    assert result.verified == {} and "contradicts itself" in result.missing["m-001"]
