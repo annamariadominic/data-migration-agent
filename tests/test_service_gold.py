@@ -100,6 +100,54 @@ def test_cli_design_gold_shows_the_tables(designed_migration, config_path, inlin
     assert "items_by_customer [q-001]" in shown.output
 
 
+# --- Review remediation: gold after L4, join basis, readiness ---------------------------------
+
+
+def test_gold_reading_a_blocked_silver_column_is_rejected_and_silver_proceeds(designed_migration):
+    blocked_flag = mapping_answer("order")
+    blocked_flag["mappings"][3]["transform"] = [{"op": "trim"}]  # meta_flag never type-checks
+    overall = gold_table(
+        name="orders_overall",
+        serves_questions=["q-001"],
+        source="order",
+        join=None,
+        filters=[],
+        group_by=[],
+        measures=[{"name": "orders", "agg": "count", "column": None}],
+    )
+    service, mid, _ = designed_migration(
+        [gold_answer(gold_table(), overall), *[blocked_flag] * 3, *MAPPINGS[1:]], mode="live"
+    )
+    service.design_gold(mid)
+
+    spec = service.map_design(mid)
+
+    assert [t.name for t in spec.design.gold] == ["orders_overall"]  # silver and other gold go on
+    (moved,) = spec.design.rejected_gold
+    assert moved.name == "items_by_customer"
+    assert moved.findings == (
+        "gold table items_by_customer after L4: it reads order.meta_flag, which no runnable "
+        "mapping fills, so it would be all null",
+    )
+    assert spec.design.unanswered_questions == ()  # q-001 is still served by orders_overall
+    stored = service.design_state(mid).gold
+    assert [t.name for t in stored.gold] == ["items_by_customer", "orders_overall"]  # L3's own
+
+
+def test_a_question_only_dependent_gold_served_becomes_unanswered(designed_migration):
+    blocked_flag = mapping_answer("order")
+    blocked_flag["mappings"][3]["transform"] = [{"op": "trim"}]
+    service, mid, _ = designed_migration(
+        [gold_answer(), *[blocked_flag] * 3, *MAPPINGS[1:]], mode="live"
+    )
+    service.design_gold(mid)
+    spec = service.map_design(mid)
+    assert spec.design.gold == ()
+    assert [(u.question_id, u.reason) for u in spec.design.unanswered_questions] == [
+        ("q-001", "its gold table items_by_customer reads silver columns L4 could not map")
+    ]
+
+
 def test_join_eligibility_records_measured_uniqueness_apart_from_uniqueness_after_dedup(
     designed_migration,
 ):

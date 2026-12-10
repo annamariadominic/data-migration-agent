@@ -6,10 +6,12 @@ that contract, and that every executable mapping can run: a known target filled 
 paths in the contract and an operator chain that type-checks to the column's type, and every
 key or non-nullable column filled; quality rules of a kind that runs, with valid parameters;
 foreign keys between known entities, without cycles; gold tables that pass the gold
-validator (`dma.spec.gold_checks`). An exploded entity explodes one array reached through
-structs (its path ends in `[]`), directly or through a pre-transform that makes the array; its
-mappings reach the element as `@elem`. Features that later tickets build (nested explodes,
-other rule kinds) are refused rather than ignored.
+validator (`dma.spec.gold_checks`), with distinct normalised names, reading only columns an
+executable mapping fills (approval must move any other to `rejected_gold`). An exploded
+entity explodes one array reached through structs (its path ends in `[]`), directly or
+through a pre-transform that makes the array; its mappings reach the element as `@elem`.
+Features that later tickets build (nested explodes, other rule kinds) are refused rather
+than ignored.
 `nullable: false` is enforced on values only by a declared `not_null` rule.
 """
 
@@ -20,7 +22,7 @@ from collections import Counter, defaultdict
 from dma.service.models import Batch, SourceContract
 from dma.spec.contract import ContractTypes
 from dma.spec.fingerprint import schema_fingerprint
-from dma.spec.gold_checks import gold_findings
+from dma.spec.gold_checks import dependency_findings, gold_findings, gold_name_findings
 from dma.spec.models import (
     ExplodeRowSource,
     MigrationSpec,
@@ -99,6 +101,15 @@ def _design_findings(spec: MigrationSpec, types: ContractTypes) -> list[str]:
     findings += foreign_key_findings(design.entities)
     for table in design.gold:
         findings += [f"gold table {table.name}: {f}" for f in gold_findings(table, design.entities)]
+    collisions = gold_name_findings([t.name for t in design.gold])
+    findings += sorted({f for group in collisions.values() for f in group})
+    if spec.status == "approved":  # unapproved, nothing runs: the approval finding says so
+        filled = {m.target for m in executable_mappings(spec)}
+        for table in design.gold:
+            findings += [
+                f"gold table {table.name}: {f}; approval moves such a table to rejected_gold"
+                for f in dependency_findings(table, filled)
+            ]
     for entity in design.entities:
         if entity.name == "bronze":
             findings.append("entity bronze: that name is the bronze table's; rename the entity")
