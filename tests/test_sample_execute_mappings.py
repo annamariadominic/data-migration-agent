@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from dma.jobs.sample_execute import MappingRequest, measure_mappings
+from dma.jobs.sample_execute import Cardinality, MappingRequest, measure_mappings
 from dma.spec.models import MigrationSpec
 
 pytestmark = pytest.mark.spark
@@ -88,7 +88,13 @@ def _spec() -> MigrationSpec:
 def _measure(spark, requests):
     raws = [json.dumps(r) for r in RECORDS]
     return measure_mappings(
-        spark, raws, SCHEMA, _spec(), requests, edge_positions=[4], low_top_values=2
+        spark,
+        raws,
+        SCHEMA,
+        _spec(),
+        requests,
+        edge_positions=[4],
+        cardinality=Cardinality(low_top_values=2, low_top_share=1.0),
     )
 
 
@@ -142,3 +148,17 @@ def test_a_candidate_spark_cannot_analyse_is_reported_not_raised(spark):
     )
     (candidate,) = _measure(spark, [request])["m-002"]["candidates"]
     assert "error" in candidate
+
+
+def test_low_cardinality_is_judged_on_a_tenth_of_the_outputs_at_most(spark):
+    """Two outputs (4.5, 3.0) over three rows: one value may cover them, not both."""
+    raws = [json.dumps(r) for r in RECORDS]
+    out = measure_mappings(
+        spark,
+        raws,
+        SCHEMA,
+        _spec(),
+        [MappingRequest("m-002")],
+        cardinality=Cardinality(low_top_values=50, low_top_share=0.1),
+    )
+    assert out["m-002"]["facets"]["cardinality"] == pytest.approx(2 / 3)

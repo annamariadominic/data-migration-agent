@@ -202,8 +202,10 @@ def _path_tokens(path: SpecPath) -> set[str]:
     return set().union(*(tokens(str(s)) for s in path.segments if isinstance(s, str)), set())
 
 
-def _column_tokens(column: Column) -> set[str]:
-    return tokens(column.name) | tokens(column.description)
+def _column_tokens(entity: Entity, column: Column) -> set[str]:
+    """The column's name and description tokens, less its entity's name tokens: those are
+    shared by every column of the entity (and its key), so they tell no column apart."""
+    return (tokens(column.name) | tokens(column.description)) - tokens(entity.name)
 
 
 def entity_and_column(spec: MigrationSpec, mapping: Mapping) -> tuple[Entity, Column]:
@@ -350,6 +352,7 @@ def candidates(
 
 def competitors_signal(
     mapping: Mapping,
+    entity: Entity,
     column: Column,
     measured: Sequence[dict[str, Any]],
     scoring: Scoring,
@@ -362,7 +365,7 @@ def competitors_signal(
     if failed:
         return _missing(f"candidates not executed: {', '.join(failed)}"), ()
     declared = column.domain.facets() if column.domain is not None else ()
-    target = _column_tokens(column)
+    target = _column_tokens(entity, column)
     opaque = not any(_path_tokens(p) & target for p in mapping.source_paths)
     listed = {p for alt in mapping.alternatives for p in alt.source_paths}
     kept: list[Candidate] = []
@@ -489,8 +492,11 @@ def run_sample_execute(
             "spark_schema": spark_schema,
             "spec": spec.model_dump(mode="json", by_alias=True),
             "requests": list(requests),
-            "low_top_values": scoring.cardinality_low_top_values,
-            "high_distinct_share": scoring.cardinality_high_distinct_share,
+            "cardinality": {
+                "low_top_values": scoring.cardinality_low_top_values,
+                "low_top_share": scoring.cardinality_low_top_share,
+                "high_distinct_share": scoring.cardinality_high_distinct_share,
+            },
         }
         (folder / "input.json").write_text(json.dumps(request), encoding="utf-8")
         out = folder / "measurements.json"
@@ -533,7 +539,7 @@ def mapping_evidence(
     """One mapping's evidence from what its sample execution measured (None when the job did
     not run, `not_run` saying why; a measurement with `error` when Spark could not analyse
     it), its competitor search and its L5 verdict."""
-    _, column = entity_and_column(spec, mapping)
+    entity, column = entity_and_column(spec, mapping)
     stats = None
     facets: dict[str, float] = {}
     if measured is not None and "error" in measured:
@@ -549,7 +555,7 @@ def mapping_evidence(
         assert stats is not None
         signature = signature_signal(column, facets, stats.non_null_outputs, scoring)
         competitors, kept = competitors_signal(
-            mapping, column, measured.get("candidates", []), scoring, candidates_why
+            mapping, entity, column, measured.get("candidates", []), scoring, candidates_why
         )
     return Evidence(
         signals=Signals(

@@ -96,7 +96,9 @@ class Scoring(_Strict):
     signature_contradicts_below: float
     competitor_cap: int
     cardinality_low_top_values: int = 50
-    """`low` cardinality: the share of outputs these most frequent values cover."""
+    cardinality_low_top_share: float = 0.1
+    """`low` cardinality: the share of outputs covered by the most frequent values, at most
+    `cardinality_low_top_values` of them and at most this share of the outputs."""
     cardinality_high_distinct_share: float = 0.5
     """`high` cardinality: distinct outputs over outputs, scored relative to this share."""
     transform_strong_min: float

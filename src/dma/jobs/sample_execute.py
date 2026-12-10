@@ -30,6 +30,7 @@ that is not assessable).
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -276,6 +277,15 @@ _NAMESPACE = {"F": F, "ops": ops, "embedded": embedded}
 
 
 @dataclass(frozen=True)
+class Cardinality:
+    """How the cardinality facet is scored (see `_facet_shares`)."""
+
+    low_top_values: int = 50
+    low_top_share: float = 0.1
+    high_distinct_share: float = 0.5
+
+
+@dataclass(frozen=True)
 class MappingRequest:
     mapping_id: str
     candidates: tuple[dict[str, Any], ...] = ()
@@ -296,8 +306,7 @@ def measure_mappings(
     requests: Sequence[MappingRequest],
     *,
     edge_positions: Sequence[int] = (),
-    low_top_values: int = 50,
-    high_distinct_share: float = 0.5,
+    cardinality: Cardinality = Cardinality(),
 ) -> dict[str, Any]:
     """Each requested mapping run on `raws` through the step expressions the code generator
     writes, counted on its entity's rows. The raws at `edge_positions` are edge cases; the
@@ -337,14 +346,13 @@ def measure_mappings(
                 spec,
                 mapping,
                 column.domain,
-                low_top_values,
-                high_distinct_share,
+                cardinality,
             )
         except AnalysisException as exc:
             out[request.mapping_id] = {"error": _first_line(exc)}
             continue
         result["candidates"] = _measure_candidates(
-            rows, request.candidates, column.domain, low_top_values, high_distinct_share
+            rows, request.candidates, column.domain, cardinality
         )
         out[request.mapping_id] = result
     for rows in rows_by_entity.values():
@@ -358,8 +366,7 @@ def _measure_mapping(
     spec: MigrationSpec,
     mapping: Any,
     domain: ExpectedDomain | None,
-    low_top_values: int,
-    high_distinct_share: float,
+    cardinality: Cardinality,
 ) -> dict[str, Any]:
     plan = mapping_plan(spec, mapping)
     steps = rows
@@ -387,7 +394,7 @@ def _measure_mapping(
         F.count(F.when(F.col("_in") & F.col("_out").isNull(), 1)).alias("nulls_introduced"),
     ).first()
     assert counted is not None
-    facets = _facet_shares(measured, "_out", domain, low_top_values, high_distinct_share)
+    facets = _facet_shares(measured, "_out", domain, cardinality)
     grouped = measured.groupBy("_input_json", "_output_json", "_failed", "_edge").count()
     groups: list[dict[str, Any]] = []
     for kind, limit in (("_failed", POOL_FAILURES), ("_edge", POOL_EDGE), (None, POOL_FREQUENT)):
@@ -411,8 +418,7 @@ def _measure_candidates(
     rows: DataFrame,
     candidates: Sequence[dict[str, Any]],
     domain: ExpectedDomain | None,
-    low_top_values: int,
-    high_distinct_share: float,
+    cardinality: Cardinality,
 ) -> list[dict[str, Any]]:
     """Every candidate's outputs and facet shares; analysable ones run `CANDIDATE_CHUNK` at a
     time in one select."""
@@ -438,9 +444,7 @@ def _measure_candidates(
             outputs = executed.select(F.count(name)).first()
             assert outputs is not None
             results[n]["outputs"] = outputs[0]
-            results[n]["facets"] = _facet_shares(
-                executed, name, domain, low_top_values, high_distinct_share
-            )
+            results[n]["facets"] = _facet_shares(executed, name, domain, cardinality)
         executed.unpersist()
     return results
 
@@ -449,13 +453,14 @@ def _facet_shares(
     frame: DataFrame,
     name: str,
     domain: ExpectedDomain | None,
-    low_top_values: int,
-    high_distinct_share: float,
+    cardinality: Cardinality,
 ) -> dict[str, float]:
     """The share of the non-null values in `name` that fit each declared facet; empty when
     the domain declares none or there are no values. Cardinality: `unique` is distinct values
-    over values; `low` the share the `low_top_values` most frequent values cover; `high`
-    distinct over values relative to `high_distinct_share`, capped at 1."""
+    over values; `low` the share covered by the K most frequent values, K the smaller of
+    `low_top_values` and `low_top_share` of the values (so a small sample is not covered by
+    its own every value); `high` distinct over values relative to `high_distinct_share`,
+    capped at 1."""
     if domain is None or not domain.facets():
         return {}
     value = F.col(name)
@@ -486,9 +491,10 @@ def _facet_shares(
     if domain.cardinality == "unique":
         shares["cardinality"] = counted["distinct"] / n
     elif domain.cardinality == "high":
-        shares["cardinality"] = min(1.0, counted["distinct"] / n / high_distinct_share)
+        shares["cardinality"] = min(1.0, counted["distinct"] / n / cardinality.high_distinct_share)
     elif domain.cardinality == "low":
-        top = values.groupBy(value).count().orderBy(F.desc("count")).limit(low_top_values)
+        k = max(1, min(cardinality.low_top_values, math.ceil(n * cardinality.low_top_share)))
+        top = values.groupBy(value).count().orderBy(F.desc("count")).limit(k)
         covered = top.select(F.sum("count")).first()
         assert covered is not None
         shares["cardinality"] = (covered[0] or 0) / n
@@ -522,8 +528,7 @@ def main(argv: list[str] | None = None) -> None:
                 MigrationSpec.model_validate(spec["spec"]),
                 [MappingRequest(r["mapping_id"], tuple(r["candidates"])) for r in spec["requests"]],
                 edge_positions=spec["edge_positions"],
-                low_top_values=spec["low_top_values"],
-                high_distinct_share=spec["high_distinct_share"],
+                cardinality=Cardinality(**spec["cardinality"]),
             )
     finally:
         spark.stop()

@@ -46,7 +46,8 @@ scoring:
   signature_consistent_min: 0.98
   signature_contradicts_below: 0.80
   competitor_cap: 30
-  cardinality_low_top_values: 50      # `low` cardinality: share of outputs the top 50 values cover
+  cardinality_low_top_values: 50      # `low` cardinality: share of outputs the top values cover,
+  cardinality_low_top_share: 0.1      #   at most 50 values and at most 10% of the outputs
   cardinality_high_distinct_share: 0.5  # `high` cardinality: distinct/outputs, scored against 0.5
   transform_strong_min: 0.98
   transform_partial_min: 0.90

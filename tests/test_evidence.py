@@ -214,6 +214,7 @@ def test_value_consistent_candidates_whose_names_overlap_are_plausible(scoring):
     column = spec.design.entities[1].columns[2]
     signal, kept = evidence.competitors_signal(
         spec.mappings[0],
+        spec.design.entities[1],
         column,
         _measured(("@elem.qty", 50, 1.0), ("tags", 50, 0.5)),
         scoring,
@@ -227,6 +228,7 @@ def test_a_named_chosen_path_admits_only_overlapping_or_listed_competitors(scori
     column = spec.design.entities[1].columns[2]
     signal, kept = evidence.competitors_signal(
         spec.mappings[0],
+        spec.design.entities[1],
         column,
         _measured(("order_id", 50, 1.0), ("tags", 50, 1.0), ("`Meta`", 40, 1.0)),
         scoring,
@@ -234,7 +236,9 @@ def test_a_named_chosen_path_admits_only_overlapping_or_listed_competitors(scori
     assert [c.plausible for c in kept] == [True, False, False]
     assert "alternative" in kept[0].why
     assert signal.level == "one"
-    none, _ = evidence.competitors_signal(spec.mappings[0], column, [], scoring)
+    none, _ = evidence.competitors_signal(
+        spec.mappings[0], spec.design.entities[1], column, [], scoring
+    )
     assert (none.state, none.level, none.points) == ("positive", "none", 15)
 
 
@@ -242,7 +246,11 @@ def test_several_plausible_competitors_earn_nothing(scoring):
     spec = _spec(path="`Meta`")
     column = spec.design.entities[1].columns[2]
     signal, _ = evidence.competitors_signal(
-        spec.mappings[0], column, _measured(("tags", 40, 1.0), ("order_id", 40, 1.0)), scoring
+        spec.mappings[0],
+        spec.design.entities[1],
+        column,
+        _measured(("tags", 40, 1.0), ("order_id", 40, 1.0)),
+        scoring,
     )
     assert (signal.state, signal.level, signal.points) == ("negative", "several", 0)
 
@@ -251,7 +259,9 @@ def test_competitors_are_not_assessed_when_a_candidate_did_not_run(scoring):
     spec = _spec()
     column = spec.design.entities[1].columns[2]
     measured = [*_measured(("tags", 40, 1.0)), {"path": "order_id", "error": "boom"}]
-    signal, _ = evidence.competitors_signal(spec.mappings[0], column, measured, scoring)
+    signal, _ = evidence.competitors_signal(
+        spec.mappings[0], spec.design.entities[1], column, measured, scoring
+    )
     assert signal.state == "not_assessed" and "order_id" in signal.detail
 
 
@@ -296,3 +306,17 @@ def test_pairs_merge_a_value_seen_in_the_design_sample_and_as_an_edge(scoring):
         (("a",), "edge", 4),
         (("b",), "frequent", 1),
     ]
+
+
+def test_the_entitys_own_name_never_counts_as_overlap(scoring):
+    """order_item.qty described as "the quantity of this order item": `order_id` shares
+    "order" with the entity, which tells no column of it apart."""
+    spec = _spec()
+    data = spec.model_dump(mode="json")
+    data["design"]["entities"][1]["columns"][2]["description"] = "quantity of the order item"
+    spec = MigrationSpec.model_validate(data)
+    entity = spec.design.entities[1]
+    signal, kept = evidence.competitors_signal(
+        spec.mappings[0], entity, entity.columns[2], _measured(("order_id", 40, 1.0)), scoring
+    )
+    assert kept[0].plausible is False and signal.level == "none"
