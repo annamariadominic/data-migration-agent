@@ -41,17 +41,28 @@ def readiness_findings(
     contract: SourceContract,
     source_id: str,
     baseline: SourceContract | None = None,
+    baseline_batch: Batch | None = None,
 ) -> list[str]:
     """Every reason `spec` cannot run on `batch`; empty when it can.
 
     For a drift run `baseline` is the contract the spec is pinned to, which its code is
     generated from: the spec is checked against it, and the batch's own `contract` only for
     agreeing with the batch. What the batch's drift does to each table is the drift report's
-    to say (ADR-0019)."""
+    to say (ADR-0019). The pinned contract is checked against its own batch's manifest and
+    fingerprint as the batch's contract is: the code is generated from it."""
     pinned = baseline or contract
     types = ContractTypes(pinned.fields)
+    baseline_findings = []
+    if baseline is not None:
+        if baseline_batch is None:
+            baseline_findings.append(f"the pinned contract's batch {baseline.batch_id} is missing")
+        else:
+            baseline_findings = [
+                f"the pinned contract: {f}" for f in _contract_findings(baseline_batch, baseline)
+            ]
     return (
         _contract_findings(batch, contract)
+        + baseline_findings
         + _pinning_findings(spec, pinned, source_id)
         + _design_findings(spec, types)
         + _mapping_findings(spec, types)

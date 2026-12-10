@@ -76,6 +76,7 @@ class RunSummary(_Model):
     duration_seconds: float | None = None
     error: str | None = None  # why a run failed outside its report: no or untrusted report,
     # a timeout, or a package that could not be generated
+    drift_report_sha256: str | None = None  # a drift run's: its run folder's drift_report.json
 
 
 class RuleResult(_Model):

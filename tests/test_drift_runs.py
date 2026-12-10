@@ -4,11 +4,12 @@ contract, and the refusal of an incompatible batch."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
 from dma.service import SpecNotReady, Upload
-from dma.service.drift import parse_schema
+from dma.service.drift import parse_schema, spec_sha256
 from dma.service.models import ContractField, DriftReport, PathChange, SourceContract
 
 pytestmark = pytest.mark.unit
@@ -244,12 +245,130 @@ def test_a_drift_run_reuses_the_code_with_blocked_tables_and_its_own_parse_schem
 
 
 @uses_flat_contracts
-def test_a_drift_run_uses_the_latest_approved_spec(service):
+def test_a_drift_run_is_assessed_against_exactly_the_spec_it_runs(service, fake_runs):
     migration_id, first = _approved(service)
-    service.use_dev_spec(migration_id, first)  # v2, also approved and pinned to the same batch
+    v2 = service.use_dev_spec(migration_id, first)  # also approved, pinned to the same batch
     batch_id = _batch(service, migration_id, [{**r, "loyalty_tier": "gold"} for r in BUSINESSES])
+    stored = service.workspace.read_drift_report(migration_id, batch_id)
 
-    assert service.check_readiness(migration_id, batch_id, spec_version=1) == [
-        f"drift is measured against the latest approved spec v2, not v1; run v2 on batch {batch_id}"
-    ]
+    assert service.check_readiness(migration_id, batch_id, spec_version=1) == []
+    run = service.run_pipeline(migration_id, batch_id, spec_version=1)
+
+    used = service.get_run_drift_report(migration_id, run.run_id)
+    v1 = service.get_spec(migration_id, 1)
+    assert used is not None and used.spec_version == 1
+    assert used.spec_sha256 == spec_sha256(v1) != spec_sha256(v2)
+    # the batch's own report stays the latest approved spec's
+    assert service.workspace.read_drift_report(migration_id, batch_id) == stored
+    assert service.get_drift_report(migration_id, batch_id).spec_version == 2  # type: ignore[union-attr]
+
+
+@uses_flat_contracts
+def test_a_stored_report_for_another_spec_is_not_used_for_the_run(service):
+    migration_id, _ = _approved(service)
+    batch_id = _batch(service, migration_id, [{**r, "loyalty_tier": "gold"} for r in BUSINESSES])
+    # a stale report on disk: same spec version, but made from another spec and verdict
+    stored = service.workspace.read_drift_report(migration_id, batch_id)
+    assert stored is not None
+    service.workspace.write_drift_report(
+        migration_id,
+        batch_id,
+        {**stored, "spec_sha256": "0" * 64, "verdict": "incompatible", "reasons": ["stale"]},
+    )
+
     assert service.check_readiness(migration_id, batch_id) == []
+    report = service.get_drift_report(migration_id, batch_id)
+    assert report is not None and report.verdict == "compatible"
+
+
+def test_provenance_findings_name_every_mismatch():
+    from dma.service.core import _provenance_findings
+    from dma.spec.models import MigrationSpec
+
+    spec = MigrationSpec.from_json(
+        (Path(__file__).parents[1] / "examples/specs/business_categories_dev.json").read_bytes()
+    )
+    spec = spec.model_copy(update={"source": spec.source.model_copy(update={"contract_id": "c1"})})
+    baseline = _contract("c1", {}).model_copy(
+        update={"schema_fingerprint": spec.source.schema_fingerprint}
+    )
+    report = _report().model_copy(
+        update={
+            "baseline_fingerprint": spec.source.schema_fingerprint,
+            "spec_sha256": spec_sha256(spec),
+        }
+    )
+    contract = _contract("c2", {})
+    assert _provenance_findings(report, spec, baseline, contract, "c2") == []
+    other = report.model_copy(update={"spec_sha256": "x", "schema_fingerprint": "y"})
+    findings = _provenance_findings(other, spec, baseline, contract, "c2")
+    assert [f.split(" is ")[0] for f in findings] == [
+        "the drift report's spec",
+        "the drift report's batch contract",
+    ]
+
+
+@uses_flat_contracts
+def test_an_identical_schema_batch_is_still_assessed_for_parse_failures(service):
+    migration_id, first = _approved(service)
+    good = _lines(*BUSINESSES[:2])
+    bad = b"{not json\n" * 3
+    batch = service.register_uploads(migration_id, [Upload(name="c.jsonl", data=good + bad)])
+    contract = service.get_contract(migration_id, batch.batch_id)
+    baseline = service.get_contract(migration_id, first)
+    assert contract.schema_fingerprint == baseline.schema_fingerprint  # no schema drift
+
+    findings = service.check_readiness(migration_id, batch.batch_id)
+    assert findings == [
+        f"batch {batch.batch_id} is incompatible with spec v1: 60% of the records failed to "
+        "parse (more than 50%)"
+    ]
+    with pytest.raises(SpecNotReady, match="failed to parse"):
+        service.run_pipeline(migration_id, batch.batch_id)
+    assert service.list_runs(migration_id) == []
+
+
+@uses_flat_contracts
+def test_an_identical_schema_batch_runs_as_a_drift_run_with_its_report_kept(service, fake_runs):
+    migration_id, first = _approved(service)
+    batch_id = _batch(service, migration_id, BUSINESSES[:3])
+    assert (
+        service.get_contract(migration_id, batch_id).schema_fingerprint
+        == service.get_contract(migration_id, first).schema_fingerprint
+    )
+
+    run = service.run_pipeline(migration_id, batch_id)
+
+    used = service.get_run_drift_report(migration_id, run.run_id)
+    assert used is not None and used.verdict == "compatible" and used.changes == ()
+    assert run.drift_report_sha256 is not None
+
+
+@uses_flat_contracts
+def test_a_tampered_pinned_contract_is_refused(service):
+    migration_id, first = _approved(service)
+    batch_id = _batch(service, migration_id, [{**r, "loyalty_tier": "gold"} for r in BUSINESSES])
+    path = service.workspace.batch_dir(migration_id, first) / "contract.json"
+    data = json.loads(path.read_text())
+    data["parseable_records"] += 1  # no longer agrees with its manifest
+    data["fields"] = [f for f in data["fields"] if f["path"] != "city"]  # nor its fingerprint
+    path.write_text(json.dumps(data))
+
+    findings = service.check_readiness(migration_id, batch_id)
+    pinned = [f for f in findings if f.startswith("the pinned contract: ")]
+    assert any("manifest's record count" in f for f in pinned)
+    assert any("does not match its fields" in f for f in pinned)
+
+
+@uses_flat_contracts
+def test_a_drift_run_keeps_the_exact_report_it_used(service, fake_runs):
+    migration_id, _ = _approved(service)
+    batch_id = _batch(service, migration_id, [{**r, "loyalty_tier": "gold"} for r in BUSINESSES])
+    run = service.run_pipeline(migration_id, batch_id)
+    kept = service.workspace.run_dir(migration_id, run.run_id) / "drift_report.json"
+    assert service.get_run_drift_report(migration_id, run.run_id) == service.get_drift_report(
+        migration_id, batch_id
+    )
+
+    kept.write_text(kept.read_text().replace('"compatible"', '"requires_remap"'))
+    assert service.get_run_drift_report(migration_id, run.run_id) is None  # hash no longer holds

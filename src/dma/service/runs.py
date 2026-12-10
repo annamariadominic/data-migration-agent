@@ -10,6 +10,7 @@ Every path the run writes resolves inside that folder.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import secrets
@@ -30,11 +31,19 @@ from dma.codegen import (
     write_package,
 )
 from dma.service import batches
-from dma.service.models import Batch, Migration, RunReport, RunSummary, SourceContract
+from dma.service.models import (
+    Batch,
+    DriftReport,
+    Migration,
+    RunReport,
+    RunSummary,
+    SourceContract,
+)
 from dma.spec.models import MigrationSpec
 from dma.workspace import LANDING_DIR, LANDING_FILE, Workspace, write_json
 
 GENERATED = "generated"
+DRIFT_REPORT = "drift_report.json"  # a drift run's report, as the run used it
 TIMEOUT_SECONDS = 60 * 60  # a run that hangs fails instead of holding the UI forever
 RunStatus = Literal["published", "partially_published", "failed"]
 # mirrors EXIT_CODES in the generated reconcile.py, which cannot import the app (ADR-0010)
@@ -55,13 +64,22 @@ def execute(
     *,
     blocked_tables: dict[str, str] | None = None,
     drift_parse_schema: dict | None = None,
+    drift_report: DriftReport | None = None,
 ) -> RunSummary:
     """Run `spec` on `batch` and return the recorded run; a failed run is recorded, not raised.
 
     The code is generated from `contract`, the one the spec is pinned to. A drift run passes
-    the tables its drift blocks and its own parse schema; neither changes the code."""
+    the tables its drift blocks and its own parse schema; neither changes the code. Its drift
+    report is kept as the run folder's `drift_report.json`, the batch's own may change later."""
     started = datetime.now(UTC)
     run_id, run_dir = _new_run_dir(workspace, migration.migration_id, started)
+    drift_sha = None
+    if drift_report is not None:
+        drift_bytes = (
+            json.dumps(drift_report.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
+        ).encode()
+        (run_dir / DRIFT_REPORT).write_bytes(drift_bytes)
+        drift_sha = hashlib.sha256(drift_bytes).hexdigest()
 
     files: dict[str, bytes] = {}
     clock = time.monotonic()
@@ -132,6 +150,7 @@ def execute(
         finished_at=datetime.now(UTC),
         duration_seconds=duration,
         error=error,
+        drift_report_sha256=drift_sha,
     )
     write_json(run_dir / "run.json", summary.model_dump(mode="json"))
     return summary
