@@ -15,7 +15,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Iterable
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import Field, JsonValue, model_validator
 
@@ -238,6 +238,21 @@ class Mapping(StrictModel):
     """A suggested change when a confident mapping fails on a small, patterned subset of the
     data (an empty string, a sentinel, another date format). The score is not lowered."""
     review: Review = Review()
+    invalid: str | None = None
+    """Why spec validity blocks the mapping, kept apart from its review status: a person may
+    reject a blocked mapping, but no review action makes it executable."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _blocked_is_invalid(cls, data: Any) -> Any:
+        if not isinstance(data, dict) or data.get("invalid") is not None:
+            return data
+        review = data.get("review")
+        if isinstance(review, Review):
+            review = review.model_dump()
+        if isinstance(review, dict) and review.get("status") == "blocked":
+            return {**data, "invalid": review.get("note") or "blocked by spec validity"}
+        return data
 
     @property
     def coverage(self) -> int | None:
@@ -350,9 +365,11 @@ EXECUTABLE_REVIEW_STATUSES: frozenset[ReviewStatus] = frozenset(
 def eligible_to_execute(spec: MigrationSpec, mapping: Mapping) -> bool:
     """The one rule for whether a mapping runs (ADR-0006): a supported mapping with an
     executable review status AND final approval of the spec version holding it. There is no
-    other path to execution; an unsupported mapping has nothing to run, whatever its review."""
+    other path to execution; an unsupported mapping has nothing to run and one spec validity
+    blocked never runs, whatever its review."""
     return (
         mapping.unsupported is None
+        and mapping.invalid is None
         and mapping.review.status in EXECUTABLE_REVIEW_STATUSES
         and spec.status == "approved"
     )

@@ -33,11 +33,13 @@ from dma.service import (
     evidence,
     jobs,
     objectives,
+    review,
     routing,
     runs,
 )
 from dma.service.drift import RULES_VERSION, drift_report, parse_schema, spec_sha256
 from dma.service.errors import (
+    ApprovalsLogDamaged,
     BatchNotFound,
     DesignDecisionRefused,
     DesignFailed,
@@ -49,8 +51,10 @@ from dma.service.errors import (
     MigrationNotFound,
     ObjectiveFramingFailed,
     ObjectiveNotFound,
+    ReviewRefused,
     RunNotFound,
     ServiceError,
+    SpecConflict,
     SpecNotFound,
     SpecNotReady,
 )
@@ -80,7 +84,8 @@ from dma.spec.design import (
 from dma.spec.evidence import EVIDENCE_ALGORITHMS, EvidenceProvenance
 from dma.spec.models import MigrationSpec, Source, TargetDesign
 from dma.spec.objective import MigrationObjective, ObjectiveDraft
-from dma.workspace import Workspace
+from dma.spec.review import ApprovalEntry, ReviewAction
+from dma.workspace import ApprovalsLogCorrupt, Workspace
 
 
 def slugify(name: str, max_length: int = 40) -> str:
@@ -936,6 +941,7 @@ class Service:
         state = self.require_ready_design(migration_id, design_version)
         record = state.record
         batch_id = record.generation.batch_id
+        base = self._spec_writable(migration_id)  # fail before the LLM calls, re-checked after
         contract, profile = self._pinned_inputs(migration_id, state)
         client = self._llm(migration_id)
         inputs = [
@@ -953,11 +959,10 @@ class Service:
             )
         except (LLMError, *PROVIDER_ERRORS) as exc:
             raise MappingFailed(f"mapping (L4) failed: {exc}") from exc
-        versions = self.workspace.list_spec_versions(migration_id)
         migration = self.get_migration(migration_id)
         spec = agent_spec.build_spec(
-            spec_version=(versions[-1] + 1) if versions else 1,
-            parent_version=versions[-1] if versions else None,
+            spec_version=(base or 0) + 1,
+            parent_version=base,
             source=Source(
                 source_id=migration.source_id,
                 record_format="jsonl",
@@ -989,8 +994,31 @@ class Service:
             self.settings.config.scoring,
             contract.fields,
         )
-        self.workspace.write_spec(migration_id, spec.spec_version, spec.to_json())
+        with self.workspace.lock_guard(migration_id):  # held only for the check and the write
+            if self._spec_writable(migration_id) != base:
+                raise SpecConflict(
+                    "another spec version was written while this design was being mapped; "
+                    "map it again on the latest version"
+                )
+            self.workspace.write_spec(migration_id, spec.spec_version, spec.to_json())
         return spec
+
+    def _spec_writable(self, migration_id: str) -> int | None:
+        """The latest spec version (None for none), when a new version may follow it: never
+        while it has review actions no version has saved, which a new version would strand."""
+        specs = self.list_specs(migration_id)
+        if not specs:
+            return None
+        latest = specs[-1]
+        unsaved = review.pending(
+            latest, self.list_approvals(migration_id), review.committed_ids(specs)
+        )
+        if unsaved:
+            raise SpecConflict(
+                f"spec v{latest.spec_version:03d} has {len(unsaved)} review action(s) not saved "
+                "yet: Save review (or decide them) before a new spec version is written"
+            )
+        return latest.spec_version
 
     def _gather_evidence(
         self,
@@ -1184,6 +1212,301 @@ class Service:
         params = {"migration_id": migration_id, "design_version": state.record.design_version}
         return self.start_job(migration_id, "map_design", params)
 
+    # --- review (T22, ADR-0017) --------------------------------------------------------------
+
+    def list_approvals(self, migration_id: str) -> list[ApprovalEntry]:
+        """The approvals log; ApprovalsLogDamaged when it is damaged beyond a crash's last
+        half line, or holds an entry that is not a review action."""
+        self._require(migration_id)
+        try:
+            return [
+                ApprovalEntry.model_validate(r) for r in self.workspace.read_approvals(migration_id)
+            ]
+        except (ApprovalsLogCorrupt, ValueError) as exc:
+            raise ApprovalsLogDamaged(f"the approvals log is damaged: {exc}") from None
+
+    def review_state(self, migration_id: str) -> review.ReviewState:
+        """The latest spec version, its pending review actions, the preview they give, the
+        review queue and why final approval would be refused now. The versions and the log
+        are read together under the migration's guard, so they are one consistent snapshot;
+        the slower checks run after it is released."""
+        with self.workspace.lock_guard(migration_id):
+            spec, unsaved, preview = self._pending_review(migration_id)
+        objective = self._spec_objective(migration_id, spec)
+        return review.ReviewState(
+            spec=spec,
+            pending=unsaved,
+            preview=preview,
+            queue=tuple(routing.review_queue(preview, objective, self.settings.config.scoring)),
+            final_approval_findings=tuple(self._final_findings(migration_id, spec, unsaved)),
+        )
+
+    def _pending_review(
+        self, migration_id: str
+    ) -> tuple[MigrationSpec, tuple[ApprovalEntry, ...], MigrationSpec]:
+        """The latest spec version, its pending review actions and the preview they give."""
+        specs = self.list_specs(migration_id)
+        if not specs:
+            raise SpecNotFound(f"migration {migration_id!r} has no spec yet")
+        spec = specs[-1]
+        unsaved = review.pending(
+            spec, self.list_approvals(migration_id), review.committed_ids(specs)
+        )
+        return spec, unsaved, spec.model_copy(update={"mappings": review.apply(spec, unsaved)})
+
+    @staticmethod
+    def _require_revision(
+        spec: MigrationSpec,
+        unsaved: Sequence[ApprovalEntry],
+        expected: str,
+        *,
+        whole: bool,
+    ) -> None:
+        """Refuse an operation on a review state the reviewer did not see: another spec
+        version, or (for operations on the whole review: approving every provisional mapping,
+        Save review, final approval) other pending actions."""
+        try:
+            version, count = review.parse_revision(expected)
+        except ValueError as exc:
+            raise ReviewRefused(str(exc)) from None
+        current = review.revision(spec, unsaved)
+        if version != spec.spec_version or (whole and count != len(unsaved)):
+            raise ReviewRefused(
+                f"stale review: it was made on revision {expected}, but the spec is now at "
+                f"revision {current}; reload the review and decide again"
+            )
+
+    def approve_mappings(
+        self,
+        migration_id: str,
+        mapping_ids: Sequence[str],
+        *,
+        who: str,
+        expected: str,
+        note: str | None = None,
+    ) -> ApprovalEntry:
+        """Record approval of mappings of the latest spec version, as of the review
+        revision `expected`; Save review commits it."""
+        return self._record_action(migration_id, "approve", mapping_ids, who, note, expected)
+
+    def reject_mappings(
+        self,
+        migration_id: str,
+        mapping_ids: Sequence[str],
+        *,
+        who: str,
+        expected: str,
+        note: str | None = None,
+    ) -> ApprovalEntry:
+        """Record rejection of mappings: once saved, they never run and their columns are
+        null."""
+        return self._record_action(migration_id, "reject", mapping_ids, who, note, expected)
+
+    def approve_all_provisional(
+        self, migration_id: str, *, who: str, expected: str, note: str | None = None
+    ) -> ApprovalEntry:
+        """Record approval of every mapping provisionally accepted in the pending preview the
+        reviewer saw (revision `expected`, pending actions included)."""
+        with self.workspace.lock_guard(migration_id):
+            spec, unsaved, preview = self._pending_review(migration_id)
+            self._require_revision(spec, unsaved, expected, whole=True)
+            ids = [
+                m.mapping_id
+                for m in preview.mappings
+                if m.review.status == "provisionally_accepted" and m.invalid is None
+            ]
+            if not ids:
+                raise ReviewRefused(
+                    f"spec v{spec.spec_version:03d} has no provisionally accepted mapping "
+                    "left to approve"
+                )
+            return self._record_action_guarded(
+                migration_id, "approve_all_provisional", ids, who, note
+            )
+
+    def _record_action(
+        self,
+        migration_id: str,
+        action: ReviewAction,
+        mapping_ids: Sequence[str],
+        who: str,
+        note: str | None,
+        expected: str,
+    ) -> ApprovalEntry:
+        """Log one review action on the latest spec version. Under the migration's guard, so
+        a Save review or final approval never writes a version between the check and the
+        append (an action logged on a superseded version would never be committed)."""
+        with self.workspace.lock_guard(migration_id):
+            spec, unsaved, _ = self._pending_review(migration_id)
+            self._require_revision(spec, unsaved, expected, whole=False)
+            return self._record_action_guarded(migration_id, action, mapping_ids, who, note)
+
+    def _record_action_guarded(
+        self,
+        migration_id: str,
+        action: ReviewAction,
+        mapping_ids: Sequence[str],
+        who: str,
+        note: str | None,
+    ) -> ApprovalEntry:
+        spec = self.get_spec(migration_id)
+        if spec.status == "approved":
+            raise ReviewRefused(
+                f"spec v{spec.spec_version:03d} is approved; review actions apply to a draft"
+            )
+        if not mapping_ids:
+            raise ReviewRefused("name at least one mapping")
+        if len(set(mapping_ids)) != len(mapping_ids):
+            raise ReviewRefused("name each mapping once")
+        by_id = {m.mapping_id: m for m in spec.mappings}
+        unknown = [i for i in mapping_ids if i not in by_id]
+        if unknown:
+            raise ReviewRefused(
+                f"spec v{spec.spec_version:03d} has no mapping {', '.join(unknown)}"
+            )
+        if action != "reject":
+            blocked = [i for i in mapping_ids if by_id[i].invalid is not None]
+            if blocked:
+                raise ReviewRefused(
+                    f"{', '.join(blocked)} is blocked by spec validity and cannot be approved, "
+                    "whatever its review status; reject it, or fix it in an edited mapping"
+                )
+        return self._log_approval(migration_id, spec, action, tuple(mapping_ids), who, note)
+
+    def _log_approval(
+        self,
+        migration_id: str,
+        spec: MigrationSpec,
+        action: ReviewAction,
+        mapping_ids: tuple[str, ...],
+        who: str,
+        note: str | None,
+    ) -> ApprovalEntry:
+        def make(n: int) -> dict:
+            return ApprovalEntry(
+                approval_id=f"a-{n:04d}",
+                spec_version=spec.spec_version,
+                action=action,
+                mapping_ids=mapping_ids,
+                who=who,
+                note=(note or "").strip() or None,
+                at=datetime.now(UTC),
+            ).model_dump(mode="json")
+
+        return ApprovalEntry.model_validate(self.workspace.append_approval(migration_id, make))
+
+    def save_review(self, migration_id: str, *, who: str, expected: str) -> MigrationSpec:
+        """Commit the pending review actions the reviewer saw (revision `expected`) as one new
+        spec version (`in_review`) whose change log lists their approval ids and who saved
+        them. Refused when nothing is pending or the review moved on."""
+        with self.workspace.lock_guard(migration_id):
+            spec, unsaved, _ = self._pending_review(migration_id)
+            self._require_revision(spec, unsaved, expected, whole=True)
+            if not unsaved:
+                raise ReviewRefused(
+                    f"nothing to save: spec v{spec.spec_version:03d} has no pending review action"
+                )
+            contract = self.get_contract(migration_id, spec.source.contract_id)
+            saved = review.saved_version(
+                spec,
+                unsaved,
+                contract.fields,
+                self._next_spec_version(migration_id),
+                who=who,
+                base=review.mapped_design(self.list_specs(migration_id), spec),
+            )
+            self.workspace.write_spec(migration_id, saved.spec_version, saved.to_json())
+            return saved
+
+    def approve_spec(
+        self, migration_id: str, *, who: str, expected: str, note: str | None = None
+    ) -> MigrationSpec:
+        """Final approval of the latest spec version, as the reviewer saw it (revision
+        `expected`): its own approvals-log entry, then the `approved` version. Refused
+        (ReviewRefused, every reason) while a review action is unsaved, a mapping needs
+        review, a required column has no executable mapping, or the spec fails validation.
+
+        Idempotent and crash-safe: asked again for a version already approved, it returns
+        that approval; a final-approval entry a crash left without its version is completed,
+        never logged twice."""
+        with self.workspace.lock_guard(migration_id):
+            spec, unsaved, _ = self._pending_review(migration_id)
+            version, _ = self._parse(expected)
+            if spec.status == "approved" and spec.parent_version == version:
+                return spec  # already done: a retry, or a second click
+            self._require_revision(spec, unsaved, expected, whole=True)
+            orphan = self._uncommitted_final_approval(migration_id, spec)
+            if orphan is None:
+                findings = self._final_findings(migration_id, spec, unsaved)
+                if findings:
+                    raise ReviewRefused(
+                        "final approval refused:\n" + "\n".join(f"  - {f}" for f in findings)
+                    )
+                orphan = self._log_approval(migration_id, spec, "final_approval", (), who, note)
+            approved = review.approved_version(spec, orphan, self._next_spec_version(migration_id))
+            self.workspace.write_spec(migration_id, approved.spec_version, approved.to_json())
+            return approved
+
+    @staticmethod
+    def _parse(expected: str) -> tuple[int, int]:
+        try:
+            return review.parse_revision(expected)
+        except ValueError as exc:
+            raise ReviewRefused(str(exc)) from None
+
+    def _uncommitted_final_approval(
+        self, migration_id: str, spec: MigrationSpec
+    ) -> ApprovalEntry | None:
+        """A final approval logged on `spec` whose approved version was never written (the
+        process stopped between the two): it was granted, so it is completed, not redone."""
+        committed = review.committed_ids(self.list_specs(migration_id))
+        for entry in reversed(self.list_approvals(migration_id)):
+            if (
+                entry.action == "final_approval"
+                and entry.spec_version == spec.spec_version
+                and entry.approval_id not in committed
+            ):
+                return entry
+        return None
+
+    def _final_findings(
+        self, migration_id: str, spec: MigrationSpec, unsaved: Sequence[ApprovalEntry]
+    ) -> list[str]:
+        """Every reason final approval is refused: the review's own preconditions (in the
+        configured review mode), then validation (readiness on the pinned batch as if
+        approved, and a compiling package). A check that cannot run is itself a reason."""
+        findings = review.approval_findings(spec, unsaved, self.settings.config.review_mode)
+        try:
+            approved = MigrationSpec.model_validate({**spec.model_dump(), "status": "approved"})
+            migration = self.get_migration(migration_id)
+            batch = batches.load(self.workspace, migration_id, spec.source.contract_id)
+            contract = batches.load_contract(self.workspace, migration_id, batch.batch_id)
+        except (ServiceError, ValueError) as exc:
+            return [*findings, f"the spec cannot be validated against its batch: {exc}"]
+        try:
+            findings += readiness_findings(
+                approved, batch=batch, contract=contract, source_id=migration.source_id
+            )
+        except Exception as exc:  # a validation error is a finding, never a crash
+            findings.append(f"readiness could not be checked: {type(exc).__name__}: {exc}")
+        try:
+            findings += [
+                f"the generated package does not compile: {p}"
+                for p in agent_spec.package_findings(approved, contract.spark_schema)
+            ]
+        except Exception as exc:
+            findings.append(f"the package could not be generated: {type(exc).__name__}: {exc}")
+        return list(dict.fromkeys(findings))
+
+    def _spec_objective(self, migration_id: str, spec: MigrationSpec) -> MigrationObjective | None:
+        if spec.objective_ref is None:
+            return None
+        return self.get_objective(migration_id, spec.objective_ref)
+
+    def _next_spec_version(self, migration_id: str) -> int:
+        versions = self.workspace.list_spec_versions(migration_id)
+        return (versions[-1] + 1) if versions else 1
+
     # --- specs ----------------------------------------------------------------------------------
 
     def list_specs(self, migration_id: str) -> list[MigrationSpec]:
@@ -1210,7 +1533,9 @@ class Service:
 
     def use_dev_spec(self, migration_id: str, batch_id: str) -> MigrationSpec:
         """Save the hand-written development spec as the migration's next spec version, pinned
-        to `batch_id`'s source contract (its source id, contract id and fingerprint)."""
+        to `batch_id`'s source contract (its source id, contract id and fingerprint). For a
+        migration without agent specs only: it comes approved, so it would otherwise bypass
+        the agent review workflow."""
         migration = self.get_migration(migration_id)
         contract = batches.load_contract(self.workspace, migration_id, batch_id)
         path = self.settings.config.dev_spec
@@ -1218,21 +1543,28 @@ class Service:
             spec = MigrationSpec.from_json(path.read_bytes())
         except (OSError, ValueError) as exc:
             raise InvalidSpec(f"cannot use the development spec {path}: {exc}") from None
-        versions = self.workspace.list_spec_versions(migration_id)
-        spec = spec.model_copy(
-            update={
-                "spec_version": (versions[-1] + 1) if versions else 1,
-                "parent_version": versions[-1] if versions else None,
-                "source": Source(
-                    source_id=migration.source_id,
-                    record_format="jsonl",
-                    contract_id=batch_id,
-                    schema_fingerprint=contract.schema_fingerprint,
-                ),
-            }
-        )
-        spec = MigrationSpec.model_validate(spec.model_dump())  # re-run the model checks
-        self.workspace.write_spec(migration_id, spec.spec_version, spec.to_json())
+        with self.workspace.lock_guard(migration_id):
+            specs = self.list_specs(migration_id)
+            if any(s.origin == "agent" for s in specs):
+                raise SpecConflict(
+                    "this migration's specs come from the agent and go through its review; "
+                    "the hand-written development spec is for migrations without one"
+                )
+            latest = specs[-1].spec_version if specs else None
+            spec = spec.model_copy(
+                update={
+                    "spec_version": (latest or 0) + 1,
+                    "parent_version": latest,
+                    "source": Source(
+                        source_id=migration.source_id,
+                        record_format="jsonl",
+                        contract_id=batch_id,
+                        schema_fingerprint=contract.schema_fingerprint,
+                    ),
+                }
+            )
+            spec = MigrationSpec.model_validate(spec.model_dump())  # re-run the model checks
+            self.workspace.write_spec(migration_id, spec.spec_version, spec.to_json())
         return spec
 
     def check_readiness(

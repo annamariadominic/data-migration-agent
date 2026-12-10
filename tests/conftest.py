@@ -266,13 +266,14 @@ def designed_migration(config_path, monkeypatch):
     from dma.config import Settings, load_config
     from dma.llm import ScriptedTransport
     from dma.service import Service, Upload
+    from dma.spec.fingerprint import schema_fingerprint
 
     def infer(landing, out, batch_id):
         contract = {
             "batch_id": batch_id,
             "spark_schema": {"type": "struct", "fields": []},
             "fields": [{"path": f.path, "type": f.type, "all_null": f.all_null} for f in FIELDS],
-            "schema_fingerprint": "f" * 16,
+            "schema_fingerprint": schema_fingerprint((f.path, f.type, f.all_null) for f in FIELDS),
             "parseable_records": 1,
             "parse_error_records": 0,
         }

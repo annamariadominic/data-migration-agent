@@ -35,6 +35,7 @@ from dma.spec.models import (
     SourceDisposition,
     TargetDesign,
 )
+from dma.spec.objective import key_columns
 from dma.spec.paths import Segment, SpecPath, from_record_root
 
 _CONTAINERS = ("struct", "array")
@@ -125,9 +126,16 @@ def generated_rules(design: TargetDesign) -> tuple[QualityRule, ...]:
 
 def proposes_coverage(mapping: Mapping) -> bool:
     """Whether a mapping counts as reading its source paths: a supported mapping that spec
-    validity did not block. This is proposed coverage, what the draft would read once
-    approved; what a run actually read is measured by the run itself."""
-    return mapping.unsupported is None and mapping.review.status != "blocked"
+    validity did not block and review did not reject. This is proposed coverage, what the
+    draft would read once approved; what a run actually read is measured by the run itself."""
+    return (
+        mapping.unsupported is None
+        and mapping.invalid is None
+        and mapping.review.status not in ("blocked", "rejected")
+    )
+
+
+REJECTED_IN_REVIEW = "rejected_in_review"
 
 
 def spec_dispositions(
@@ -139,11 +147,12 @@ def spec_dispositions(
     """Every source leaf is read or covered by exactly one disposition, with a reason.
 
     A leaf is read when a mapping that `proposes_coverage` reads it or a path above it, or
-    when it is the string a pre-transform turns into an exploded entity's rows. Blocked and
-    unsupported mappings read nothing. The design's dispositions are kept where nothing reads
-    under them; one on a path that is read, or under one, is dropped; one on a container
-    some of whose leaves are read is replaced by a disposition per leaf still unread, with the
-    same status and reason. Every leaf left over is `unmapped`."""
+    when it is the string a pre-transform turns into an exploded entity's rows. Blocked,
+    unsupported and rejected mappings read nothing; a leaf only a rejected mapping read is
+    `excluded` with reason `rejected_in_review` (ADR-0017). The design's dispositions are kept
+    where nothing reads under them; one on a path that is read, or under one, is dropped; one on
+    a container some of whose leaves are read is replaced by a disposition per leaf still
+    unread, with the same status and reason. Every leaf left over is `unmapped`."""
     kinds: dict[tuple[Segment, ...], str] = {}
     for f in fields:
         try:
@@ -154,6 +163,7 @@ def spec_dispositions(
     entities = {e.name: e for e in design.entities}
     read: set[tuple[Segment, ...]] = set()
     blocked: set[tuple[Segment, ...]] = set()
+    rejected: set[tuple[Segment, ...]] = set()
     for entity in design.entities:
         source = entity.row_source
         if isinstance(source, ExplodeRowSource) and source.pre_transform is not None:
@@ -162,7 +172,12 @@ def spec_dispositions(
         entity = entities[mapping.target.split(".")[0]]
         source = entity.row_source
         explode = source.path if isinstance(source, ExplodeRowSource) else None
-        into = read if proposes_coverage(mapping) else blocked
+        if proposes_coverage(mapping):
+            into = read
+        elif mapping.review.status == "rejected" and mapping.unsupported is None:
+            into = rejected
+        else:
+            into = blocked
         for path in mapping.source_paths:
             into.add(from_record_root(path, explode).segments)
 
@@ -195,6 +210,13 @@ def spec_dispositions(
     added = []
     for segments in leaves:
         if is_read(segments) or any(segments[: len(p)] == p for p in covered):
+            continue
+        if any(segments[: len(r)] == r for r in rejected):
+            added.append(
+                SourceDisposition(
+                    path=SpecPath(segments), status="excluded", reason=REJECTED_IN_REVIEW
+                )
+            )
             continue
         if any(segments[: len(b)] == b for b in blocked):
             reason = "only a blocked or unsupported mapping reads it"
@@ -230,13 +252,13 @@ def package_findings(spec: MigrationSpec, contract_schema: dict) -> list[str]:
 
 
 def execution_blockers(spec: MigrationSpec) -> list[str]:
-    """The key and non-nullable columns with no mapping that could run (blocked, unsupported
-    or missing): their tables cannot be built from this draft as it stands. A nullable column
-    in the same position is filled with nulls and is not a blocker."""
+    """The key (primary, dedup or foreign) and non-nullable columns with no mapping that could
+    run (blocked, rejected, unsupported or missing): their tables cannot be built from this
+    draft as it stands. Any other nullable column is filled with nulls and is not a blocker."""
     by_target = {m.target: m for m in spec.mappings}
     blockers = []
     for entity in spec.design.entities:
-        keys = set(entity.primary_key)
+        keys = key_columns(entity)
         for column in entity.columns:
             if column.nullable and column.name not in keys:
                 continue
@@ -244,15 +266,14 @@ def execution_blockers(spec: MigrationSpec) -> list[str]:
             mapping = by_target.get(target)
             if mapping is not None and proposes_coverage(mapping):
                 continue
-            why = (
-                "no mapping"
-                if mapping is None
-                else (
-                    f"{mapping.mapping_id} is blocked"
-                    if mapping.review.status == "blocked"
-                    else f"{mapping.mapping_id} is unsupported"
-                )
-            )
+            if mapping is None:
+                why = "no mapping"
+            elif mapping.invalid is not None:
+                why = f"{mapping.mapping_id} is blocked by spec validity"
+            elif mapping.review.status == "rejected":
+                why = f"{mapping.mapping_id} is rejected"
+            else:
+                why = f"{mapping.mapping_id} is unsupported"
             role = "a key column" if column.name in keys else "a non-nullable column"
             blockers.append(f"{target}: {role} with {why}, so {entity.name} cannot run")
     return blockers

@@ -329,16 +329,29 @@ def test_a_run_without_a_package_says_so(app, service):
 
 
 def _register_with_contract(service, monkeypatch, data, fields):
+    """Register `data` with a stubbed contract of `fields`, consistent with the manifest."""
     import json
+
+    from dma.spec.fingerprint import schema_fingerprint
+
+    def parses(line):
+        try:
+            json.loads(line)
+        except ValueError:
+            return False
+        return True
+
+    lines = [line for line in data.splitlines() if line.strip()]
+    good = sum(parses(line) for line in lines)
 
     def infer(landing, out, batch_id):
         contract = {
             "batch_id": batch_id,
             "spark_schema": {"type": "struct", "fields": []},
             "fields": [{"path": p, "type": t, "all_null": n} for p, t, n in fields],
-            "schema_fingerprint": "f" * 16,
-            "parseable_records": 0,
-            "parse_error_records": 0,
+            "schema_fingerprint": schema_fingerprint(fields),
+            "parseable_records": good,
+            "parse_error_records": len(lines) - good,
         }
         out.write_text(json.dumps(contract))
 
@@ -376,7 +389,7 @@ def test_source_and_profile_shows_paths_nulls_embedded_strings_and_keys(app, ser
     assert not app.exception and not app.error
     texts = _texts(app)
     profile = service.get_profile(m.migration_id, batch.batch_id)
-    assert profile.profile_id in texts and "f" * 16 in texts
+    assert profile.profile_id in texts and profile.schema_fingerprint in texts
     paths = app.dataframe[0].value
     rows = {r["path"]: r for r in paths.to_dict("records")}
     assert list(rows) == ["attrs", "id", "note"]
@@ -1229,8 +1242,135 @@ def test_the_mappings_page_says_a_draft_with_blockers_is_not_ready_to_run(app, m
     assert not app.exception
     assert "Not ready to run: 1 required column(s)" in app.warning[0].value
     assert list(app.dataframe[1].value["blocker"]) == [
-        "order.order_id: a key column with m-001 is blocked, so order cannot run"
+        "order.order_id: a key column with m-001 is blocked by spec validity, so order cannot run"
     ]
+
+
+# --- Review (issue #23) -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def reviewing(service, mapping):
+    """A migration with a draft agent spec v001 to review."""
+    m, _ = mapping()
+    spec = service.map_design(m.migration_id)
+    return m.migration_id, spec
+
+
+def _queue(app):
+    (queue,) = [d.value for d in app.dataframe if "evidence" in d.value.columns]
+    return queue
+
+
+def test_the_review_queue_shows_status_score_coverage_and_reasons(app, reviewing):
+    _, spec = reviewing
+    app.switch_page("pages/mappings_review.py").run()
+    assert not app.exception
+    queue = _queue(app)
+    keys = [
+        m.mapping_id
+        for m in spec.mappings
+        if m.mandatory_review and m.mandatory_review[0].condition == 1
+    ]
+    assert list(queue["mapping"])[: len(keys)] == keys  # mandatory key mappings first
+    first = queue.iloc[0]
+    assert first["status"] == "needs review"
+    assert "signals assessed" in first["evidence"]
+    assert first["mandatory review"].startswith("(1) ")
+    assert app.button(key="save_review").disabled
+    assert app.button(key="approve_spec").disabled
+    assert any("Final approval is refused" in w.value for w in app.warning)
+
+
+def test_review_actions_save_and_final_approval_from_the_page(app, service, reviewing):
+    mid, spec = reviewing
+    name = next(m.mapping_id for m in spec.mappings if m.target == "order.customer_name")
+    rest = [m.mapping_id for m in spec.mappings if m.mapping_id != name]
+    app.switch_page("pages/mappings_review.py").run()
+
+    app.multiselect(key=f"review_ids:{mid}:v1").set_value([name]).run()
+    app.text_input(key=f"review_note:{mid}:v1").input("wrong field").run()
+    app.button(key="review_reject").click().run()
+    app.multiselect(key=f"review_ids:{mid}:v1").set_value(rest).run()
+    app.button(key="review_approve").click().run()
+    assert not app.exception
+    (pending,) = [d.value for d in app.dataframe if "approval" in d.value.columns]
+    assert list(pending["approval"]) == ["a-0001", "a-0002"]
+    assert list(pending["action"]) == ["reject", "approve"]
+    assert service.get_spec(mid).spec_version == 1  # pending until saved
+
+    app.button(key="save_review").click().run()
+    assert not app.exception
+    assert "Saved the review as spec v002 (a-0001, a-0002)." in _texts(app)
+    assert service.get_spec(mid).status == "in_review"
+    assert service.review_state(mid).final_approval_findings == ()
+
+    app.button(key="approve_spec").click().run()
+    assert not app.exception
+    assert "Spec v003 approved (a-0003): it can run." in _texts(app)
+    assert service.get_spec(mid).status == "approved"
+    assert not any(b.key == "approve_spec" for b in app.button)
+
+
+def test_a_refused_review_action_is_shown(app, reviewing):
+    app.switch_page("pages/mappings_review.py").run()
+    app.button(key="review_approve_provisional").click().run()
+    assert not app.exception
+    assert "no provisionally accepted mapping" in app.error[0].value
+
+
+def test_a_stale_page_cannot_save_actions_it_did_not_show(app, service, reviewing):
+    mid, spec = reviewing
+    name = next(m.mapping_id for m in spec.mappings if m.target == "order.customer_name")
+    app.switch_page("pages/mappings_review.py").run()
+    app.multiselect(key=f"review_ids:{mid}:v1").set_value([name]).run()
+    app.button(key="review_reject").click().run()  # the page now shows revision 1.1
+    service.approve_mappings(mid, [name], who="ben", expected="1.1")  # another reviewer
+    app.button(key="save_review").click().run()  # still showing 1.1
+    assert not app.exception
+    assert "stale review" in app.error[0].value
+    assert service.get_spec(mid).spec_version == 1
+
+
+def test_selections_do_not_carry_over_to_a_new_spec_version(app, service, reviewing):
+    mid, spec = reviewing
+    name = next(m.mapping_id for m in spec.mappings if m.target == "order.customer_name")
+    app.switch_page("pages/mappings_review.py").run()
+    app.multiselect(key=f"review_ids:{mid}:v1").set_value([name]).run()
+    app.button(key="review_reject").click().run()
+    app.button(key="save_review").click().run()
+    assert app.multiselect(key=f"review_ids:{mid}:v2").value == []
+
+
+def test_evidence_can_be_inspected_read_only(app, reviewing):
+    mid, spec = reviewing
+    app.switch_page("pages/mappings_review.py").run()
+    first = spec.mappings[0].mapping_id
+    app.selectbox(key=f"review_inspect:{mid}:v1").set_value(first).run()
+    assert not app.exception
+    assert any("verifier:" in t.value for t in app.text)
+
+
+def test_the_review_shows_the_ledger_and_quarantine_of_the_latest_run(app, service, reviewing):
+    mid, _ = reviewing
+    tables = {
+        "order": {
+            "layer": "silver", "status": "published", "row_count": 5, "quarantined": 2,
+            "quarantine": {"row_count": 2, "reasons": {"r-001": 2}},
+        },
+    }  # fmt: skip
+    _fabricate_run(service, mid, tables)
+    report = json.loads((_run_dir(service, mid) / "report.json").read_text())
+    report["ledger"] = {"status": "written", "row_count": 7, "outcomes": {"all_loaded": 7}}
+    (_run_dir(service, mid) / "report.json").write_text(json.dumps(report))
+
+    app.switch_page("pages/mappings_review.py").run()
+    assert not app.exception
+    text = _texts(app)
+    assert f"Latest run {RUN_ID} (spec v001, partially_published)" in text
+    assert "disposition ledger: 7 rows (all_loaded 7)" in text
+    (quarantine,) = [d.value for d in app.dataframe if "quarantined" in d.value.columns]
+    assert list(quarantine["table"]) == ["order"] and list(quarantine["quarantined"]) == [2]
 
 
 # --- Gold design (issue #20) ------------------------------------------------------------------

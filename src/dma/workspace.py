@@ -22,7 +22,7 @@ import shutil
 import sys
 import tempfile
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Any
@@ -66,6 +66,13 @@ LOCK_FILE = "lock"
 LOCK_GUARD_FILE = "lock.guard"
 LLM_CACHE_DIR = "llm_cache"
 LLM_CALLS_FILE = "llm_calls.jsonl"
+APPROVALS_FILE = "approvals.jsonl"
+
+
+class ApprovalsLogCorrupt(Exception):
+    """The approvals log is damaged beyond a crash's half-written last line."""
+
+
 CACHE_KEY = re.compile(r"[0-9a-f]{64}")  # llm.cache_key: a full sha256
 
 
@@ -480,6 +487,61 @@ class Workspace:
                 records.append(json.loads(line.decode("ascii")))
             except (UnicodeDecodeError, json.JSONDecodeError):
                 continue  # empty, or cut off by a crash
+        return records
+
+    # --- the approvals log ----------------------------------------------------------------------
+
+    def append_approval(self, migration_id: str, make: Callable[[int], dict]) -> dict:
+        """Append the review action `make(n)` builds, `n` being its 1-based place in the log,
+        under the migration's guard so two writers never take the same place. A half line a
+        crash left at the end is cut first, so it never ends up inside the log. Returns it."""
+        path = self.migration_dir(migration_id) / APPROVALS_FILE
+        with self.lock_guard(migration_id):
+            record = make(len(self.read_approvals(migration_id)) + 1)
+            line = (json.dumps(record, sort_keys=True, ensure_ascii=True) + "\n").encode("ascii")
+            with path.open("ab+") as handle:
+                handle.seek(0)
+                data = handle.read()
+                end = data.rfind(b"\n") + 1
+                if end < len(data):
+                    handle.truncate(end)
+                handle.seek(0, os.SEEK_END)
+                handle.write(line)
+                handle.flush()
+                os.fsync(handle.fileno())
+        return record
+
+    def read_approvals(self, migration_id: str) -> list[dict]:
+        """The approvals log in append order. Only a crash's leftover is tolerated: a last
+        line with no newline that does not parse. Any other damage (a line inside the log that
+        is not an entry, an id repeated or out of sequence) raises ApprovalsLogCorrupt: review
+        decisions are never silently dropped."""
+        path = self.migration_dir(migration_id) / APPROVALS_FILE
+        if not path.is_file():
+            return []
+        data = path.read_bytes()
+        lines = data.split(b"\n")
+        tail = lines.pop()  # after the last newline: empty, or a line still being written
+        records = []
+        for n, line in enumerate(lines, start=1):
+            try:
+                record = json.loads(line.decode("ascii"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise ApprovalsLogCorrupt(f"{path}: line {n} is not a log entry") from None
+            if not isinstance(record, dict):
+                raise ApprovalsLogCorrupt(f"{path}: line {n} is not a log entry")
+            expected = f"a-{n:04d}"
+            if record.get("approval_id") != expected:
+                raise ApprovalsLogCorrupt(
+                    f"{path}: line {n} has id {record.get('approval_id')}, expected {expected}"
+                )
+            records.append(record)
+        if tail:
+            try:
+                json.loads(tail.decode("ascii"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                return records  # a crash mid-append: the action was never recorded
+            raise ApprovalsLogCorrupt(f"{path}: the last entry has no line end")
         return records
 
     @staticmethod

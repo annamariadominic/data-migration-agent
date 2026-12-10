@@ -113,3 +113,17 @@ class DesignNotReady(ServiceError):
 class DesignDecisionRefused(ServiceError):
     """A re-run, abandon or override that does not apply: the checks passed or have not run,
     a decision was already recorded, or an override has no reason."""
+
+
+class ReviewRefused(ServiceError):
+    """A review action, Save review or final approval that its preconditions refuse."""
+
+
+class SpecConflict(ServiceError):
+    """Another writer changed the migration's spec versions first, or writing a version now
+    would strand review actions that are not saved yet."""
+
+
+class ApprovalsLogDamaged(ServiceError):
+    """The approvals log is damaged beyond a crash's half-written last line; no review
+    decision is acted on until it is repaired."""
