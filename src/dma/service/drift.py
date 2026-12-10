@@ -10,7 +10,11 @@ The blast radius follows the spec's lineage: a path reaches the executable mappi
 it (or a value inside it), through any of their source paths, and the entities whose rows come
 from it (an explode's array, or the raw value its pre-transform turns into one). A widened path
 has no impact when every reader still type-checks on the batch's contract, as readiness checks
-it. Each blocked entity then blocks the entities whose foreign keys refer to it and the gold
+it, on the run's parse schema, and every value it reads keeps its meaning through the chain
+(a widening to double is accepted only behind a first `cast` to boolean or double, and never
+for a key: a bigint above 2^53 has no exact double). Every entity left unblocked is then
+checked as readiness checks it, against the parse schema the run will actually use. Each
+blocked entity then blocks the entities whose foreign keys refer to it and the gold
 tables built on it. The verdict is `incompatible` when a root entity is blocked, the record
 format changed or more than half the records fail to parse; `requires_remap` when other tables
 are blocked; `compatible_with_warnings` when a removed path only empties nullable columns;
@@ -24,6 +28,7 @@ does not null a value only because it is wider than C1 expected.
 from __future__ import annotations
 
 import copy
+import hashlib
 from collections.abc import Iterable
 
 from dma.profile.models import PathProfile, SampleProfile
@@ -44,7 +49,7 @@ from dma.spec.models import (
     MigrationSpec,
     executable_mappings,
 )
-from dma.spec.operators import chain_type
+from dma.spec.operators import Cast, chain_type
 from dma.spec.paths import ELEMENT, SpecPath, from_record_root
 
 MAX_PARSE_FAILURE_RATE = 0.5
@@ -53,7 +58,13 @@ MIN_RENAME_SIMILARITY = 0.5
 """Profile similarity below which a type-compatible pair is not a rename candidate. A starting
 prior, not a tuned value."""
 
+RULES_VERSION = 2
+"""The version of the rules below; a stored report made by other rules is made again."""
+
 _INTEGRAL_ORDER = ("tinyint", "smallint", "int", "bigint")
+_PRESERVING_CASTS = frozenset({"boolean", "double"})
+"""First casts that read a value widened to double as they read it before: zero stays zero,
+and `cast(double)` rounds a bigint exactly as the widened parse does."""
 _CONTAINERS = frozenset({"struct", "array"})
 
 
@@ -78,7 +89,8 @@ def drift_report(
     ]
     candidates = _rename_candidates(raw_changes, baseline_profile, profile)
     renamed = {c.removed for c in candidates}
-    types = ContractTypes(contract.fields)
+    # the run parses with C1's paths and C2's types on the widened ones, not with C2
+    types = ContractTypes(execution_fields(baseline, contract, raw_changes))
 
     changes: list[PathChange] = []
     blocked: dict[str, list[str]] = {}
@@ -92,6 +104,9 @@ def drift_report(
         elif change.impact == "warning":
             warnings.append(change.detail)
 
+    before = ContractTypes(baseline.fields)
+    for entity, problems in lineage.unrunnable(types, set(blocked), before=before).items():
+        blocked[entity] = [f"on this batch's parse schema, {p}" for p in problems]
     blocked_tables = lineage.blast_radius(blocked)
     total = contract.parseable_records + contract.parse_error_records
     failure_rate = contract.parse_error_records / total if total else 0.0
@@ -127,7 +142,34 @@ def drift_report(
         blocked_tables=blocked_tables,
         warnings=tuple(warnings),
         parse_failure_rate=failure_rate,
+        spec_sha256=spec_sha256(spec),
+        rules_version=RULES_VERSION,
     )
+
+
+def spec_sha256(spec: MigrationSpec) -> str:
+    """The identity of the exact spec a drift report assessed."""
+    return hashlib.sha256(spec.to_json().encode()).hexdigest()
+
+
+def execution_fields(
+    baseline: SourceContract, contract: SourceContract, changes: Iterable[PathChange]
+) -> list[ContractField]:
+    """The paths and types a drift run parses with, as `parse_schema` builds them: C1's fields,
+    each widened path with C2's type, and below a path that was all-null and is a container
+    now, C2's fields."""
+    fields = {f.path: f for f in baseline.fields}
+    new = {f.path: f for f in contract.fields}
+    for change in changes:
+        if change.change != "widened":
+            continue
+        fields[change.path] = new[change.path]
+        if change.new_type in _CONTAINERS:
+            root = SpecPath.parse(change.path).segments
+            for path, field in new.items():
+                if SpecPath.parse(path).segments[: len(root)] == root:
+                    fields[path] = field
+    return list(fields.values())
 
 
 def parse_schema(baseline: SourceContract, contract: SourceContract, report: DriftReport) -> dict:
@@ -204,12 +246,20 @@ def _classify(path: str, old: ContractField | None, new: ContractField | None) -
     if old.type == new.type:
         return None
     kind = "widened" if old.all_null or widens(old.type, new.type) else "type_changed"
-    return PathChange(path=path, change=kind, old_type=old.type, new_type=new.type, impact="none")
+    return PathChange(
+        path=path,
+        change=kind,
+        old_type=old.type,
+        new_type=new.type,
+        was_all_null=old.all_null,
+        impact="none",
+    )
 
 
 def widens(old: str, new: str) -> bool:
-    """Whether every `old` value fits `new` without loss: a wider integer, or any number
-    (but decimals) to double."""
+    """Whether every `old` value fits `new`: a wider integer, or any number (but decimals) to
+    double. Not lossless for a bigint above 2^53: impact analysis decides whether a reader may
+    take the double (`_widening_problem`)."""
     if old in _INTEGRAL_ORDER and new in _INTEGRAL_ORDER:
         return _INTEGRAL_ORDER.index(old) < _INTEGRAL_ORDER.index(new)
     return new == "double" and (old in _INTEGRAL_ORDER or old == "float")
@@ -354,9 +404,52 @@ class _Lineage:
         entity: Entity | None = self.entities.get(entity_name)
         if entity is None:
             return False
-        keys = set(entity.primary_key) | {c for fk in entity.foreign_keys for c in fk.columns}
         column = next((c for c in entity.columns if c.name == column_name), None)
-        return column_name in keys or (column is not None and not column.nullable)
+        return self.is_key(target) or (column is not None and not column.nullable)
+
+    def is_key(self, target: str) -> bool:
+        """Whether the column identifies rows: a primary, foreign or deduplication key."""
+        entity_name, column_name = target.split(".")
+        entity: Entity | None = self.entities.get(entity_name)
+        if entity is None:
+            return False
+        keys = (
+            set(entity.primary_key)
+            | {c for fk in entity.foreign_keys for c in fk.columns}
+            | set(entity.dedup.keys or () if entity.dedup else ())
+        )
+        return column_name in keys
+
+    def unrunnable(
+        self, types: ContractTypes, blocked: set[str], *, before: ContractTypes | None = None
+    ) -> dict[str, list[str]]:
+        """Each entity not yet blocked whose row source or mappings do not type-check on
+        `types` (the run's parse schema), as readiness checks them, with why. Problems they
+        already have on `before` (the pinned contract) are readiness's to report, not drift's."""
+        found: dict[str, list[str]] = {}
+        for entity in self.spec.design.entities:
+            if entity.name in blocked:
+                continue
+            problems = [
+                p
+                for p in self._problems(entity, types)
+                if p not in (self._problems(entity, before) if before is not None else [])
+            ]
+            if problems:
+                found[entity.name] = problems
+        return found
+
+    def _problems(self, entity: Entity, types: ContractTypes) -> list[str]:
+        problems = []
+        if isinstance(entity.row_source, ExplodeRowSource):
+            problems += types.explode_findings(entity)
+        for mapping, _ in self.mappings:
+            if mapping.target.split(".")[0] != entity.name:
+                continue
+            problem = _type_problem(self, mapping, types)
+            if problem is not None:
+                problems.append(f"{mapping.mapping_id}: {problem}")
+        return problems
 
     def column_type(self, target: str) -> str | None:
         entity_name, column_name = target.split(".")
@@ -414,31 +507,71 @@ def _with_impact(
         columns = ", ".join(sorted(m.target for m in mappings))
         return _impact(change, "warning", f"{path} {gone}; {columns} will be null")
     if change.change == "widened":
+        problems = {
+            m.mapping_id: _type_problem(lineage, m, types)
+            or _widening_problem(lineage, m, source, change)
+            for m, source in readers
+        }
         refusals = sorted(
-            {m.mapping_id for m in mappings if not _accepts(lineage, m, types)}
+            {i for i, problem in problems.items() if problem is not None}
             | {e for e in explodes if not _row_source_accepts(lineage.row_sources[e], change)}
         )
         if not refusals:
             return change
+        why = sorted({p for p in problems.values() if p is not None})
         detail = f"{path} widened to {change.new_type}, which {', '.join(refusals)} cannot take"
-        return _impact(change, "blocked", detail)
+        return _impact(change, "blocked", f"{detail} ({'; '.join(why)})" if why else detail)
     detail = f"{path} changed type from {change.old_type} to {change.new_type}"
     return _impact(change, "blocked", detail)
 
 
-def _accepts(lineage: _Lineage, mapping: Mapping, types: ContractTypes) -> bool:
-    """Whether the mapping's chain still turns its source paths' new types (every one, for a
-    multi-input chain; `@elem` through its entity's explode) into its column's type: the
-    check readiness runs, on the batch's contract."""
+def _type_problem(lineage: _Lineage, mapping: Mapping, types: ContractTypes) -> str | None:
+    """Why the mapping's chain no longer turns its source paths' types (every one, for a
+    multi-input chain; `@elem` through its entity's explode) into its column's type on
+    `types`, the run's parse schema; None when it does. The check readiness runs."""
     entity = lineage.entities[mapping.target.split(".")[0]]
     kinds = []
     for path in mapping.source_paths:
         kind, problem = types.path_type(path, entity)
         if problem is not None:
-            return False
+            return problem
         kinds.append(kind)
     output, findings = chain_type(kinds, mapping.transform)
-    return not findings and output == lineage.column_type(mapping.target)
+    if findings:
+        return "; ".join(findings)
+    column = lineage.column_type(mapping.target)
+    if output != column:
+        return f"it produces {output}, but {mapping.target} is {column}"
+    return None
+
+
+def _widening_problem(
+    lineage: _Lineage, mapping: Mapping, source: SpecPath, change: PathChange
+) -> str | None:
+    """Why a mapping that type-checks may still turn a widened value into something else than
+    before; None when every value it read before reads the same. A chain that type-checks
+    does not show this: `cast(string)` writes 1 as "1" but 1.0 as "1.0"."""
+    old, new = change.old_type, change.new_type
+    if change.was_all_null:
+        return None  # no value was read before
+    if old in _INTEGRAL_ORDER and new in _INTEGRAL_ORDER:
+        return None  # the same integers, in a wider type
+    if lineage.is_key(mapping.target):
+        return f"{mapping.target} is a key, and a {old} read as {new} may lose precision"
+    chain = list(mapping.transform)
+    if len(mapping.source_paths) > 1:  # coalesce picks one input's value, unchanged
+        if not chain or chain[0].op != "coalesce":
+            return f"{mapping.mapping_id} combines {change.path} with other inputs"
+        chain = chain[1:]
+    if source.segments != SpecPath.parse(change.path).segments:
+        return f"{mapping.mapping_id} reads {change.path} inside a larger value"
+    first = chain[0] if chain else None
+    if not isinstance(first, Cast) or first.to not in _PRESERVING_CASTS:
+        return (
+            f"{mapping.mapping_id} does not begin with a cast to boolean or double, so a "
+            f"{new} may not read as the {old} did"
+        )
+    return None
 
 
 def _row_source_paths(source: ExplodeRowSource) -> tuple[tuple, ...]:

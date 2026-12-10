@@ -498,3 +498,234 @@ def test_the_report_names_both_contracts_and_the_spec_version():
     assert report.baseline_batch_id == "1111111111111111"
     assert report.spec_version == 3
     assert report.schema_fingerprint != report.baseline_fingerprint
+
+
+# --- widening keeps meaning (review of #51) ----------------------------------------------------
+
+
+def _with_mapping(mapping_id, target, path, transform, *, columns=None, dedup=None):
+    """The spec with one mapping replaced, and optionally business's columns or dedup."""
+    spec = _spec()
+    data = spec.model_dump(mode="json", by_alias=True)
+    data["mappings"] = [
+        _mapping(mapping_id, target, path, transform) if m["mapping_id"] == mapping_id else m
+        for m in data["mappings"]
+    ]
+    business = data["design"]["entities"][0]
+    if columns:
+        business["columns"] = [{**c, **columns.get(c["name"], {})} for c in business["columns"]]
+    if dedup is not None:
+        business["dedup"] = dedup
+    return MigrationSpec.model_validate(data)
+
+
+def test_a_bigint_widened_to_double_behind_cast_boolean_is_accepted():
+    spec = _with_mapping(
+        "m-005",
+        "business.is_open",
+        "is_open",
+        [{"op": "cast", "to": "boolean"}],
+        columns={"is_open": {"type": "boolean"}},
+    )
+    report = _report({**C1, "is_open": "double"}, spec=spec)
+    change = _change(report, "is_open")
+    assert (change.change, change.impact) == ("widened", "none")
+    assert report.verdict == "compatible"
+
+
+def test_a_chain_that_type_checks_but_reads_the_double_differently_is_blocked():
+    # bigint 1 -> "1" -> true, but double 1.0 -> "1.0" -> null: same types, different values
+    spec = _with_mapping(
+        "m-005",
+        "business.is_open",
+        "is_open",
+        [{"op": "cast", "to": "string"}, {"op": "to_boolean"}],
+        columns={"is_open": {"type": "boolean"}},
+    )
+    report = _report({**C1, "is_open": "double"}, spec=spec)
+    change = _change(report, "is_open")
+    assert (change.change, change.impact) == ("widened", "blocked")
+    assert "does not begin with a cast to boolean or double" in change.detail
+    assert report.verdict == "incompatible"  # is_open feeds the root entity
+
+
+def test_a_bigint_key_widened_to_double_is_blocked_for_precision():
+    # a bigint id above 2^53 has no exact double: a key may not be read through one
+    spec = _with_mapping(
+        "m-001",
+        "business.business_id",
+        "business_id",
+        [{"op": "cast", "to": "double"}, {"op": "cast", "to": "string"}],
+    )
+    c1 = {**C1, "business_id": "bigint"}
+    report = drift_report(
+        spec,
+        baseline=_contract(c1, batch_id="1111111111111111"),
+        contract=_contract({**c1, "business_id": "double"}),
+        record_format="jsonl",
+    )
+    change = _change(report, "business_id")
+    assert change.impact == "blocked"
+    assert "business.business_id is a key" in change.detail
+    assert "may lose precision" in change.detail
+
+
+def test_a_dedup_key_widened_to_double_is_blocked_for_precision():
+    spec = _with_mapping(
+        "m-004",
+        "business.review_count",
+        "review_count",
+        [{"op": "cast", "to": "double"}, {"op": "cast", "to": "bigint"}],
+        dedup={"keys": ["business_id", "review_count"], "keep": "first_by_src_ordinal"},
+    )
+    report = _report({**C1, "review_count": "double"}, spec=spec)
+    change = _change(report, "review_count")
+    assert change.impact == "blocked"
+    assert "business.review_count is a key" in change.detail
+
+
+def test_a_removed_path_feeding_a_dedup_key_blocks():
+    spec = _with_mapping(
+        "m-002",
+        "business.city",
+        "city",
+        [],
+        dedup={"keys": ["business_id", "city"], "keep": "first_by_src_ordinal"},
+    )
+    report = _report(_without("city"), spec=spec)
+    assert _change(report, "city").impact == "blocked"
+    assert "business" in report.blocked_tables
+
+
+def test_an_integer_widening_keeps_any_chain_that_type_checks():
+    spec = _with_mapping(
+        "m-004",
+        "business.review_count",
+        "review_count",
+        [{"op": "cast", "to": "string"}, {"op": "cast", "to": "bigint"}],
+    )
+    c1 = {**C1, "review_count": "int"}
+    report = drift_report(
+        spec,
+        baseline=_contract(c1, batch_id="1111111111111111"),
+        contract=_contract({**c1, "review_count": "bigint"}),
+        record_format="jsonl",
+    )
+    assert _change(report, "review_count").impact == "none"
+    assert report.verdict == "compatible"
+
+
+# --- the run's parse schema, not C2 ------------------------------------------------------------
+
+NESTED_C1 = {**C1, "hours": "struct", "hours.open": "bigint", "hours.code": "string"}
+
+
+def _nested_spec(transform):
+    spec = _spec()
+    data = spec.model_dump(mode="json", by_alias=True)
+    data["design"]["entities"][0]["columns"].append({"name": "open_flag", "type": "boolean"})
+    data["mappings"].append(_mapping("m-008", "business.open_flag", "hours", transform))
+    return MigrationSpec.model_validate(data)
+
+
+def test_a_mapping_reading_a_struct_with_a_widened_leaf_is_blocked():
+    spec = _nested_spec(
+        [{"op": "get_field", "path": ["open"]}, {"op": "cast", "to": "boolean"}],
+    )
+    report = drift_report(
+        spec,
+        baseline=_contract(NESTED_C1, batch_id="1111111111111111"),
+        contract=_contract({**NESTED_C1, "hours.open": "double"}),
+        record_format="jsonl",
+    )
+    change = _change(report, "hours.open")
+    assert (change.change, change.impact) == ("widened", "blocked")
+    assert "inside a larger value" in change.detail
+
+
+def test_mixed_drift_inside_one_struct_blocks_its_reader():
+    # hours.code changes type (the run keeps C1's string) while hours.open widens: m-008 reads
+    # the struct, so neither change can be shown to leave its value as it was
+    spec = _nested_spec([{"op": "get_field", "path": ["code"]}, {"op": "cast", "to": "boolean"}])
+    report = drift_report(
+        spec,
+        baseline=_contract(NESTED_C1, batch_id="1111111111111111"),
+        contract=_contract({**NESTED_C1, "hours.open": "double", "hours.code": "bigint"}),
+        record_format="jsonl",
+    )
+    assert (_change(report, "hours.code").change, _change(report, "hours.code").impact) == (
+        "type_changed",
+        "blocked",
+    )
+    assert (_change(report, "hours.open").change, _change(report, "hours.open").impact) == (
+        "widened",
+        "blocked",
+    )
+    assert report.verdict == "incompatible"  # both feed the root entity
+
+
+def test_an_added_struct_child_does_not_reach_the_run_or_its_readers():
+    spec = _nested_spec([{"op": "get_field", "path": ["code"]}, {"op": "cast", "to": "boolean"}])
+    report = drift_report(
+        spec,
+        baseline=_contract(NESTED_C1, batch_id="1111111111111111"),
+        contract=_contract({**NESTED_C1, "hours.extra": "string"}),
+        record_format="jsonl",
+    )
+    assert _change(report, "hours.extra").impact == "unmapped"
+    assert report.verdict == "compatible"
+
+
+def test_unblocked_entities_are_rechecked_on_the_parse_schema():
+    from dma.service.drift import _Lineage
+    from dma.spec.contract import ContractTypes
+
+    # the run's schema lacks city: business's m-002 cannot run on it, whatever C2 says
+    lineage = _Lineage(_spec())
+    types = ContractTypes(_contract(_without("city")).fields)
+    found = lineage.unrunnable(types, blocked=set())
+    assert list(found) == ["business"]
+    assert found["business"] == ["m-002: source path city is not in the contract"]
+    assert lineage.unrunnable(types, blocked={"business"}) == {}
+
+
+def test_execution_fields_are_c1_with_widened_types_and_new_containers():
+    from dma.service.drift import execution_fields
+
+    c1 = _contract({**C1, "legacy": "string"}, all_null=frozenset({"legacy"}))
+    c2 = _contract(
+        {
+            **C1,
+            "is_open": "double",
+            "city": "bigint",
+            "legacy": "struct",
+            "legacy.code": "bigint",
+            "extra": "string",
+        }
+    )
+    report = drift_report(_spec(), baseline=c1, contract=c2, record_format="jsonl")
+    fields = {f.path: f.type for f in execution_fields(c1, c2, report.changes)}
+    assert fields == {
+        **C1,
+        "is_open": "double",  # widened
+        "city": "string",  # type changed: C1's, its readers are blocked
+        "legacy": "struct",  # all-null in C1, a struct now: C2's subtree
+        "legacy.code": "bigint",
+    }  # extra was added: not parsed
+
+
+def test_a_report_records_the_exact_spec_and_rules_it_was_made_from():
+    from dma.service.drift import RULES_VERSION, spec_sha256
+
+    report = _report()
+    assert report.spec_sha256 == spec_sha256(_spec())
+    assert report.rules_version == RULES_VERSION
+
+
+def test_problems_the_pinned_contract_already_has_are_not_drift():
+    from dma.service.drift import _Lineage
+    from dma.spec.contract import ContractTypes
+
+    lineage = _Lineage(_spec())
+    without_city = ContractTypes(_contract(_without("city")).fields)
+    assert lineage.unrunnable(without_city, blocked=set(), before=without_city) == {}
