@@ -148,7 +148,7 @@ def design_silver(
     rerun: DesignRerun | None = None,
 ) -> DesignResult:
     """L2 with up to `MAX_REPAIRS` repairs; raises DesignInvalid when none passes."""
-    known = _known_paths(fields)
+    known = known_paths(fields)
     inputs = [batch_id, profile_id, f"objective:v{objective.objective_version:03d}"]
     if rerun is not None:
         inputs.append(f"design:v{rerun.design_version:03d}")
@@ -364,7 +364,7 @@ def _name_problems(where: str, name: str) -> list[str]:
     return [f"{where}: names are snake_case, matching {_NAME}"]
 
 
-def _known_paths(fields: Sequence[ContractPath]) -> dict[str, SpecPath]:
+def known_paths(fields: Sequence[ContractPath]) -> dict[str, SpecPath]:
     """Contract paths by their display form with backticks dropped, so a hint written without
     the quoting the profile shows still resolves to the one path it can mean."""
     plain: dict[str, list[SpecPath]] = {}
