@@ -19,22 +19,22 @@
       "version": 1
     },
     "provider": "anthropic",
-    "rendered_prompt_sha256": "7a1c3dff5ffd11984fb76fb7d5004e62fb14fdeea627e0aa042433ed8e69d9d3",
+    "rendered_prompt_sha256": "5feeb83eb919d8f01b59e8cb7294267696f4c77c8f7eaea827d0db82f261f532",
     "settings": {
       "max_tokens": 16000,
       "temperature": null
     }
   },
-  "input_tokens": 8501,
-  "key": "f912862c940dcf0fbf87edcc8c5211bb9639de768c39648556ec465ce7f83256",
-  "latency_ms": 6300.88507104665,
+  "input_tokens": 8873,
+  "key": "8ad9dfe01a69dabbafd58bca203a39ced06974ceabf380a32c0db2de030ced51",
+  "latency_ms": 2101.194203016348,
   "output": {
     "mappings": [
       {
         "alternatives": [],
         "column": "business_id",
         "confidence": "high",
-        "rationale": "The business_id is read from the record root and repeated for every category element; it is already a string.",
+        "rationale": "The business_id is read from the record root, the same for every category element of the record.",
         "source_paths": [
           "business_id"
         ],
@@ -42,17 +42,10 @@
         "unsupported": null
       },
       {
-        "alternatives": [
-          {
-            "rationale": "The raw comma-separated string, but the entity is one row per element, so the exploded element is the right source.",
-            "source_paths": [
-              "categories"
-            ]
-          }
-        ],
+        "alternatives": [],
         "column": "category",
-        "confidence": "medium",
-        "rationale": "Each element of the split categories array is one trimmed category string. The &amp; in the profile is only the display escaping of '&', so no entity decoding is needed and no operator for it exists.",
+        "confidence": "high",
+        "rationale": "Each element of the exploded categories array, already split and trimmed by the pre-transform, is the single category name.",
         "source_paths": [
           "@elem"
         ],
@@ -61,8 +54,8 @@
       }
     ]
   },
-  "output_tokens": 567,
+  "output_tokens": 175,
   "prompt_sha256": "8650395565a2bd6c0a22d3071fda9bed8b9790127b2ea79a42ffc4afe6e16b59",
-  "recorded_at": "2026-12-10T12:16:28+00:00",
+  "recorded_at": "2026-12-10T13:57:03+00:00",
   "resolved_model": "claude-sonnet-5-5"
 }

@@ -18,15 +18,15 @@
       "version": 1
     },
     "provider": "anthropic",
-    "rendered_prompt_sha256": "c5ac533d80031f03f4c5d2b1d0b43360dbafe2660d85bec0cb8309477681386c",
+    "rendered_prompt_sha256": "a891afa07912f12a53bd131464198d96260a94ae355837bcfaee7ad827423a8b",
     "settings": {
       "max_tokens": 8000,
       "temperature": null
     }
   },
-  "input_tokens": 4322,
-  "key": "3f90f1e08130c03c8932f094376c29d38ee7a878cd3bf2974531eac4cba113e6",
-  "latency_ms": 7295.015205978416,
+  "input_tokens": 4363,
+  "key": "eeb58c09b7c9111b00da04cc8683329ed834e873f1dfa07ed39f30d8f8e79cc0",
+  "latency_ms": 7386.083577992395,
   "output": {
     "tables": [
       {
@@ -58,7 +58,7 @@
           },
           {
             "agg": "count",
-            "column": null,
+            "column": "business.business_id",
             "name": "business_count"
           }
         ],
@@ -69,7 +69,7 @@
         "source": "business"
       },
       {
-        "description": "One row per city and price range level with the number of businesses, answering how price ranges are distributed by city.",
+        "description": "One row per city and price range with the number of businesses, answering how price ranges are distributed by city.",
         "filters": [
           {
             "column": "business.city",
@@ -96,7 +96,7 @@
         "measures": [
           {
             "agg": "count",
-            "column": null,
+            "column": "business.business_id",
             "name": "business_count"
           }
         ],
@@ -110,12 +110,12 @@
     "unanswered_questions": [
       {
         "question_id": "q-002",
-        "reason": "Counting open businesses per category needs is_open from business and category from business_category, which requires a join to business, and that join is not allowed because its primary key was not unique on the validation sample. Neither entity alone holds both columns."
+        "reason": "Counting open businesses per category needs is_open from business together with category from business_category, which requires a join to business that is not allowed because its primary key was not unique on the validation sample; business_category alone has no openness column."
       }
     ]
   },
-  "output_tokens": 812,
+  "output_tokens": 904,
   "prompt_sha256": "74a38650cad7a23ffb00f2a5d779cda583add1cc06ea17eb0e9410a1c34e37de",
-  "recorded_at": "2026-12-10T12:53:51+00:00",
+  "recorded_at": "2026-12-10T13:56:14+00:00",
   "resolved_model": "claude-sonnet-5-5"
 }
