@@ -76,6 +76,7 @@ class RunSummary(_Model):
     duration_seconds: float | None = None
     error: str | None = None  # why a run failed outside its report: no or untrusted report,
     # a timeout, or a package that could not be generated
+    drift_report_sha256: str | None = None  # a drift run's: its run folder's drift_report.json
 
 
 class RuleResult(_Model):
@@ -258,6 +259,7 @@ class PathChange(_Model):
     old_type: str | None  # None when added
     new_type: str | None  # None when absent from the batch's contract; kept when newly_all_null
     newly_all_null: bool = False  # removed because no record holds a value there any more
+    was_all_null: bool = False  # widened from a path no C1 record held a value at
     mappings: tuple[str, ...] = ()  # executable mappings that read the path or inside it
     row_source_of: tuple[str, ...] = ()  # entities exploding the path
     impact: DriftImpact
@@ -292,6 +294,8 @@ class DriftReport(_Model):
     parse_failure_rate: float = 0.0
     baseline_profile_id: str | None = None  # the profiles that ranked rename candidates; a
     profile_id: str | None = None  # change of profiler or sampling makes the report again
+    spec_sha256: str | None = None  # the exact spec the report assessed; a run checks it
+    rules_version: int = 0  # the drift rules that made it; a newer version makes it again
 
 
 class DesignState(_Model):

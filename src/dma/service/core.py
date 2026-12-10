@@ -5,6 +5,7 @@ Functions are synchronous, take ids and return models from `dma.service.models`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -12,7 +13,7 @@ import secrets
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from dma import profile as profiler
 from dma.agent.design import DesignInvalid as L2DesignInvalid
@@ -31,7 +32,7 @@ from dma.service import (
     objectives,
     runs,
 )
-from dma.service.drift import drift_report
+from dma.service.drift import RULES_VERSION, drift_report, parse_schema, spec_sha256
 from dma.service.errors import (
     BatchNotFound,
     DesignDecisionRefused,
@@ -238,20 +239,46 @@ class Service:
         spec = self.approved_spec(migration_id)
         if spec is None or spec.source.contract_id == batch_id:
             return None
+        return self._drift_report_for(migration_id, batch_id, spec, store=True)
+
+    def _drift_report_for(
+        self, migration_id: str, batch_id: str, spec: MigrationSpec, *, store: bool
+    ) -> DriftReport:
+        """The batch's drift from exactly `spec` and the contract it is pinned to. The stored
+        report is reused only when it was made from this spec, both contracts, both profiles
+        and the current drift rules; `store` writes a fresh one as the batch's report."""
         baseline_id = spec.source.contract_id
-        inputs = (spec.spec_version, self._profile_id(baseline_id), self._profile_id(batch_id))
+        baseline = self.get_contract(migration_id, baseline_id)
+        contract = self.get_contract(migration_id, batch_id)
         stored = self.workspace.read_drift_report(migration_id, batch_id)
         if stored is not None:
             report = DriftReport.model_validate(stored)
-            if (report.spec_version, report.baseline_profile_id, report.profile_id) == inputs:
+            made_from = (
+                report.spec_version,
+                report.spec_sha256,
+                report.rules_version,
+                report.baseline_fingerprint,
+                report.schema_fingerprint,
+                report.baseline_profile_id,
+                report.profile_id,
+            )
+            if made_from == (
+                spec.spec_version,
+                spec_sha256(spec),
+                RULES_VERSION,
+                baseline.schema_fingerprint,
+                contract.schema_fingerprint,
+                self._profile_id(baseline_id),
+                self._profile_id(batch_id),
+            ):
                 return report
         batch = batches.load(self.workspace, migration_id, batch_id)
         baseline_profile = self.get_profile(migration_id, baseline_id)
         profile = self.get_profile(migration_id, batch_id)
         report = drift_report(
             spec,
-            baseline=self.get_contract(migration_id, baseline_id),
-            contract=self.get_contract(migration_id, batch_id),
+            baseline=baseline,
+            contract=contract,
             record_format=batch.record_format,
             baseline_profile=baseline_profile,
             profile=profile,
@@ -261,7 +288,10 @@ class Service:
                 "profile_id": profile.profile_id,
             }
         )
-        self.workspace.write_drift_report(migration_id, batch_id, report.model_dump(mode="json"))
+        if store:
+            self.workspace.write_drift_report(
+                migration_id, batch_id, report.model_dump(mode="json")
+            )
         return report
 
     def drift_report_path(self, migration_id: str, batch_id: str) -> Path:
@@ -1043,14 +1073,55 @@ class Service:
         self, migration_id: str, batch_id: str, spec_version: int | None = None
     ) -> list[str]:
         """Every reason the spec version (latest by default) cannot run on the batch."""
-        migration = self.get_migration(migration_id)
         spec = self.get_spec(migration_id, spec_version)
-        return readiness_findings(
-            spec,
-            batch=batches.load(self.workspace, migration_id, batch_id),
-            contract=batches.load_contract(self.workspace, migration_id, batch_id),
-            source_id=migration.source_id,
+        return self._run_inputs(migration_id, batch_id, spec).findings
+
+    def _run_inputs(self, migration_id: str, batch_id: str, spec: MigrationSpec) -> _RunInputs:
+        """What gates and shapes a run of `spec` on the batch: every reason it cannot run, the
+        contract its code is generated from, the batch's own contract and its drift report.
+
+        Every batch but the one the spec is pinned to makes a drift run (ADR-0019), even one
+        with an identical schema: its parse failures and record format are assessed too. The
+        spec is checked against its pinned contract, which the code is generated from and which
+        is checked against its own manifest; the drift report is the one for exactly this spec
+        and these two contracts, and the run is refused when the batch is incompatible."""
+        migration = self.get_migration(migration_id)
+        batch = batches.load(self.workspace, migration_id, batch_id)
+        contract = batches.load_contract(self.workspace, migration_id, batch_id)
+        baseline: SourceContract | None = None
+        baseline_batch: Batch | None = None
+        drift: DriftReport | None = None
+        findings: list[str] = []
+        pinned = spec.source.contract_id
+        if pinned != batch_id:
+            try:
+                baseline_batch = batches.load(self.workspace, migration_id, pinned)
+                baseline = batches.load_contract(self.workspace, migration_id, pinned)
+            except ServiceError:  # pinned to a contract this migration does not hold
+                baseline, baseline_batch = None, None
+            # otherwise it is no drift run, and readiness names what is wrong with the pinning
+            if baseline is not None and spec.status == "approved":
+                approved = self.approved_spec(migration_id)
+                latest = approved is not None and approved.spec_version == spec.spec_version
+                drift = self._drift_report_for(migration_id, batch_id, spec, store=latest)
+                findings += _provenance_findings(drift, spec, baseline, contract, batch_id)
+                if drift.verdict == "incompatible":
+                    findings += [
+                        f"batch {batch_id} is incompatible with spec v{spec.spec_version}: {r}"
+                        for r in drift.reasons
+                    ]
+        findings = (
+            readiness_findings(
+                spec,
+                batch=batch,
+                contract=contract,
+                source_id=migration.source_id,
+                baseline=baseline,
+                baseline_batch=baseline_batch,
+            )
+            + findings
         )
+        return _RunInputs(findings, baseline or contract, contract, drift)
 
     # --- runs ---------------------------------------------------------------------------------
 
@@ -1059,18 +1130,28 @@ class Service:
     ) -> RunSummary:
         """Generate the spec version's package (latest by default), run it on the batch in a
         subprocess and record the run. Raises SpecNotReady, listing every reason, when the spec
-        cannot run on the batch; a run that starts and fails is recorded with status failed."""
+        cannot run on the batch; a run that starts and fails is recorded with status failed.
+
+        On a drifted batch the code is the same as on the spec's own batch; the run's config
+        lists the drift report's blocked tables, and its parse schema applies the batch's
+        widened types (ADR-0019)."""
         spec = self.get_spec(migration_id, spec_version)  # resolved once: gate and run agree
-        findings = self.check_readiness(migration_id, batch_id, spec.spec_version)
-        if findings:
-            raise SpecNotReady(findings)
+        inputs = self._run_inputs(migration_id, batch_id, spec)
+        if inputs.findings:
+            raise SpecNotReady(inputs.findings)
+        drift = inputs.drift
         return runs.execute(
             self.workspace,
             self.get_migration(migration_id),
             spec,
             batches.load(self.workspace, migration_id, batch_id),
-            batches.load_contract(self.workspace, migration_id, batch_id),
+            inputs.code_contract,
             self.settings.config.table_format,
+            blocked_tables=drift.blocked_tables if drift else {},
+            drift_parse_schema=(
+                parse_schema(inputs.code_contract, inputs.contract, drift) if drift else None
+            ),
+            drift_report=drift,
         )
 
     def get_run(self, migration_id: str, run_id: str) -> RunSummary:
@@ -1078,6 +1159,21 @@ class Service:
         return RunSummary.model_validate(
             self.workspace.read_run_file(migration_id, run_id, "run.json")
         )
+
+    def get_run_drift_report(self, migration_id: str, run_id: str) -> DriftReport | None:
+        """The drift report a drift run used, as its run folder kept it; None for a run that
+        was no drift run, or whose kept report does not match the hash its run.json records."""
+        run = self.get_run(migration_id, run_id)
+        if run.drift_report_sha256 is None:
+            return None
+        path = self.workspace.run_dir(migration_id, run_id) / runs.DRIFT_REPORT
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return None
+        if hashlib.sha256(data).hexdigest() != run.drift_report_sha256:
+            return None
+        return DriftReport.model_validate_json(data)
 
     def get_report(self, migration_id: str, run_id: str) -> RunReport | None:
         """The run's report.json, or None when the pipeline failed before writing one."""
@@ -1105,6 +1201,37 @@ class Service:
     def _require(self, migration_id: str) -> None:
         if not self.workspace.migration_exists(migration_id):
             raise MigrationNotFound(f"no migration {migration_id!r}")
+
+
+def _provenance_findings(
+    drift: DriftReport,
+    spec: MigrationSpec,
+    baseline: SourceContract,
+    contract: SourceContract,
+    batch_id: str,
+) -> list[str]:
+    """Why `drift` is not the report of exactly this spec on these two contracts."""
+    expected = {
+        "batch": (drift.batch_id, batch_id),
+        "baseline batch": (drift.baseline_batch_id, spec.source.contract_id),
+        "spec version": (drift.spec_version, spec.spec_version),
+        "spec": (drift.spec_sha256, spec_sha256(spec)),
+        "baseline contract": (drift.baseline_fingerprint, baseline.schema_fingerprint),
+        "pinned contract": (drift.baseline_fingerprint, spec.source.schema_fingerprint),
+        "batch contract": (drift.schema_fingerprint, contract.schema_fingerprint),
+    }
+    return [
+        f"the drift report's {what} is {got}, not {want}; register the batch again"
+        for what, (got, want) in expected.items()
+        if got != want
+    ]
+
+
+class _RunInputs(NamedTuple):
+    findings: list[str]  # every reason the run cannot start
+    code_contract: SourceContract  # the spec's pinned contract, which the code is generated from
+    contract: SourceContract  # the batch's own
+    drift: DriftReport | None  # set on a drift run
 
 
 def open_service(

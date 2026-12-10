@@ -4,6 +4,8 @@
 
 Runs from any working directory and never imports the app. Paths in the config are taken
 relative to the config file's folder; every table is written under the run folder's staging.
+The config's `blocked_tables` are tables a batch's drift excludes: they and their dependants
+are reported blocked, and the rest run as usual.
 Exit code 0 when every table published, 2 when some did, 1 when bronze or every table failed.
 """
 
@@ -93,6 +95,15 @@ def _run(
         return tables, {"status": "not_written", "reason": "bronze failed"}
 
     records = tables["bronze"]["row_count"]
+    blocked_by_drift = config["blocked_tables"]
+
+    def blocked(name: str, layer: str, why: str) -> None:
+        tables[name] = {
+            "layer": layer,
+            "status": "blocked",
+            "reason": f"{why}; not processed: {records} records",
+        }
+
     parsed = silver.parse(written, parse_schema)
     published: dict[str, DataFrame] = {}
     ledgers: list[DataFrame] = []
@@ -100,13 +111,11 @@ def _run(
     try:
         for name in silver.ORDER:
             missing = [p for p in silver.PARENTS[name] if p not in published]
+            if name in blocked_by_drift:
+                blocked(name, "silver", blocked_by_drift[name])
+                continue
             if missing:
-                tables[name] = {
-                    "layer": "silver",
-                    "status": "blocked",
-                    "reason": f"{', '.join(missing)} did not publish; not processed: "
-                    f"{records} records",
-                }
+                blocked(name, "silver", f"{', '.join(missing)} did not publish")
                 continue
             try:
                 result = quality.build_entity(silver.PLANS[name](), parsed)
@@ -140,15 +149,13 @@ def _run(
         ledger = _write_ledger(ledgers, staging, table_format, spark)
         for name in gold.TABLES:
             plan = gold.PLANS[name]
+            if name in blocked_by_drift:  # a batch's drift excludes it first (ADR-0019)
+                blocked(name, "gold", blocked_by_drift[name])
+                continue
             reads = [plan.source] + ([plan.join.to] if plan.join else [])
             missing = [entity for entity in reads if entity not in published]
             if missing:
-                tables[name] = {
-                    "layer": "gold",
-                    "status": "blocked",
-                    "reason": f"{', '.join(missing)} did not publish; not processed: "
-                    f"{records} records",
-                }
+                blocked(name, "gold", f"{', '.join(missing)} did not publish")
                 continue
             try:
                 dimension = published[plan.join.to] if plan.join else None

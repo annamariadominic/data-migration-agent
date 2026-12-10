@@ -1,0 +1,110 @@
+source: yelp_like_50.jsonl
+spec: examples/specs/business_categories_dev.json
+note: Synthetic. Expected drift of each scenario batch from the source batch.
+scenarios:
+- id: added_field
+  file: yelp_like_50.added_field.jsonl
+  description: a new attributes.EVCharging in every record
+  verdict: compatible
+  changes:
+  - path: attributes.`EVCharging`
+    change: added
+  rename_candidates: []
+  blocked_tables: []
+  run: published
+- id: renamed_stars
+  file: yelp_like_50.renamed_stars.jsonl
+  description: stars renamed to rating_value
+  verdict: incompatible
+  changes:
+  - path: rating_value
+    change: added
+  - path: stars
+    change: removed
+  rename_candidates:
+  - removed: stars
+    added: rating_value
+  blocked_tables:
+  - business
+  - business_by_category
+  - business_category
+  - open_business_by_state
+  run: refused
+  note: stars feeds the root entity business, so every table is blocked
+- id: renamed_categories
+  file: yelp_like_50.renamed_categories.jsonl
+  description: categories renamed to category_list
+  verdict: requires_remap
+  changes:
+  - path: categories
+    change: removed
+  - path: category_list
+    change: added
+  rename_candidates:
+  - removed: categories
+    added: category_list
+  blocked_tables:
+  - business_by_category
+  - business_category
+  run: partially_published
+  note: categories feeds only business_category's row source
+- id: review_count_as_string
+  file: yelp_like_50.review_count_as_string.jsonl
+  description: review_count written as a string
+  verdict: compatible
+  changes: []
+  rename_candidates: []
+  blocked_tables: []
+  run: published
+  note: the fixture's review_count is already a string (its planted 1,204), so the contract does not change;
+    on a sample where it is a number this is a type change
+- id: widened_is_open
+  file: yelp_like_50.widened_is_open.jsonl
+  description: is_open written as a double
+  verdict: compatible
+  changes:
+  - path: is_open
+    change: widened
+  rename_candidates: []
+  blocked_tables: []
+  run: published
+  note: bigint to double behind cast(boolean), which reads 1.0 as it read 1; the run's parse schema reads
+    is_open as a double, so no value becomes null
+- id: categories_as_array
+  file: yelp_like_50.categories_as_array.jsonl
+  description: categories written as an array
+  verdict: requires_remap
+  changes:
+  - path: categories
+    change: type_changed
+  - path: categories[]
+    change: added
+  rename_candidates: []
+  blocked_tables:
+  - business_by_category
+  - business_category
+  run: partially_published
+  note: 'string to array: business_category''s split_to_array pre-transform cannot take an array, so it
+    and its gold are blocked; business still publishes'
+- id: mixed
+  file: yelp_like_50.mixed.jsonl
+  description: added_field, renamed_categories and widened_is_open together
+  verdict: requires_remap
+  changes:
+  - path: attributes.`EVCharging`
+    change: added
+  - path: categories
+    change: removed
+  - path: category_list
+    change: added
+  - path: is_open
+    change: widened
+  rename_candidates:
+  - removed: categories
+    added: category_list
+  blocked_tables:
+  - business_by_category
+  - business_category
+  run: partially_published
+  note: 'a nested addition, a rename and a widening at once: the rename blocks business_category, the
+    widening and the addition change nothing that publishes'

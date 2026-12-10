@@ -1,13 +1,17 @@
 """Running a spec on a batch: generate the package, run it as a subprocess, record the run.
 
 Each run gets its own folder, `runs/<run_id>/`, holding the spec it ran (`spec.json`), the
-generated package with its `config.yaml` (`generated/`), every table (`staging/`), the
-package's `report.json` and `published.json`, and `run.json`, which the app writes last with
-the exit code and timings. Every path the run writes resolves inside that folder.
+generated package with its `config.yaml` (`generated/`; a drift run's also holds its
+`parse_schema.json`), every table (`staging/`), the package's `report.json` and
+`published.json`, and `run.json`, which the app writes last with the exit code and timings.
+Every path the run writes resolves inside that folder.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import json
 import os
 import secrets
 import signal
@@ -18,13 +22,28 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from dma.codegen import RunConfig, code_hash, generate_package, render_config, write_package
+from dma.codegen import (
+    DRIFT_PARSE_SCHEMA,
+    RunConfig,
+    code_hash,
+    generate_package,
+    render_config,
+    write_package,
+)
 from dma.service import batches
-from dma.service.models import Batch, Migration, RunReport, RunSummary, SourceContract
+from dma.service.models import (
+    Batch,
+    DriftReport,
+    Migration,
+    RunReport,
+    RunSummary,
+    SourceContract,
+)
 from dma.spec.models import MigrationSpec
 from dma.workspace import LANDING_DIR, LANDING_FILE, Workspace, write_json
 
 GENERATED = "generated"
+DRIFT_REPORT = "drift_report.json"  # a drift run's report, as the run used it
 TIMEOUT_SECONDS = 60 * 60  # a run that hangs fails instead of holding the UI forever
 RunStatus = Literal["published", "partially_published", "failed"]
 # mirrors EXIT_CODES in the generated reconcile.py, which cannot import the app (ADR-0010)
@@ -42,10 +61,25 @@ def execute(
     batch: Batch,
     contract: SourceContract,
     table_format: str,
+    *,
+    blocked_tables: dict[str, str] | None = None,
+    drift_parse_schema: dict | None = None,
+    drift_report: DriftReport | None = None,
 ) -> RunSummary:
-    """Run `spec` on `batch` and return the recorded run; a failed run is recorded, not raised."""
+    """Run `spec` on `batch` and return the recorded run; a failed run is recorded, not raised.
+
+    The code is generated from `contract`, the one the spec is pinned to. A drift run passes
+    the tables its drift blocks and its own parse schema; neither changes the code. Its drift
+    report is kept as the run folder's `drift_report.json`, the batch's own may change later."""
     started = datetime.now(UTC)
     run_id, run_dir = _new_run_dir(workspace, migration.migration_id, started)
+    drift_sha = None
+    if drift_report is not None:
+        drift_bytes = (
+            json.dumps(drift_report.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
+        ).encode()
+        (run_dir / DRIFT_REPORT).write_bytes(drift_bytes)
+        drift_sha = hashlib.sha256(drift_bytes).hexdigest()
 
     files: dict[str, bytes] = {}
     clock = time.monotonic()
@@ -64,9 +98,17 @@ def execute(
                 for f in batch.files
             ),
             run_dir=str(run_dir),
+            blocked_tables=tuple(sorted((blocked_tables or {}).items())),
         )
+        if drift_parse_schema is not None:
+            config = dataclasses.replace(config, parse_schema=DRIFT_PARSE_SCHEMA)
+        run_files = {"config.yaml": render_config(config)}
+        if drift_parse_schema is not None:
+            run_files[DRIFT_PARSE_SCHEMA] = (
+                json.dumps(drift_parse_schema, indent=2, sort_keys=True) + "\n"
+            ).encode()
         package = run_dir / GENERATED
-        write_package({**files, "config.yaml": render_config(config)}, package)
+        write_package({**files, **run_files}, package)
         (run_dir / "spec.json").write_text(spec.to_json(), encoding="utf-8")
         clock = time.monotonic()
         proc = _run_package(package)
@@ -108,6 +150,7 @@ def execute(
         finished_at=datetime.now(UTC),
         duration_seconds=duration,
         error=error,
+        drift_report_sha256=drift_sha,
     )
     write_json(run_dir / "run.json", summary.model_dump(mode="json"))
     return summary

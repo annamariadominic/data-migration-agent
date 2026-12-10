@@ -1,0 +1,624 @@
+{
+  "change_log": [
+    {
+      "approval_ids": [],
+      "spec_version": 1,
+      "summary": "Hand-written development spec for drift runs: a root business entity, its categories exploded into business_category, and a gold table over each."
+    }
+  ],
+  "design": {
+    "design_version": 1,
+    "entities": [
+      {
+        "columns": [
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "business_id",
+            "nullable": false,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "name",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "address",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "city",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "state",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "postal_code",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "latitude",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "double"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "longitude",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "double"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "stars",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "double"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "review_count",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "bigint"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "is_open",
+            "nullable": true,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "boolean"
+          }
+        ],
+        "dedup": {
+          "keep": "first_by_src_ordinal",
+          "keys": null
+        },
+        "description": "One row per business.",
+        "foreign_keys": [],
+        "grain": "one row per business_id",
+        "name": "business",
+        "primary_key": [
+          "business_id"
+        ],
+        "row_source": {
+          "kind": "root"
+        }
+      },
+      {
+        "columns": [
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "business_id",
+            "nullable": false,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          },
+          {
+            "description": "",
+            "expected_domain": null,
+            "name": "category",
+            "nullable": false,
+            "semantic_role": null,
+            "source_hints": [],
+            "type": "string"
+          }
+        ],
+        "dedup": {
+          "keep": "first_by_src_ordinal",
+          "keys": null
+        },
+        "description": "One row per category of a business.",
+        "foreign_keys": [
+          {
+            "columns": [
+              "business_id"
+            ],
+            "name": "fk_business",
+            "ref_columns": [
+              "business_id"
+            ],
+            "ref_entity": "business"
+          }
+        ],
+        "grain": "one row per business and category",
+        "name": "business_category",
+        "primary_key": [
+          "business_id",
+          "category"
+        ],
+        "row_source": {
+          "kind": "explode",
+          "path": "categories[]",
+          "pre_transform": {
+            "delimiter": ",",
+            "op": "split_to_array"
+          }
+        }
+      }
+    ],
+    "gold": [
+      {
+        "description": "Open businesses per state: how many, their reviews and their average stars.",
+        "filters": [
+          {
+            "column": "business.is_open",
+            "op": "eq",
+            "value": true
+          }
+        ],
+        "group_by": [
+          {
+            "as": null,
+            "column": "business.state"
+          }
+        ],
+        "join": null,
+        "measures": [
+          {
+            "agg": "count",
+            "column": null,
+            "name": "businesses"
+          },
+          {
+            "agg": "sum",
+            "column": "business.review_count",
+            "name": "total_reviews"
+          },
+          {
+            "agg": "avg",
+            "column": "business.stars",
+            "name": "avg_stars"
+          }
+        ],
+        "name": "open_business_by_state",
+        "serves_questions": [],
+        "source": "business"
+      },
+      {
+        "description": "Businesses per category.",
+        "filters": [],
+        "group_by": [
+          {
+            "as": null,
+            "column": "business_category.category"
+          }
+        ],
+        "join": null,
+        "measures": [
+          {
+            "agg": "count",
+            "column": null,
+            "name": "businesses"
+          }
+        ],
+        "name": "business_by_category",
+        "serves_questions": [],
+        "source": "business_category"
+      }
+    ],
+    "rejected_gold": [],
+    "unanswered_questions": [],
+    "validation": null
+  },
+  "mappings": [
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-001",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "business_id"
+      ],
+      "target": "business.business_id",
+      "transform": [
+        {
+          "op": "trim"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-002",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "name"
+      ],
+      "target": "business.name",
+      "transform": [
+        {
+          "op": "trim"
+        },
+        {
+          "op": "null_if",
+          "values": [
+            ""
+          ]
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-003",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "address"
+      ],
+      "target": "business.address",
+      "transform": [
+        {
+          "op": "trim"
+        },
+        {
+          "op": "null_if",
+          "values": [
+            ""
+          ]
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-004",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "city"
+      ],
+      "target": "business.city",
+      "transform": [
+        {
+          "op": "trim"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-005",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "state"
+      ],
+      "target": "business.state",
+      "transform": [
+        {
+          "op": "trim"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-006",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "postal_code"
+      ],
+      "target": "business.postal_code",
+      "transform": [
+        {
+          "op": "trim"
+        },
+        {
+          "op": "null_if",
+          "values": [
+            ""
+          ]
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-007",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "latitude"
+      ],
+      "target": "business.latitude",
+      "transform": [],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-008",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "longitude"
+      ],
+      "target": "business.longitude",
+      "transform": [],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-009",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "stars"
+      ],
+      "target": "business.stars",
+      "transform": [],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-010",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "review_count"
+      ],
+      "target": "business.review_count",
+      "transform": [
+        {
+          "op": "cast",
+          "to": "bigint"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-011",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "is_open"
+      ],
+      "target": "business.is_open",
+      "transform": [
+        {
+          "op": "cast",
+          "to": "boolean"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-012",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "business_id"
+      ],
+      "target": "business_category.business_id",
+      "transform": [
+        {
+          "op": "trim"
+        }
+      ],
+      "unsupported": null
+    },
+    {
+      "alternatives": [],
+      "design_version": 1,
+      "evidence": null,
+      "mapping_id": "m-013",
+      "proposer_confidence": null,
+      "rationale": null,
+      "review": {
+        "note": null,
+        "reviewer": "hand_written",
+        "status": "approved"
+      },
+      "score": null,
+      "source_paths": [
+        "@elem"
+      ],
+      "target": "business_category.category",
+      "transform": [],
+      "unsupported": null
+    }
+  ],
+  "model_version": 1,
+  "objective_ref": null,
+  "origin": "hand_written",
+  "parent_version": null,
+  "rules": [
+    {
+      "allow_null": false,
+      "kind": "not_null",
+      "origin": "hand_written",
+      "params": {},
+      "rationale": "a business without an id cannot be loaded or deduplicated",
+      "rule_id": "r-001",
+      "severity": "quarantine",
+      "target": "business.business_id"
+    },
+    {
+      "allow_null": true,
+      "kind": "range",
+      "origin": "hand_written",
+      "params": {
+        "max": 5.0,
+        "min": 1.0
+      },
+      "rationale": "Yelp stars run from 1 to 5",
+      "rule_id": "r-002",
+      "severity": "quarantine",
+      "target": "business.stars"
+    },
+    {
+      "allow_null": false,
+      "kind": "not_null",
+      "origin": "hand_written",
+      "params": {},
+      "rationale": "a category of a business without an id has no parent",
+      "rule_id": "r-003",
+      "severity": "quarantine",
+      "target": "business_category.business_id"
+    }
+  ],
+  "source": {
+    "contract_id": "unpinned",
+    "record_format": "jsonl",
+    "schema_fingerprint": "unpinned",
+    "source_id": "unpinned"
+  },
+  "source_dispositions": [
+    {
+      "path": "attributes",
+      "reason": "embedded Python-literal strings need parse_embedded (#18)",
+      "status": "unsupported"
+    },
+    {
+      "path": "hours",
+      "reason": "struct-to-rows is P1",
+      "status": "unsupported"
+    }
+  ],
+  "spec_version": 1,
+  "status": "approved"
+}

@@ -187,7 +187,23 @@ def test_run_config_is_yaml_holding_the_run_settings():
     source = {"path": "/data/a.jsonl", "relative": "a.jsonl", "sha256": "0" * 64}
     assert config["sources"] == [source]
     assert config["parse_schema"] == "contract_schema.json"
+    assert config["blocked_tables"] == {}
     assert config["staging"] == "/ws/runs/20261208T120000Z-abc123/staging"
+
+
+def test_a_drift_run_config_names_its_parse_schema_and_blocked_tables():
+    import yaml
+
+    drift = _config(
+        parse_schema="parse_schema.json",
+        blocked_tables=(("business_category", "categories was removed: remap it"),),
+    )
+    config = yaml.safe_load(render_config(drift))
+    assert config["parse_schema"] == "parse_schema.json"
+    assert config["blocked_tables"] == {"business_category": "categories was removed: remap it"}
+    files = generate_package(_spec(), SCHEMA)
+    drifted = {**files, "config.yaml": render_config(drift), "parse_schema.json": b"{}"}
+    assert code_hash(drifted) == code_hash(files)
 
 
 def test_rules_are_generated_with_literal_params_and_a_comment():
