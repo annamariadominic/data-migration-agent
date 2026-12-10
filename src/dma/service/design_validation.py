@@ -377,3 +377,27 @@ def require_ready(
     findings = ready_findings(record, checks, decision)
     if findings:
         raise DesignNotReady("; ".join(findings))
+
+
+def join_basis(design: TargetDesign, checks: DesignCheckReport) -> dict[str, str]:
+    """The entities a gold join may reach, with why their primary key is unique. A passed
+    check with every sampled key distinct is measured uniqueness; one that passed only at the
+    dedup threshold is uniqueness after dedup, which the entity's dedup policy provides. A
+    key whose check failed (even if the design was overridden) or was not assessed is never
+    joinable."""
+    entities = {e.name: e for e in design.entities}
+    basis: dict[str, str] = {}
+    for c in checks.checks:
+        if c.check != "primary_key_unique" or c.status != "passed" or c.measured is None:
+            continue
+        entity = entities.get(c.entity)
+        if entity is None:
+            continue
+        if c.measured >= 1.0:
+            basis[c.entity] = "measured: every sampled key distinct"
+        elif entity.dedup is not None:
+            basis[c.entity] = (
+                f"after dedup: {_pct(c.measured)} of sampled keys distinct, and dedup keeps "
+                "one row per key"
+            )
+    return basis

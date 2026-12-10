@@ -852,11 +852,7 @@ class Service:
             return state.gold
         objective = self.get_objective(migration_id, record.objective_ref)
         assert state.checks is not None  # a ready design has been checked
-        unique = {
-            c.entity
-            for c in state.checks.checks
-            if c.check == "primary_key_unique" and c.status == "passed"
-        }
+        basis = design_validation.join_basis(record.design, state.checks)
         inputs = [
             record.generation.batch_id,
             f"design:v{record.design_version:03d}",
@@ -867,7 +863,7 @@ class Service:
                 self._llm(migration_id),
                 objective=objective,
                 entities=record.design.entities,
-                unique_on_sample=unique,
+                unique_on_sample=set(basis),
                 inputs=inputs,
             )
         except (LLMError, *PROVIDER_ERRORS) as exc:
@@ -878,6 +874,7 @@ class Service:
             gold=result.gold,
             rejected_gold=result.rejected,
             unanswered_questions=result.unanswered,
+            join_basis=basis,
             generation=result.generation,
             created_at=datetime.now(UTC),
         )

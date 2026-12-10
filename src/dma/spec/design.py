@@ -216,6 +216,10 @@ class GoldDesign(StrictModel):
     gold: tuple[GoldTable, ...] = ()
     rejected_gold: tuple[RejectedGold, ...] = ()
     unanswered_questions: tuple[UnansweredQuestion, ...] = ()
+    join_basis: dict[str, str] = {}
+    """The entities a join could reach, each with why its key is unique: measured unique on
+    the validation sample, or unique only after its dedup policy keeps one row per key. The
+    generated join row-count rule still guards every run."""
     generation: GoldGeneration
     created_at: datetime
 

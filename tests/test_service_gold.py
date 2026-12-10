@@ -98,3 +98,17 @@ def test_cli_design_gold_shows_the_tables(designed_migration, config_path, inlin
     )
     shown = CliRunner().invoke(app, ["design", "show", mid, "--config", str(config_path)])
     assert "items_by_customer [q-001]" in shown.output
+
+
+def test_join_eligibility_records_measured_uniqueness_apart_from_uniqueness_after_dedup(
+    designed_migration,
+):
+    near = {"order": {"rows": 1000, "primary_key": {"complete_rows": 1000, "distinct_keys": 995}}}
+    service, mid, _ = designed_migration([gold_answer()], counts=lambda d: measurements(d, **near))
+    gold = service.design_gold(mid)
+
+    assert gold.join_basis["order"] == (
+        "after dedup: 99.5% of sampled keys distinct, and dedup keeps one row per key"
+    )
+    assert gold.join_basis["order_item"] == "measured: every sampled key distinct"
+    assert [t.name for t in gold.gold] == ["items_by_customer"]  # order has a dedup policy
