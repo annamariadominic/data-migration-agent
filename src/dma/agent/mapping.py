@@ -1,0 +1,463 @@
+"""L4 mapping (T18, ADR-0008, ADR-0016): one call per frozen entity proposes how each of its
+columns is filled from the source.
+
+L4 answers with the spec's typed operator union. A provider whose structured output cannot
+take that union is asked again with the untyped `{op, args_json}` form: one that refuses the
+schema, or one whose answer does not validate against it (Anthropic's constrained output, for
+one, can leave `map_values.mapping` empty). `dma.agent.operators` turns the untyped form into
+typed calls, with findings per column; the untyped form never reaches the spec.
+
+Every answer goes through the spec-validity checks: the column is the entity's, the source
+paths exist for the entity's rows, the operator chain type-checks from the source types, its
+final type equals the column's exactly, and several paths only feed a multi-input first step.
+An answer with findings goes back with them and its own previous answer, at most
+`MAX_REPAIRS` times; a column still invalid after that is `blocked`. Mapping ids are assigned
+in code, in entity and column order.
+"""
+
+from __future__ import annotations
+
+import html
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from dma.agent.design import known_paths, resolve_path
+from dma.agent.operators import OperatorProposal, catalogue, operator_call
+from dma.llm import LLMClient, LLMOutput, LLMOutputInvalid
+from dma.llm.models import LLMResult
+from dma.profile.models import SampleProfile
+from dma.spec.contract import ContractPath, ContractTypes
+from dma.spec.models import Alternative, Entity, ExplodeRowSource, Review
+from dma.spec.operators import OperatorCall, chain_type
+from dma.spec.paths import ELEMENT, SpecPath, from_record_root
+
+MAX_REPAIRS = 2
+PROMPT = "mapping/v1"
+PROFILE_SLICE_CAP = 40
+"""Profile lines per entity: every hinted path, then type-compatible ones while the slice has
+fewer than this many."""
+_NUMERIC = {"tinyint", "smallint", "int", "bigint", "float", "double"}
+
+
+# --- Proposal models (LLM-facing; separate from the spec models, ADR-0016) -------------------
+
+
+class _Proposal(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class AlternativeProposal(_Proposal):
+    source_paths: list[str]
+    rationale: str
+
+
+class _ColumnMapping(_Proposal):
+    column: str
+    source_paths: list[str]
+    unsupported: str | None
+    rationale: str
+    confidence: Literal["high", "medium", "low"]
+    alternatives: list[AlternativeProposal]
+
+
+class ColumnMapping(_ColumnMapping):
+    transform: list[OperatorCall]
+
+
+class UntypedColumnMapping(_ColumnMapping):
+    transform: list[OperatorProposal]
+
+
+class EntityMappings(LLMOutput):
+    """L4's answer with the spec's typed operator union."""
+
+    mappings: list[ColumnMapping]
+
+
+class UntypedEntityMappings(LLMOutput):
+    """The same answer with `{op, args_json}` operators, for providers that refuse the union."""
+
+    mappings: list[UntypedColumnMapping]
+
+
+# --- Results ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class MappingAttempt:
+    cache_key: str | None
+    source: Literal["live", "replayed"] | None
+    untyped: bool
+    findings: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ColumnResult:
+    """One column's mapping as the spec stores it, without its id."""
+
+    column: str
+    source_paths: tuple[SpecPath, ...]
+    transform: tuple[OperatorCall, ...]
+    unsupported: str | None
+    rationale: str | None
+    confidence: Literal["high", "medium", "low"] | None
+    alternatives: tuple[Alternative, ...]
+    review: Review
+
+
+@dataclass(frozen=True)
+class EntityResult:
+    entity: str
+    columns: tuple[ColumnResult, ...]
+    attempts: tuple[MappingAttempt, ...] = field(default=())
+    kept_attempt: int | None = None
+    """The index in `attempts` of the answer the columns come from; None when no answer
+    matched the output schema, so every column is blocked."""
+
+    @property
+    def blocked(self) -> tuple[ColumnResult, ...]:
+        return tuple(c for c in self.columns if c.review.status == "blocked")
+
+
+# --- The stage --------------------------------------------------------------------------------
+
+
+def map_entity(
+    client: LLMClient,
+    *,
+    entity: Entity,
+    profile: SampleProfile,
+    fields: Sequence[ContractPath],
+    inputs: Sequence[str],
+) -> EntityResult:
+    """L4 for one entity with up to `MAX_REPAIRS` repairs; columns still invalid are blocked.
+
+    The columns come from the last answer that matched the output schema: each column valid
+    on its own checks keeps its mapping, every other column is blocked. When a later repair
+    did not match the schema, the kept columns say which answer they came from."""
+    types = ContractTypes(fields)
+    known = known_paths(fields)
+    source = entity.row_source
+    explode = source if isinstance(source, ExplodeRowSource) else None
+    base = {
+        "entity": _escaped(entity_block(entity)),
+        "profile_slice": _escaped(profile_slice(entity, profile, types)),
+        "explode": str(explode.path) if explode else None,
+        "pre_transform": explode.pre_transform.op if explode and explode.pre_transform else None,
+        "catalogue": catalogue(),
+        "max_repairs": MAX_REPAIRS,
+    }
+    attempts: list[MappingAttempt] = []
+    findings: list[str] = []
+    previous: str | None = None
+    checked: dict[str, tuple[ColumnResult, list[str]]] = {}
+    kept: int | None = None
+    for attempt in range(MAX_REPAIRS + 1):
+        variables = base | {
+            "attempt": attempt,
+            "findings": [_escaped(f) for f in findings],  # they quote the model's own text
+            "previous": previous,
+        }
+        try:
+            result = client.call_with_fallback(
+                "L4", PROMPT, variables, EntityMappings, UntypedEntityMappings, inputs
+            )
+        except LLMOutputInvalid as exc:
+            findings = [f"the answer did not match the output schema: {exc}"]
+            attempts.append(MappingAttempt(None, None, False, tuple(findings)))
+            previous = None
+            continue
+        checked, findings = check_answer(result.output, entity, types, known)
+        kept = attempt
+        attempts.append(_attempt(result, findings))
+        if not findings:
+            break
+        previous = _escaped(result.output.model_dump_json(indent=1))
+    origin = None
+    if kept is not None and kept != len(attempts) - 1:
+        origin = (
+            f"from L4 answer {kept + 1} of {len(attempts)}; the answers after it did not match "
+            "the output schema"
+        )
+    columns = []
+    for column in entity.columns:
+        if column.name in checked:
+            mapped, problems = checked[column.name]
+            if problems:
+                columns.append(_blocked(mapped, problems, origin))
+            elif origin is not None:
+                columns.append(replace(mapped, review=Review(note=origin)))
+            else:
+                columns.append(mapped)
+        else:
+            columns.append(_missing(column.name, findings))
+    return EntityResult(entity.name, tuple(columns), tuple(attempts), kept)
+
+
+def _attempt(result: LLMResult, findings: list[str]) -> MappingAttempt:
+    return MappingAttempt(
+        result.cache_key,
+        result.source,
+        isinstance(result.output, UntypedEntityMappings),
+        tuple(findings),
+    )
+
+
+# --- Spec-validity checks ---------------------------------------------------------------------
+
+
+def check_answer(
+    answer: EntityMappings | UntypedEntityMappings,
+    entity: Entity,
+    types: ContractTypes,
+    known: dict[str, SpecPath],
+) -> tuple[dict[str, tuple[ColumnResult, list[str]]], list[str]]:
+    """Each proposed column as the spec would store it with the problems that keep it from
+    running, and every finding L4 must fix (per column, then the columns missing).
+
+    A column proposed more than once is ambiguous: its first entry is kept with the
+    repetition as one of its problems, so it is blocked unless a repair resolves it."""
+    columns = {c.name: c for c in entity.columns}
+    counts = Counter(m.column for m in answer.mappings)
+    findings: list[str] = []
+    checked: dict[str, tuple[ColumnResult, list[str]]] = {}
+    for proposal in answer.mappings:
+        if proposal.column not in columns:
+            findings.append(
+                f"{proposal.column} is not a column of {entity.name}; map only its columns"
+            )
+            continue
+        if proposal.column in checked:
+            continue
+        mapped, problems, advice = check_column(proposal, entity, types, known)
+        if counts[proposal.column] > 1:
+            problems.append(f"mapped {counts[proposal.column]} times; give it one entry")
+        checked[proposal.column] = (mapped, problems)
+        findings += [f"column {proposal.column}: {p}" for p in problems + advice]
+    for name in columns:
+        if name not in counts:
+            findings.append(
+                f"column {name} has no entry; map it, or mark it unsupported with a reason"
+            )
+    return checked, findings
+
+
+def check_column(
+    proposal: ColumnMapping | UntypedColumnMapping,
+    entity: Entity,
+    types: ContractTypes,
+    known: dict[str, SpecPath],
+) -> tuple[ColumnResult, list[str], list[str]]:
+    """The column's mapping, why it cannot run (empty when it can), and what is wrong with
+    its alternatives. An alternative is only ever a note for review: one whose paths cannot be
+    read for the entity's rows is left out of the result, and never blocks the column."""
+    column = next(c for c in entity.columns if c.name == proposal.column)
+    problems: list[str] = []
+    paths: list[SpecPath] = []
+    for text in proposal.source_paths:
+        path, problem = resolve_path(text, known)
+        if problem is not None:
+            problems.append(f"source path {text!r}: {problem}")
+        else:
+            paths.append(path)
+    calls: list[OperatorCall] = []
+    for step in proposal.transform:
+        if isinstance(step, OperatorProposal):
+            call, call_problems = operator_call(step)
+            problems += call_problems
+            if call is not None:
+                calls.append(call)
+        else:
+            calls.append(step)
+    unsupported = (proposal.unsupported or "").strip() or None
+    if unsupported is not None and (proposal.source_paths or proposal.transform):
+        problems.append("an unsupported column takes no source paths or transform")
+    elif unsupported is None and not proposal.source_paths:
+        problems.append("give a source path, or say why the column is unsupported")
+    elif unsupported is None and not problems:
+        source_types = []
+        for path in paths:
+            kind, problem = types.path_type(path, entity)
+            if problem is not None:
+                problems.append(problem)
+            source_types.append(kind)
+        if not problems:
+            output, chain_problems = chain_type(source_types, calls)
+            problems += chain_problems
+            if output is not None and output != column.type:
+                problems.append(
+                    f"the chain produces {output}, but the column is {column.type}; end it "
+                    "with a cast"
+                )
+    alternatives, advice = _alternatives(proposal.alternatives, entity, types, known)
+    mapped = ColumnResult(
+        column=column.name,
+        source_paths=tuple(paths),
+        transform=tuple(calls) if unsupported is None else (),
+        unsupported=unsupported,
+        rationale=proposal.rationale.strip() or None,
+        confidence=proposal.confidence,
+        alternatives=tuple(alternatives),
+        review=Review(),
+    )
+    return mapped, problems, advice
+
+
+def _alternatives(
+    proposed: Sequence[AlternativeProposal],
+    entity: Entity,
+    types: ContractTypes,
+    known: dict[str, SpecPath],
+) -> tuple[list[Alternative], list[str]]:
+    """The alternatives whose every path resolves and can be read for the entity's rows, and
+    a finding for each one that cannot."""
+    kept: list[Alternative] = []
+    advice: list[str] = []
+    for n, alt in enumerate(proposed, start=1):
+        paths: list[SpecPath] = []
+        wrong: list[str] = []
+        for text in alt.source_paths:
+            path, problem = resolve_path(text, known)
+            if problem is None:
+                problem = types.path_type(path, entity)[1]
+            if problem is not None:
+                wrong.append(f"path {text!r}: {problem}")
+            else:
+                paths.append(path)
+        if not alt.source_paths:
+            wrong.append("it names no source path")
+        if wrong:
+            advice.append(f"alternative {n}: " + "; ".join(wrong) + "; fix it or drop it")
+            continue
+        kept.append(Alternative(source_paths=tuple(paths), rationale=alt.rationale or None))
+    return kept, advice
+
+
+def _blocked(mapped: ColumnResult, problems: list[str], origin: str | None = None) -> ColumnResult:
+    """A column still invalid after every repair: kept with what parsed, never run."""
+    note = f"blocked after {MAX_REPAIRS} repairs: " + "; ".join(problems)
+    if origin is not None:
+        note += f" ({origin})"
+    unsupported = mapped.unsupported
+    if not mapped.source_paths and unsupported is None:
+        unsupported = "no valid source path was proposed"
+    return ColumnResult(
+        column=mapped.column,
+        source_paths=mapped.source_paths,
+        transform=() if unsupported is not None else mapped.transform,
+        unsupported=unsupported,
+        rationale=mapped.rationale,
+        confidence=mapped.confidence,
+        alternatives=mapped.alternatives,
+        review=Review(status="blocked", reviewer="spec_validity", note=note),
+    )
+
+
+def _missing(column: str, findings: Sequence[str]) -> ColumnResult:
+    note = f"blocked after {MAX_REPAIRS} repairs: L4 proposed no mapping for this column"
+    mine = [f for f in findings if f.startswith(f"column {column} ")]
+    if mine:
+        note += " (" + "; ".join(mine) + ")"
+    return ColumnResult(
+        column=column,
+        source_paths=(),
+        transform=(),
+        unsupported="L4 proposed no mapping",
+        rationale=None,
+        confidence=None,
+        alternatives=(),
+        review=Review(status="blocked", reviewer="spec_validity", note=note),
+    )
+
+
+# --- Paths and prompt variables ---------------------------------------------------------------
+
+
+def entity_block(entity: Entity) -> str:
+    source = entity.row_source
+    if isinstance(source, ExplodeRowSource):
+        row = f"explode {source.path}"
+        if source.pre_transform is not None:
+            row += f" after {source.pre_transform.op}"
+    else:
+        row = "root (one row per record)"
+    lines = [
+        f"Name: {entity.name}",
+        f"Description: {entity.description}",
+        f"Row source: {row}",
+        f"Grain: {entity.grain}",
+        f"Primary key: {', '.join(entity.primary_key)}",
+    ]
+    for fk in entity.foreign_keys:
+        lines.append(
+            f"Foreign key: ({', '.join(fk.columns)}) -> "
+            f"{fk.ref_entity}({', '.join(fk.ref_columns)})"
+        )
+    lines.append("Columns:")
+    for c in entity.columns:
+        parts = [f"  {c.name}: {c.type}", "nullable" if c.nullable else "not null"]
+        if c.semantic_role:
+            parts.append(f"role {c.semantic_role}")
+        if c.expected_domain:
+            parts.append(f"domain {c.expected_domain}")
+        hints = ", ".join(str(h) for h in c.source_hints) or "none"
+        parts.append(f"hints {hints}")
+        lines.append("; ".join(parts) + (f" -- {c.description}" if c.description else ""))
+    return "\n".join(lines)
+
+
+def slice_paths(entity: Entity, types: ContractTypes) -> list[SpecPath]:
+    """The paths L4 sees for `entity`, from the record root: every hinted path (L4 cannot map a
+    column from a path it is not shown), then the leaves its rows can read whose type can
+    become one of its column types, up to `PROFILE_SLICE_CAP` paths in all."""
+    source = entity.row_source
+    explode = source.path if isinstance(source, ExplodeRowSource) else None
+    wanted = {c.type for c in entity.columns}
+    chosen: list[SpecPath] = []
+    for column in entity.columns:
+        for hint in column.source_hints:
+            path = from_record_root(hint, explode)
+            if explode is not None and path.segments not in types.flat:
+                path = SpecPath(explode.segments[:-1])  # the string a pre-transform splits
+            if path not in chosen:
+                chosen.append(path)
+    for segments, kind in types.flat.items():
+        if len(chosen) >= PROFILE_SLICE_CAP:
+            break
+        path = SpecPath(segments)
+        if path in chosen or kind in ("struct", "array"):
+            continue
+        readable = ELEMENT not in segments
+        under = explode is not None and segments[: len(explode.segments)] == explode.segments
+        if (readable or under) and _compatible(kind, wanted):
+            chosen.append(path)
+    return chosen
+
+
+def _compatible(kind: str, wanted: set[str]) -> bool:
+    """Whether a chain could plausibly turn a `kind` value into one of the wanted types."""
+    if kind in wanted or kind == "string":
+        return True
+    plain = {w.split("(")[0] for w in wanted}
+    return kind in _NUMERIC and bool(plain & (_NUMERIC | {"decimal", "string", "boolean"}))
+
+
+def profile_slice(entity: Entity, profile: SampleProfile, types: ContractTypes) -> str:
+    lines = {p.path: line for p, line in zip(profile.paths, profile.lines(), strict=True)}
+    shown = []
+    for path in slice_paths(entity, types):
+        line = lines.get(str(path))
+        if line is not None:
+            shown.append(line)
+        else:
+            kind = types.flat.get(path.segments)
+            shown.append(f"{path}: {kind} (not in the profile)")
+    return "\n".join(shown)
+
+
+def _escaped(text: str) -> str:
+    return html.escape(text, quote=False)

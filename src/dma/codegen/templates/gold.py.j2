@@ -1,8 +1,9 @@
 """Gold: aggregates over published silver. Generated from spec v{{ spec_version }}; do not edit.
 
 Each gold table is a plan of plain values; `dma_runtime.aggregate.build_table` reads its source
-entity's published silver, applies the filters (ANDed, before aggregation), groups by the grain
-and computes the measures, then judges the grain and control-total fail rules.
+entity's published silver, left-joins its one dimension entity's (many-to-one) when it has a
+join, applies the filters (ANDed, before aggregation), groups by the grain and computes the
+measures, then judges the join row-count, grain and control-total fail rules.
 """
 
 from __future__ import annotations
@@ -33,6 +34,9 @@ PLANS: dict[str, aggregate.GoldPlan] = {
             aggregate.Measure({{ m.name | literal }}, {{ m.agg | literal }}, {{ m.column | literal }}),
     {% endfor %}
         ),
+    {% if table.join_to %}
+        join=aggregate.Join({{ table.join_to | literal }}, {{ table.join_on | literal }}),
+    {% endif %}
     ),
 {% endfor %}
 }

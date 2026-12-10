@@ -10,7 +10,7 @@ import json
 import pytest
 from design_helpers import FIELDS, column, entity, proposal
 
-from dma.agent.design import DesignProposal, _known_paths, check_proposal, to_design, to_proposal
+from dma.agent.design import DesignProposal, check_proposal, known_paths, to_design, to_proposal
 from dma.agent.operators import OperatorProposal, operator_call
 from dma.spec.design_checks import design_findings, normalised
 from dma.spec.models import TargetDesign
@@ -20,7 +20,7 @@ pytestmark = pytest.mark.unit
 
 def findings(answer: dict) -> list[str]:
     _, _, found = check_proposal(
-        DesignProposal.model_validate(answer), FIELDS, _known_paths(FIELDS), design_version=1
+        DesignProposal.model_validate(answer), FIELDS, known_paths(FIELDS), design_version=1
     )
     return found
 
@@ -32,7 +32,7 @@ def by_name(answer, name):
 
 def test_a_valid_design_passes_and_ids_are_assigned_in_code():
     design, dispositions, found = check_proposal(
-        DesignProposal.model_validate(proposal()), FIELDS, _known_paths(FIELDS), 3
+        DesignProposal.model_validate(proposal()), FIELDS, known_paths(FIELDS), 3
     )
     assert found == []
     assert design is not None and design.design_version == 3
@@ -229,7 +229,7 @@ def test_normalised_names():
 
 
 def test_the_converter_round_trips_through_the_proposal_form():
-    known = _known_paths(FIELDS)
+    known = known_paths(FIELDS)
     design, dispositions, _ = to_design(DesignProposal.model_validate(proposal()), known, 1)
     assert design is not None
     again, again_dispositions, found = to_design(to_proposal(design, dispositions), known, 1)
@@ -237,7 +237,7 @@ def test_the_converter_round_trips_through_the_proposal_form():
 
 
 def test_the_validator_works_on_spec_models_directly():
-    known = _known_paths(FIELDS)
+    known = known_paths(FIELDS)
     design, dispositions, _ = to_design(DesignProposal.model_validate(proposal()), known, 1)
     assert design is not None
     assert design_findings(design, dispositions, FIELDS) == []
@@ -354,7 +354,7 @@ def test_a_key_may_not_repeat_a_column(change, finding):
 
 def test_dedup_keys_may_not_repeat_a_column():
     design, dispositions, found = check_proposal(
-        DesignProposal.model_validate(proposal()), FIELDS, _known_paths(FIELDS), 1
+        DesignProposal.model_validate(proposal()), FIELDS, known_paths(FIELDS), 1
     )
     assert design is not None and found == []
     order = next(e for e in design.entities if e.name == "order")
@@ -385,7 +385,7 @@ def test_generated_foreign_key_names_never_collide():
         {"columns": ["order_id"], "ref_entity": "customer", "ref_columns": ["order_id"]},
         {"columns": ["order_id"], "ref_entity": "customer", "ref_columns": ["order_id"]},
     ]
-    design, _, _ = to_design(DesignProposal.model_validate(answer), _known_paths(FIELDS), 1)
+    design, _, _ = to_design(DesignProposal.model_validate(answer), known_paths(FIELDS), 1)
     assert design is not None
     names = [fk.name for e in design.entities for fk in e.foreign_keys if e.name == "order_item"]
     assert len(names) == len(set(names)) == 4

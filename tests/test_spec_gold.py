@@ -63,11 +63,13 @@ def test_p0_core_vocabulary_is_rejected_at_p0_thin_and_accepted_at_p0_core(chang
 
 
 @pytest.mark.unit
-def test_a_spec_using_gated_gold_vocabulary_does_not_validate(hand_written_spec):
-    hand_written_spec["design"]["gold"] = [_thin_table(join=_JOIN)]
+def test_the_spec_gate_is_p0_core(hand_written_spec):
+    from dma.spec.gold import GOLD_FEATURE_TIER
 
-    with pytest.raises(ValidationError, match="join"):
-        MigrationSpec.from_json(json.dumps(hand_written_spec))
+    assert GOLD_FEATURE_TIER == "P0-core"
+    hand_written_spec["design"]["gold"] = [_thin_table(join=_JOIN, filters=_TWO_FILTERS)]
+    spec = MigrationSpec.from_json(json.dumps(hand_written_spec))
+    assert spec.design.gold[0].join is not None
 
 
 @pytest.mark.unit

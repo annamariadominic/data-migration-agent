@@ -15,6 +15,7 @@ from dma import __version__, runtime
 
 if TYPE_CHECKING:
     from dma.service import DesignState, DriftReport, Job, Service
+    from dma.spec.models import MigrationSpec
     from dma.spec.objective import CriticalField, Framing, MigrationObjective, ObjectiveDraft
 
 app = typer.Typer(help="Data migration agent.", no_args_is_help=True)
@@ -24,10 +25,12 @@ run_app = typer.Typer(help="List runs.", no_args_is_help=True)
 objective_app = typer.Typer(help="Frame and confirm the objective.", no_args_is_help=True)
 job_app = typer.Typer(help="Follow long stages run as jobs.", no_args_is_help=True)
 design_app = typer.Typer(help="Design silver from the objective.", no_args_is_help=True)
+mapping_app = typer.Typer(help="Map a checked design into an agent spec.", no_args_is_help=True)
 app.add_typer(migration_app, name="migration")
 app.add_typer(batch_app, name="batch")
 app.add_typer(objective_app, name="objective")
 app.add_typer(design_app, name="design")
+app.add_typer(mapping_app, name="mapping")
 app.add_typer(run_app, name="run")
 app.add_typer(job_app, name="job")
 
@@ -420,6 +423,23 @@ def design_override(
         typer.echo(f"design v{version:03d}: proceeding past failed data checks ({decision.reason})")
 
 
+@design_app.command("gold")
+def design_gold(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    version: Annotated[int | None, typer.Option(help="Version (default: the latest).")] = None,
+    wait: Annotated[
+        bool, typer.Option("--wait/--detach", help="Wait for the job, or leave it running.")
+    ] = True,
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Design gold for a version whose data checks passed or were overridden (L3): one to
+    three tables answering the confirmed questions. A table still invalid after two repairs is
+    rejected; silver goes on without it. A version is designed once and keeps its gold."""
+    with _service(config) as service:
+        job = service.start_design_gold(migration_id, version)
+        _echo_design_job(service, migration_id, job, wait, config)
+
+
 def _echo_design_job(
     service: Service, migration_id: str, job: Job, wait: bool, config: Path
 ) -> None:
@@ -526,6 +546,114 @@ def _echo_checks(state: DesignState, migration_id: str, config: Path) -> None:
         for command in ("rerun", "abandon", 'override --reason "..."'):
             verb, *rest = command.split(" ", 1)
             typer.echo(f"    dma design {verb} {where}{' ' + rest[0] if rest else ''}")
+    _echo_gold(state)
+
+
+def _echo_gold(state: DesignState) -> None:
+    gold = state.gold
+    if gold is None:
+        if state.ready:
+            typer.echo("  gold: not designed yet (dma design gold)")
+        return
+    typer.echo(
+        f"  gold ({gold.generation.stage}, {_plural(len(gold.generation.attempts) - 1, 'repair')}):"
+        f" {_plural(len(gold.gold), 'table')}, {len(gold.rejected_gold)} rejected"
+    )
+    for table in gold.gold:
+        typer.echo(f"    {table.name} [{', '.join(table.serves_questions)}]: {table.summary()}")
+    for rejected in gold.rejected_gold:
+        typer.echo(f"    REJECTED {rejected.name}: {rejected.summary()}")
+        for finding in rejected.findings:
+            typer.echo(f"      - {finding}")
+    for question in gold.unanswered_questions:
+        typer.echo(f"    unanswered {question.question_id}: {question.reason}")
+
+
+@mapping_app.command("run")
+def mapping_run(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    design: Annotated[
+        int | None, typer.Option(help="Design version (default: the latest).")
+    ] = None,
+    wait: Annotated[
+        bool, typer.Option("--wait/--detach", help="Wait for the job, or leave it running.")
+    ] = True,
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Map a design version whose data checks passed or were overridden with L4: one call per
+    entity, at most two repairs; a mapping still invalid is blocked. Saves the next spec
+    version, a draft. Runs as a job of the migration."""
+    with _service(config) as service:
+        job = service.start_map_design(migration_id, design)
+        follow = f"  dma job show {migration_id} {job.job_id} --config {shlex.quote(str(config))}"
+        if not wait:
+            typer.echo(f"started job {job.job_id}; follow it with:\n{follow}")
+            return
+        try:
+            job = service.wait_job(migration_id, job.job_id)
+        except KeyboardInterrupt:
+            typer.echo(f"stopped waiting; job {job.job_id} runs on. Follow it with:\n{follow}")
+            raise typer.Exit(130) from None
+        if job.status != "succeeded":
+            typer.echo(f"error: {job.error}", err=True)
+            raise typer.Exit(1)
+        _echo_spec(service.get_spec(migration_id, job.result["spec_version"]))
+
+
+@mapping_app.command("show")
+def mapping_show(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    version: Annotated[int | None, typer.Option(help="Spec version (default: the latest).")] = None,
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Show a spec version's mappings, blocked ones with why, and its source dispositions."""
+    with _service(config) as service:
+        _echo_spec(service.get_spec(migration_id, version))
+
+
+def _echo_spec(spec: MigrationSpec) -> None:
+    from dma.service.agent_spec import execution_blockers
+
+    blocked = [m for m in spec.mappings if m.review.status == "blocked"]
+    typer.echo(
+        f"spec v{spec.spec_version:03d} ({spec.origin}, {spec.status}) from design "
+        f"v{spec.design.design_version:03d}: {_plural(len(spec.mappings), 'mapping')}, "
+        f"{len(blocked)} blocked"
+    )
+    validation = spec.design.validation
+    if validation is not None and validation.status == "overridden":
+        typer.echo(f"  design validation overridden by {validation.who}: {validation.reason}")
+    for m in spec.mappings:
+        source = ", ".join(str(p) for p in m.source_paths) or "-"
+        if m.unsupported is not None:
+            chain = f"unsupported: {m.unsupported}"
+        else:
+            chain = " | ".join(c.op for c in m.transform) or "identity"
+        confidence = f" ({m.proposer_confidence})" if m.proposer_confidence else ""
+        typer.echo(f"  {m.mapping_id}  {m.target} <- {source} | {chain}{confidence}")
+        if m.review.status == "blocked":
+            typer.echo(f"      BLOCKED {m.review.note}")
+    typer.echo(f"  rules: {_plural(len(spec.rules), 'rule')} generated from the design")
+    blockers = execution_blockers(spec)
+    if blockers:
+        typer.echo(
+            f"  not ready to run: {_plural(len(blockers), 'execution blocker')} "
+            "(the package compiles, but these tables cannot be built until review fixes them)"
+        )
+        for b in blockers:
+            typer.echo(f"    {b}")
+    design = spec.design
+    typer.echo(
+        f"  gold: {_plural(len(design.gold), 'table')}, {len(design.rejected_gold)} rejected, "
+        f"{len(design.unanswered_questions)} unanswered"
+    )
+    for table in design.gold:
+        typer.echo(f"    {table.name} [{', '.join(table.serves_questions)}]: {table.summary()}")
+    typer.echo("  source dispositions:")
+    for d in spec.source_dispositions:
+        typer.echo(f"    {d.path}: {d.status} ({d.reason})")
+    if not spec.source_dispositions:
+        typer.echo("    none")
 
 
 @job_app.command("list")

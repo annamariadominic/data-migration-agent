@@ -48,6 +48,9 @@ mv .venv .venv.nosync && ln -s .venv.nosync .venv && chflags -R nohidden .venv.n
 | `uv run dma design rerun MIGRATION --version N` | After failed data checks: one L2 call given the findings, changing only the affected entities, frozen as the next version and checked in turn |
 | `uv run dma design abandon MIGRATION --version N [--reason TEXT]` | After failed data checks: L3 and L4 never run on this version |
 | `uv run dma design override MIGRATION --version N --reason TEXT` | After failed data checks: proceed anyway; the spec carries `validation: overridden` with the reason and who, and the run report shows it |
+| `uv run dma design gold MIGRATION [--version N] [--wait/--detach]` | Designs gold with L3 for a version whose data checks passed or were overridden: one to three tables, each citing a confirmed question, checked by the gold validator with at most two repairs. A table still invalid is rejected (silver goes on); questions no table answers are listed. Written once as `designs/v<NNN>.gold.json`; `mapping run` carries it into the spec. Runs as a job of the migration |
+| `uv run dma mapping run MIGRATION [--design N] [--wait/--detach]` | Maps a design version whose data checks passed or were overridden with L4: one call per entity, at most two repairs; a mapping still invalid is `blocked`. Saves the next spec version, a draft agent spec with generated rules and source dispositions, after checking its package compiles. Runs as a job of the migration |
+| `uv run dma mapping show MIGRATION [--version N]` | Shows a spec version's mappings (source paths, operator chain, confidence), blocked ones with why, its execution blockers, and its source dispositions |
 | `uv run dma run list MIGRATION` | Lists a migration's runs |
 | `make test` | Unit and Spark tests |
 | `make e2e` | Subprocess tests of runnable packages |

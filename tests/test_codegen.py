@@ -260,13 +260,14 @@ def test_each_gold_table_is_generated_as_a_plan_of_literals(tmp_path):
     assert (plan.name, plan.source, plan.group_by) == (
         "open_business_by_state",
         "business",
-        (("state", "region"),),
+        (("business.state", "region"),),
     )
-    assert [(f.column, f.op, f.value) for f in plan.filters] == [("is_open", "eq", True)]
+    assert plan.join is None
+    assert [(f.column, f.op, f.value) for f in plan.filters] == [("business.is_open", "eq", True)]
     assert [(m.name, m.agg, m.column) for m in plan.measures] == [
         ("businesses", "count", None),
-        ("total_reviews", "sum", "review_count"),
-        ("avg_stars", "avg", "stars"),
+        ("total_reviews", "sum", "business.review_count"),
+        ("avg_stars", "avg", "business.stars"),
     ]
     assert type(plan).__name__ == aggregate.GoldPlan.__name__
 

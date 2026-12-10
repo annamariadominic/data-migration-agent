@@ -17,6 +17,7 @@ from dma.llm.models import (
     LLMOutputInvalid,
     LLMResult,
     MissingAPIKey,
+    SchemaUnsupported,
 )
 from dma.llm.prompts import Prompt, PromptStore
 from dma.workspace import LLMCache
@@ -35,6 +36,7 @@ __all__ = [
     "Prompt",
     "PromptStore",
     "Request",
+    "SchemaUnsupported",
     "ScriptedTransport",
     "Transport",
     "cache_identity",

@@ -17,7 +17,7 @@ import anthropic
 import openai
 from pydantic import ValidationError
 
-from dma.llm.models import LLMOutput, LLMOutputInvalid, MissingAPIKey
+from dma.llm.models import LLMOutput, LLMOutputInvalid, MissingAPIKey, SchemaUnsupported
 
 RETRIES = 3
 BACKOFF_SECONDS = 1.0
@@ -134,7 +134,9 @@ class AnthropicTransport:
         except anthropic.BadRequestError as refused:
             try:
                 done = self._forced_tool(request, common)
-            except anthropic.BadRequestError:
+            except anthropic.BadRequestError as again:
+                if "schema" in str(again).lower():
+                    raise SchemaUnsupported(f"anthropic: {again}") from again
                 raise refused from None
             self._forced_tool_models.add(request.model)
             return done
@@ -185,7 +187,12 @@ class OpenAITransport:
             kwargs["max_output_tokens"] = request.max_tokens
         if request.temperature is not None:
             kwargs["temperature"] = request.temperature
-        response = send(lambda: self.client.responses.parse(**kwargs), self.sleep, "openai")
+        try:
+            response = send(lambda: self.client.responses.parse(**kwargs), self.sleep, "openai")
+        except openai.BadRequestError as refused:
+            if "invalid schema" in str(refused).lower():
+                raise SchemaUnsupported(f"openai: {refused}") from refused
+            raise
         return Completion(
             output=_validate(request.output_model, response.output_parsed, "openai"),
             resolved_model=response.model,

@@ -477,8 +477,8 @@ def test_a_single_entity_gold_table_is_ready():
     ("table", "finding"),
     [
         (_gold(source="nope"), "source nope is not an entity"),
-        (_gold(name="business"), "business is already a table name"),
-        (_gold(name="bronze"), "bronze is already a table name"),
+        (_gold(name="business"), "business collides with entity business once normalised"),
+        (_gold(name="bronze"), "bronze clashes with the reserved table name bronze"),
         (_gold(group_by=[{"column": "review.stars"}]), "review.stars is not a column of business"),
         (
             _gold(group_by=[{"column": "business.nope"}]),
@@ -533,7 +533,11 @@ def test_a_date_or_timestamp_filter_needs_a_value_spark_can_cast(kind, value, re
         flt = {"column": "business.opened", "op": "ge", "value": value}
         d["design"]["gold"] = [_gold(filters=[flt])]
 
-    findings = [f for f in _findings(spec=_spec(edit)) if "opened" in f and "gold" in f]
+    findings = [
+        f
+        for f in _findings(spec=_spec(edit))
+        if "opened" in f and "gold" in f and "no runnable mapping" not in f  # unmapped here
+    ]
     assert findings == (
         []
         if ready
@@ -542,3 +546,23 @@ def test_a_date_or_timestamp_filter_needs_a_value_spark_can_cast(kind, value, re
             f"ISO {kind}"
         ]
     )
+
+
+def test_approved_gold_reading_a_column_no_executable_mapping_fills_is_refused():
+    def edit(d):
+        d["design"]["gold"] = [_gold()]
+        _mapping(d, "m-010")["review"] = {"status": "rejected", "reviewer": "anna"}
+
+    findings = [f for f in _findings(spec=_spec(edit)) if f.startswith("gold table")]
+    assert findings == [
+        "gold table business_by_state: it reads business.review_count, which no runnable "
+        "mapping fills, so it would be all null; approval moves such a table to rejected_gold"
+    ]
+
+
+def test_gold_tables_whose_names_collide_once_normalised_are_refused():
+    findings = _findings(spec=_with_gold(_gold(), _gold(name="businessby_state")))
+    assert (
+        "gold table names business_by_state and businessby_state collide once normalised "
+        "(businessbystate); give each table its own name"
+    ) in findings

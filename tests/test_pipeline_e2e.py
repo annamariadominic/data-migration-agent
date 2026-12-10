@@ -189,12 +189,10 @@ def test_gold_aggregates_the_published_silver_and_passes_its_fail_rules(publishe
     assert set(rows[0].asDict()) == {"state", "businesses", "total_reviews", "avg_stars", "_run_id"}
 
 
-def test_without_dedup_a_duplicate_key_fails_the_table_and_blocks_its_dependants(tmp_path):
-    from dma.service import open_service
-
-    spec = json.loads(DEV_SPEC.read_text())
+def _with_status_child(spec: dict) -> dict:
+    """Add business_status, one row per business with a foreign key to business, and a gold
+    table that joins it to business (many-to-one)."""
     business = spec["design"]["entities"][0]
-    business["dedup"] = None
     child = json.loads(json.dumps(business))
     child.update(name="business_status", primary_key=["business_id"], dedup={})
     child["columns"] = [c for c in child["columns"] if c["name"] in ("business_id", "is_open")]
@@ -213,6 +211,75 @@ def test_without_dedup_a_duplicate_key_fails_the_table_and_blocks_its_dependants
             mapping_id=f"m-{100 + n}", target=m["target"].replace("business.", "business_status.")
         )
         spec["mappings"].append(m)
+    rule = {**spec["rules"][0], "rule_id": "r-101", "target": "business_status.business_id"}
+    spec["rules"].append(rule)  # the planted null id is quarantined here too
+    spec["design"]["gold"].append(JOINED_GOLD)
+    return spec
+
+
+JOINED_GOLD = {
+    "name": "status_by_state",
+    "serves_questions": ["q-001"],
+    "source": "business_status",
+    "join": {
+        "to": "business",
+        "on": [["business_id", "business_id"]],
+        "relationship_ref": "business_status.fk_business",
+    },
+    "filters": [
+        {"column": "business_status.is_open", "op": "is_not_null"},
+        {"column": "business.state", "op": "in", "value": ["AZ", "NV", "PA"]},
+    ],
+    "group_by": [{"column": "business.state", "as": "state"}],
+    "measures": [
+        {"name": "businesses", "agg": "count"},
+        {"name": "distinct_ids", "agg": "count_distinct", "column": "business.business_id"},
+        {"name": "lowest_stars", "agg": "min", "column": "business.stars"},
+        {"name": "highest_stars", "agg": "max", "column": "business.stars"},
+    ],
+}
+
+
+def test_a_joined_gold_table_publishes_with_its_join_row_count_rule(tmp_path, spark):
+    from pyspark.sql import functions as F
+
+    from dma.runtime.io import read_table
+    from dma.service import open_service
+
+    spec_path = tmp_path / "joined.json"
+    spec_path.write_text(json.dumps(_with_status_child(json.loads(DEV_SPEC.read_text()))))
+    service = open_service(_config(tmp_path / "svc", dev_spec=spec_path), env_file=None)
+    migration, _, run = _run(service, FIXTURE)
+
+    assert run.status == "published", run.error
+    report = service.get_report(migration.migration_id, run.run_id)
+    assert report is not None
+    gold = report.tables["status_by_state"]
+    assert (gold.layer, gold.status) == ("gold", "published"), gold.reason
+    assert {r.rule_id: r.failed for r in gold.rules} == {
+        "join_row_count": 0,
+        "grain_unique": 0,
+        "control_total": 0,
+    }
+    business = read_table(spark, report.tables["business"].path, "delta")
+    expected = {
+        r["state"]: r["n"]
+        for r in business.where("state in ('AZ', 'NV', 'PA') and is_open is not null")
+        .groupBy("state")
+        .agg(F.count("*").alias("n"))
+        .collect()
+    }
+    rows = read_table(spark, gold.path, "delta").collect()
+    assert {r["state"]: r["businesses"] for r in rows} == expected
+    assert all(r["distinct_ids"] == r["businesses"] for r in rows)
+    assert all(r["lowest_stars"] <= r["highest_stars"] for r in rows if r["lowest_stars"])
+
+
+def test_without_dedup_a_duplicate_key_fails_the_table_and_blocks_its_dependants(tmp_path):
+    from dma.service import open_service
+
+    spec = _with_status_child(json.loads(DEV_SPEC.read_text()))
+    spec["design"]["entities"][0]["dedup"] = None
     spec_path = tmp_path / "no_dedup.json"
     spec_path.write_text(json.dumps(spec))
 
@@ -231,6 +298,9 @@ def test_without_dedup_a_duplicate_key_fails_the_table_and_blocks_its_dependants
     gold = report.tables["open_business_by_state"]
     assert (gold.layer, gold.status) == ("gold", "blocked")
     assert gold.reason == "business did not publish; not processed: 50 records"
+    joined = report.tables["status_by_state"]
+    assert (joined.layer, joined.status) == ("gold", "blocked")
+    assert joined.reason == ("business_status, business did not publish; not processed: 50 records")
     assert report.tables["bronze"].status == "published"
 
 

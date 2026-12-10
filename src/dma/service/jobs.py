@@ -77,11 +77,36 @@ def _rerun_design(service: Service, params: dict[str, Any]) -> Any:
     return _checked(design.design_version, checks)
 
 
+def _design_gold(service: Service, params: dict[str, Any]) -> Any:
+    gold = service.design_gold(params["migration_id"], params.get("design_version"))
+    return {
+        "design_version": gold.design_version,
+        "gold": len(gold.gold),
+        "rejected": len(gold.rejected_gold),
+        "unanswered": len(gold.unanswered_questions),
+    }
+
+
+def _map_design(service: Service, params: dict[str, Any]) -> Any:
+    from dma.service import agent_spec
+
+    spec = service.map_design(params["migration_id"], params.get("design_version"))
+    blocked = sum(m.review.status == "blocked" for m in spec.mappings)
+    return {
+        "spec_version": spec.spec_version,
+        "mappings": len(spec.mappings),
+        "blocked": blocked,
+        "execution_blockers": len(agent_spec.execution_blockers(spec)),
+    }
+
+
 KINDS: dict[JobKind, Kind] = {
     "frame_objective": _frame_objective,
     "design_silver": _design_silver,
     "check_design": _check_design,
     "rerun_design": _rerun_design,
+    "design_gold": _design_gold,
+    "map_design": _map_design,
 }
 
 
