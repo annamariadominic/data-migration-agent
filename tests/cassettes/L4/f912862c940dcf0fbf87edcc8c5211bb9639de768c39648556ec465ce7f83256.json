@@ -27,14 +27,14 @@
   },
   "input_tokens": 8501,
   "key": "f912862c940dcf0fbf87edcc8c5211bb9639de768c39648556ec465ce7f83256",
-  "latency_ms": 6517.852063989267,
+  "latency_ms": 6300.88507104665,
   "output": {
     "mappings": [
       {
         "alternatives": [],
         "column": "business_id",
         "confidence": "high",
-        "rationale": "The business id is read from the record root and is the same for every exploded category element.",
+        "rationale": "The business_id is read from the record root and repeated for every category element; it is already a string.",
         "source_paths": [
           "business_id"
         ],
@@ -44,7 +44,7 @@
       {
         "alternatives": [
           {
-            "rationale": "The raw comma-separated string is the pre-split source, but the row grain needs one element per row, so @elem is used instead.",
+            "rationale": "The raw comma-separated string, but the entity is one row per element, so the exploded element is the right source.",
             "source_paths": [
               "categories"
             ]
@@ -52,7 +52,7 @@
         ],
         "column": "category",
         "confidence": "medium",
-        "rationale": "Each element of the split categories array is one category label, already trimmed and non-empty, so it passes through unchanged; no operator can decode HTML entities such as &amp; in general.",
+        "rationale": "Each element of the split categories array is one trimmed category string. The &amp; in the profile is only the display escaping of '&', so no entity decoding is needed and no operator for it exists.",
         "source_paths": [
           "@elem"
         ],
@@ -61,8 +61,8 @@
       }
     ]
   },
-  "output_tokens": 576,
-  "prompt_sha256": "cdcd3d4ca33aa77b2c33d1a094da6e065156e20ba7b0210a33d651046b5e8b87",
-  "recorded_at": "2026-12-10T10:41:32+00:00",
+  "output_tokens": 567,
+  "prompt_sha256": "8650395565a2bd6c0a22d3071fda9bed8b9790127b2ea79a42ffc4afe6e16b59",
+  "recorded_at": "2026-12-10T12:16:28+00:00",
   "resolved_model": "claude-sonnet-5-5"
 }

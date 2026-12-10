@@ -27,7 +27,7 @@
   },
   "input_tokens": 6485,
   "key": "773004a7d2c7638eb84e58ddeb28a6405f7f896054198dddd202893cf6c749ab",
-  "latency_ms": 19369.76919398876,
+  "latency_ms": 22791.21242900146,
   "output": {
     "mappings": [
       {
@@ -45,7 +45,7 @@
         "alternatives": [],
         "column": "name",
         "confidence": "high",
-        "rationale": "Direct string copy of name.",
+        "rationale": "Direct string passthrough.",
         "source_paths": [
           "name"
         ],
@@ -56,7 +56,7 @@
         "alternatives": [],
         "column": "address",
         "confidence": "high",
-        "rationale": "Direct string copy of address.",
+        "rationale": "Direct string passthrough.",
         "source_paths": [
           "address"
         ],
@@ -67,7 +67,7 @@
         "alternatives": [],
         "column": "city",
         "confidence": "high",
-        "rationale": "Direct string copy of city.",
+        "rationale": "Direct string passthrough.",
         "source_paths": [
           "city"
         ],
@@ -78,7 +78,7 @@
         "alternatives": [],
         "column": "state",
         "confidence": "high",
-        "rationale": "Direct copy of the two-letter state code.",
+        "rationale": "Direct two-letter state code passthrough.",
         "source_paths": [
           "state"
         ],
@@ -89,7 +89,7 @@
         "alternatives": [],
         "column": "postal_code",
         "confidence": "high",
-        "rationale": "Direct copy; already a 5-digit string.",
+        "rationale": "Source is already a 5-digit string.",
         "source_paths": [
           "postal_code"
         ],
@@ -132,8 +132,8 @@
       {
         "alternatives": [],
         "column": "review_count",
-        "confidence": "medium",
-        "rationale": "Source is a string with thousands separators such as '1,204'; cast to bigint, as the hint says the conversion handles separators, since no operator strips commas.",
+        "confidence": "low",
+        "rationale": "Source is a string, sometimes with a thousands separator, so cast to bigint; no operator strips commas explicitly, so this relies on the cast tolerating them.",
         "source_paths": [
           "review_count"
         ],
@@ -149,7 +149,7 @@
         "alternatives": [],
         "column": "is_open",
         "confidence": "high",
-        "rationale": "Source is bigint 1/0, so cast to boolean.",
+        "rationale": "Source is bigint 0/1, so cast to boolean.",
         "source_paths": [
           "is_open"
         ],
@@ -165,7 +165,7 @@
         "alternatives": [],
         "column": "price_range",
         "confidence": "high",
-        "rationale": "Numeric string '1'-'4' cast to int.",
+        "rationale": "Digit string cast to int.",
         "source_paths": [
           "attributes.`RestaurantsPriceRange2`"
         ],
@@ -181,7 +181,7 @@
         "alternatives": [],
         "column": "takes_out",
         "confidence": "high",
-        "rationale": "'None' means unknown so it becomes null, then True/False map to booleans.",
+        "rationale": "Convert 'None' to null, then map True/False words to booleans.",
         "source_paths": [
           "attributes.`RestaurantsTakeOut`"
         ],
@@ -201,7 +201,7 @@
         "alternatives": [],
         "column": "wifi",
         "confidence": "high",
-        "rationale": "Drop 'None' placeholders, then extract the bare word free/paid/no from the quoted, u-prefixed text.",
+        "rationale": "Null out 'None', then extract the word inside the quotes to drop the u-prefix and quoting.",
         "source_paths": [
           "attributes.`WiFi`"
         ],
@@ -211,7 +211,7 @@
             "op": "null_if"
           },
           {
-            "args_json": "{\"pattern\": \"(free|paid|no)\", \"group\": 1}",
+            "args_json": "{\"pattern\": \"'(free|paid|no)'\", \"group\": 1}",
             "op": "regex_extract"
           }
         ],
@@ -221,7 +221,7 @@
         "alternatives": [],
         "column": "parking_garage",
         "confidence": "high",
-        "rationale": "Parse the Python-literal dict and read the garage key.",
+        "rationale": "Parse the Python-literal dict string and read the garage key.",
         "source_paths": [
           "attributes.`BusinessParking`"
         ],
@@ -241,7 +241,7 @@
         "alternatives": [],
         "column": "parking_lot",
         "confidence": "high",
-        "rationale": "Parse the Python-literal dict and read the lot key.",
+        "rationale": "Parse the Python-literal dict string and read the lot key.",
         "source_paths": [
           "attributes.`BusinessParking`"
         ],
@@ -261,7 +261,7 @@
         "alternatives": [],
         "column": "parking_street",
         "confidence": "high",
-        "rationale": "Parse the Python-literal dict and read the street key.",
+        "rationale": "Parse the Python-literal dict string and read the street key.",
         "source_paths": [
           "attributes.`BusinessParking`"
         ],
@@ -281,7 +281,7 @@
         "alternatives": [],
         "column": "parking_validated",
         "confidence": "high",
-        "rationale": "Parse the Python-literal dict and read the validated key.",
+        "rationale": "Parse the Python-literal dict string and read the validated key.",
         "source_paths": [
           "attributes.`BusinessParking`"
         ],
@@ -301,7 +301,7 @@
         "alternatives": [],
         "column": "hours_monday",
         "confidence": "high",
-        "rationale": "Already in H:M-H:M string form.",
+        "rationale": "Already an open-close string.",
         "source_paths": [
           "hours.`Monday`"
         ],
@@ -312,7 +312,7 @@
         "alternatives": [],
         "column": "hours_tuesday",
         "confidence": "high",
-        "rationale": "Already in H:M-H:M string form.",
+        "rationale": "Already an open-close string.",
         "source_paths": [
           "hours.`Tuesday`"
         ],
@@ -323,7 +323,7 @@
         "alternatives": [],
         "column": "hours_wednesday",
         "confidence": "high",
-        "rationale": "Already in H:M-H:M string form.",
+        "rationale": "Already an open-close string.",
         "source_paths": [
           "hours.`Wednesday`"
         ],
@@ -334,7 +334,7 @@
         "alternatives": [],
         "column": "hours_thursday",
         "confidence": "high",
-        "rationale": "Already in H:M-H:M string form.",
+        "rationale": "Already an open-close string.",
         "source_paths": [
           "hours.`Thursday`"
         ],
@@ -345,7 +345,7 @@
         "alternatives": [],
         "column": "hours_friday",
         "confidence": "high",
-        "rationale": "Already in H:M-H:M string form.",
+        "rationale": "Already an open-close string.",
         "source_paths": [
           "hours.`Friday`"
         ],
@@ -356,7 +356,7 @@
         "alternatives": [],
         "column": "hours_saturday",
         "confidence": "high",
-        "rationale": "Already in H:M-H:M string form.",
+        "rationale": "Already an open-close string.",
         "source_paths": [
           "hours.`Saturday`"
         ],
@@ -367,7 +367,7 @@
         "alternatives": [],
         "column": "hours_sunday",
         "confidence": "high",
-        "rationale": "Already in H:M-H:M string form.",
+        "rationale": "Already an open-close string.",
         "source_paths": [
           "hours.`Sunday`"
         ],
@@ -378,7 +378,7 @@
         "alternatives": [],
         "column": "loyalty_tier",
         "confidence": "high",
-        "rationale": "Direct copy of the rarely populated loyalty_tier string.",
+        "rationale": "Direct string passthrough; rarely populated.",
         "source_paths": [
           "loyalty_tier"
         ],
@@ -387,8 +387,8 @@
       }
     ]
   },
-  "output_tokens": 3418,
-  "prompt_sha256": "cdcd3d4ca33aa77b2c33d1a094da6e065156e20ba7b0210a33d651046b5e8b87",
-  "recorded_at": "2026-12-10T10:42:06+00:00",
+  "output_tokens": 3486,
+  "prompt_sha256": "8650395565a2bd6c0a22d3071fda9bed8b9790127b2ea79a42ffc4afe6e16b59",
+  "recorded_at": "2026-12-10T12:17:06+00:00",
   "resolved_model": "claude-sonnet-5-5"
 }
