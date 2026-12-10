@@ -17,6 +17,7 @@ from dma.service import (
     DesignInvalid,
     DesignNotFound,
     JobRunning,
+    MigrationNotFound,
     Service,
     Upload,
 )
@@ -143,6 +144,21 @@ def test_design_is_refused_while_a_job_runs(make, monkeypatch):
     service.start_design_silver(mid)
     with pytest.raises(JobRunning):
         service.start_design_silver(mid)
+
+
+def test_an_unknown_migration_is_not_reported_as_a_missing_objective(make):
+    service, _, transport = make([])
+    for call in (service.design_silver, service.start_design_silver):
+        with pytest.raises(MigrationNotFound):
+            call("no-such-migration")
+    assert transport.requests == []
+
+
+def test_a_detached_design_job_pins_the_objective_it_was_started_on(make, monkeypatch):
+    service, mid, _ = make([])
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: os.getpid())
+    job = service.start_design_silver(mid)
+    assert job.params["objective_version"] == 1
 
 
 runner = CliRunner()

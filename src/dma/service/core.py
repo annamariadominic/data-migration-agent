@@ -28,6 +28,7 @@ from dma.service.errors import (
     InvalidSpec,
     MigrationNotFound,
     ObjectiveFramingFailed,
+    ObjectiveNotFound,
     RunNotFound,
     ServiceError,
     SpecNotFound,
@@ -396,7 +397,7 @@ class Service:
         DesignInvalid (`design_invalid`) when it still fails after every repair."""
         try:
             objective = self.get_objective(migration_id, objective_version)
-        except ServiceError as exc:
+        except ObjectiveNotFound as exc:
             raise DesignFailed(f"design needs a confirmed objective: {exc}") from None
         batch_id = (
             objective.framing.batch_id
@@ -431,10 +432,11 @@ class Service:
         """`design_silver` as a detached job; raises JobRunning while the migration has a job
         running, and DesignFailed now, not in the job, without a confirmed objective."""
         try:
-            self.get_objective(migration_id, objective_version)
-        except ServiceError as exc:
+            objective = self.get_objective(migration_id, objective_version)
+        except ObjectiveNotFound as exc:
             raise DesignFailed(f"design needs a confirmed objective: {exc}") from None
-        params = {"migration_id": migration_id, "objective_version": objective_version}
+        # pinned now: an objective confirmed while the job waits must not change its input
+        params = {"migration_id": migration_id, "objective_version": objective.objective_version}
         return self.start_job(migration_id, "design_silver", params)
 
     def get_design(self, migration_id: str, version: int | None = None) -> DesignVersion:
