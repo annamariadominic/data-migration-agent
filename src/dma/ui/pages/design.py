@@ -19,7 +19,8 @@ service = get_service()
 
 st.title("Design")
 if flash := st.session_state.pop("design_flash", None):
-    st.success(flash)
+    # an unverified design is never shown as a success
+    (st.warning if st.session_state.pop("design_flash_unverified", False) else st.success)(flash)
 
 migration_id = pick_migration(service, key="migration")
 if migration_id is None:
@@ -166,19 +167,29 @@ def _data_checks(state: DesignState, migration_id: str) -> None:
         if st.button("Check against the data", key="check_design"):
             _start(partial(service.start_check_design, migration_id, v))
         return
-    assessed = [c for c in checks.checks if c.status != "not_assessed"]
     sample = (
         f"{checks.sample_records:,} sample records ({checks.edge_cases} edge cases), "
         f"batch {checks.batch_id}"
     )
-    if checks.status == "passed":
-        st.success(f"All {len(assessed)} data checks passed on {sample}.")
-    else:
-        st.error(f"{len(checks.failures)} of {len(assessed)} data checks failed on {sample}:")
+    unassessed = len(checks.not_assessed)
+    if checks.status == "failed":
+        st.error(f"{len(checks.failures)} of {checks.assessed} data checks failed on {sample}:")
         st.dataframe(_check_rows(checks.failures), hide_index=True)
-    with st.expander(
-        f"Every check ({len(checks.checks)}, {len(checks.checks) - len(assessed)} not assessed)"
-    ):
+    elif checks.coverage == "complete":
+        st.success(f"All {checks.assessed} data checks passed on {sample}.")
+    elif checks.coverage == "partial":
+        st.success(f"{checks.assessed} data checks passed on {sample}.")
+        st.warning(
+            f"{unassessed} of {len(checks.checks)} checks could not be assessed from the "
+            "raw values: they are unverified, not passed. They do not block L3 and L4."
+        )
+    else:
+        st.warning(
+            f"None of the {len(checks.checks)} data checks could be assessed on {sample}: "
+            "the design is unverified, not validated. Not-assessed checks do not block L3 "
+            "and L4."
+        )
+    with st.expander(f"Every check ({len(checks.checks)}, {unassessed} not assessed)"):
         st.dataframe(_check_rows(checks.checks), hide_index=True)
 
     decision = state.decision
@@ -215,7 +226,9 @@ def _data_checks(state: DesignState, migration_id: str) -> None:
             _decide(partial(service.abandon_design, migration_id, v), "Abandoned")
     with override, st.container(border=True):
         st.markdown("**Proceed anyway**")
-        reason = st.text_input("Reason (recorded in the spec)", key="override_reason")
+        reason = st.text_input(
+            "Reason (recorded in the spec)", key=f"override_reason:{migration_id}:{v}"
+        )
         if st.button("Proceed with this reason", key="override_design"):
             _decide(
                 partial(service.override_design, migration_id, v, reason=reason),
@@ -271,8 +284,15 @@ with st.container(border=True):
         if job.status == "succeeded":
             version = job.result["design_version"]
             froze = "Checked" if job.kind == "check_design" else "Froze"
+            outcome = job.result["checks"]
+            coverage = job.result.get("coverage", "complete")
+            if outcome == "passed" and coverage == "none":
+                outcome = "not assessed (none could be measured; unverified)"
+                st.session_state["design_flash_unverified"] = True
+            elif coverage == "partial":
+                outcome += " (some checks not assessed)"
             st.session_state["design_flash"] = (
-                f"{froze} design v{version:03d}: data checks {job.result['checks']}."
+                f"{froze} design v{version:03d}: data checks {outcome}."
             )
             st.session_state[version_key] = version  # show the new design, not the last pick
         st.rerun()

@@ -71,10 +71,13 @@ st.markdown(
 if run.error:
     st.error("The run failed outside its report:")
     st.code(run.error, language="text")
-try:
-    run_spec = service.get_spec(migration_id, run.spec_version)
-except ServiceError:
-    run_spec = None
+# only the spec the run recorded: a run without one is never attributed the latest spec
+run_spec = None
+if run.spec_version is not None:
+    try:
+        run_spec = service.get_spec(migration_id, run.spec_version)
+    except ServiceError:
+        run_spec = None
 run_design = run_spec.design if run_spec is not None else None
 validation = run_design.validation if run_design is not None else None
 if run_design is not None and validation is not None and validation.status == "overridden":

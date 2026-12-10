@@ -155,16 +155,16 @@ def _with_batch(service):
     return m, batch
 
 
-def _fabricate_run(service, migration_id, tables, status="partially_published"):
+def _fabricate_run(service, migration_id, tables, status="partially_published", spec_version=1):
     import json
 
     run_dir = service.workspace.migration_dir(migration_id) / "runs" / RUN_ID
     (run_dir / "generated").mkdir(parents=True)
     (run_dir / "generated" / "silver.py").write_text("def build_business(parsed): ...\n")
     (run_dir / "generated" / "config.yaml").write_text("run_id: x\n")
-    record = {"run_id": RUN_ID, "status": status, "exit_code": 2, "spec_version": 1}
+    record = {"run_id": RUN_ID, "status": status, "exit_code": 2, "spec_version": spec_version}
     (run_dir / "run.json").write_text(json.dumps(record))
-    report = {"run_id": RUN_ID, "batch_id": "b", "spec_version": 1, "status": status}
+    report = {"run_id": RUN_ID, "batch_id": "b", "spec_version": spec_version, "status": status}
     report |= {"exit_code": 2, "tables": tables}
     (run_dir / "report.json").write_text(json.dumps(report))
 
@@ -945,7 +945,7 @@ def test_proceeding_from_the_page_needs_a_reason(app, service, designing):
     app.button(key="override_design").click().run()
     assert "needs a reason" in " ".join(e.value for e in app.error)
     assert service.design_state(m.migration_id).decision is None
-    app.text_input(key="override_reason").input("*dupes* fixed in L4").run()
+    app.text_input(key=f"override_reason:{m.migration_id}:1").input("*dupes* fixed in L4").run()
     app.button(key="override_design").click().run()
     assert not app.exception
     assert "Proceeding past the failed checks by user" in _texts(app)
@@ -990,3 +990,73 @@ def test_the_run_report_shows_an_overridden_design(app, service, hand_written_sp
     assert "anna chose to proceed" in app.warning[-1].value
     assert "known _dupes_ upstream" in [t.value for t in app.text]
     assert "unique on 97%" in app.dataframe[0].value["failed check"][0]
+
+
+def _override_spec(service, migration_id):
+    import json
+
+    (spec_file,) = (service.workspace.migration_dir(migration_id) / "specs").glob("*.json")
+    spec = json.loads(spec_file.read_text())
+    spec["design"]["validation"] = {
+        "status": "overridden",
+        "findings": ["entity business: primary key (business_id) is unique on 97%"],
+        "reason": "a later override",
+        "who": "anna",
+    }
+    spec_file.write_text(json.dumps(spec))
+
+
+def test_a_run_without_a_spec_version_is_not_given_the_latest_spec(app, service, hand_written_spec):
+    m, batch = _with_batch(service)
+    service.use_dev_spec(m.migration_id, batch.batch_id)
+    _override_spec(service, m.migration_id)
+    _fabricate_run(service, m.migration_id, {}, spec_version=None)
+    app.switch_page("pages/runs_report.py").run()
+    assert not app.exception
+    assert not any("chose to proceed" in w.value for w in app.warning)
+    assert "a later override" not in [t.value for t in app.text]
+
+
+def test_an_override_reason_belongs_to_one_design_version(app, service, designing, monkeypatch):
+    from design_helpers import measurements, proposal
+
+    def always_failing(raws, contract, design, skip):
+        dupes = {"rows": 10, "primary_key": {"complete_rows": 10, "distinct_keys": 7}}
+        return measurements(design, order=dupes)
+
+    monkeypatch.setattr("dma.service.design_validation.run_sample_execute", always_failing)
+    m, _ = designing([proposal(), proposal()])
+    mid = m.migration_id
+    for _ in range(2):
+        service.check_design(mid, service.design_silver(mid).design_version)
+    app.switch_page("pages/design.py").run()
+    app.selectbox(key=f"design_version:{mid}").select(1).run()
+    app.text_input(key=f"override_reason:{mid}:1").input("only true of v001").run()
+    app.selectbox(key=f"design_version:{mid}").select(2).run()
+    assert app.text_input(key=f"override_reason:{mid}:2").value == ""
+    app.button(key="override_design").click().run()
+    assert "needs a reason" in " ".join(e.value for e in app.error)
+    assert service.design_state(mid, 2).decision is None
+
+
+def test_an_unassessed_design_is_shown_as_unverified(app, designing, monkeypatch):
+    from design_helpers import measurements, proposal
+
+    def nothing_assessed(raws, contract, design, skip):
+        counts = measurements(design)
+        for e in design.entities:
+            c = counts["entities"][e.name]
+            c["primary_key"] = {"not_assessed": "x"}
+            c["foreign_keys"] = [{"name": fk.name, "not_assessed": "x"} for fk in e.foreign_keys]
+            c["types"] = [t | {"not_assessed": "x"} for t in c["types"]]
+        return counts
+
+    monkeypatch.setattr("dma.service.design_validation.run_sample_execute", nothing_assessed)
+    designing([proposal()])
+    app.switch_page("pages/design.py").run()
+    app.button(key="design").click().run()
+    assert not app.exception
+    warnings = " ".join(w.value for w in app.warning)
+    assert "data checks not assessed (none could be measured; unverified)" in warnings
+    assert not any("data checks" in s.value for s in app.success)
+    assert any("the design is unverified, not validated" in w.value for w in app.warning)
