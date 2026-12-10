@@ -69,7 +69,7 @@ from dma.spec.design import (
     DesignVersion,
     ValidationProvenance,
 )
-from dma.spec.models import MigrationSpec, Source
+from dma.spec.models import MigrationSpec, Source, TargetDesign
 from dma.spec.objective import MigrationObjective, ObjectiveDraft
 from dma.workspace import Workspace
 
@@ -875,7 +875,9 @@ class Service:
                 schema_fingerprint=contract.schema_fingerprint,
             ),
             objective_ref=record.objective_ref,
-            design=record.design.model_copy(update={"validation": state.validation}),
+            design=TargetDesign.model_validate(
+                {**record.design.model_dump(), "validation": state.validation}
+            ),
             results=results,
             dispositions=record.source_dispositions,
             fields=contract.fields,

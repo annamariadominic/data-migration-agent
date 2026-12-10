@@ -80,3 +80,37 @@ def test_a_disposition_on_or_under_a_read_path_is_dropped():
     whole_customer = [*ALL, mapping(7, "order.customer_name", "customer")]
     out, _ = accounting(whole_customer, contradicting)
     assert out == ()
+
+
+def test_the_assembled_spec_is_validated_as_a_whole():
+    from pydantic import ValidationError
+
+    from dma.agent.mapping import ColumnResult, EntityResult
+    from dma.service.agent_spec import build_spec
+    from dma.spec.models import DesignValidation, Source
+
+    # model_copy skips validation: an override with no reason gets past it
+    unchecked = DESIGN.model_copy(
+        update={"validation": DesignValidation.model_construct(status="overridden")}
+    )
+    results = [
+        EntityResult(
+            e.name,
+            tuple(
+                ColumnResult(c.name, (), (), "none", None, None, (), Review(status="blocked"))
+                for c in e.columns
+            ),
+        )
+        for e in DESIGN.entities
+    ]
+    with pytest.raises(ValidationError, match="needs a reason"):
+        build_spec(
+            spec_version=1,
+            parent_version=None,
+            source=Source(source_id="s", contract_id="b", schema_fingerprint="f"),
+            objective_ref=1,
+            design=unchecked,
+            results=results,
+            dispositions=DISPOSITIONS,
+            fields=FIELDS,
+        )

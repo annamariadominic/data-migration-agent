@@ -47,8 +47,11 @@ def build_spec(
     dispositions: Sequence[SourceDisposition],
     fields: Sequence[ContractPath],
 ) -> MigrationSpec:
+    """The draft spec, validated as a whole from its stored form: parts built elsewhere with
+    `model_copy` (which skips validation) are checked here, so nothing is saved that would not
+    load."""
     mappings = _mappings(design, results)
-    return MigrationSpec(
+    spec = MigrationSpec(
         spec_version=spec_version,
         parent_version=parent_version,
         status="draft",
@@ -60,6 +63,7 @@ def build_spec(
         rules=generated_rules(design),
         source_dispositions=spec_dispositions(design, mappings, dispositions, fields),
     )
+    return MigrationSpec.from_json(spec.to_json())
 
 
 def _mappings(design: TargetDesign, results: Sequence[EntityResult]) -> tuple[Mapping, ...]:
@@ -200,13 +204,15 @@ def spec_dispositions(
 def package_findings(spec: MigrationSpec, contract_schema: dict) -> list[str]:
     """Why the package generated from the spec would not compile, with every mapping that is
     not blocked or unsupported treated as accepted; empty when it compiles."""
-    accepted = tuple(
-        m.model_copy(update={"review": Review(status="provisionally_accepted")})
-        if m.review.status != "blocked" and m.unsupported is None
-        else m
+    accepted = [
+        {**m.model_dump(), "review": Review(status="provisionally_accepted")}
+        if proposes_coverage(m)
+        else m.model_dump()
         for m in spec.mappings
+    ]
+    preview = MigrationSpec.model_validate(
+        {**spec.model_dump(), "status": "approved", "mappings": accepted}
     )
-    preview = spec.model_copy(update={"status": "approved", "mappings": accepted})
     findings = []
     for name, data in generate_package(preview, contract_schema).items():
         if not name.endswith(".py"):
