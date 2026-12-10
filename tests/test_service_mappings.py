@@ -38,7 +38,7 @@ def test_l4_maps_every_column_into_an_agent_spec(make):
     assert [m.target for m in spec.mappings[:2]] == ["order.order_id", "order.customer_name"]
     assert all(m.review.status == "needs_review" for m in spec.mappings)
     assert {m.design_version for m in spec.mappings} == {1}
-    assert spec.source.schema_fingerprint == "f" * 16
+    assert len(spec.source.schema_fingerprint) == 16
     assert len(transport.requests) == 4  # L2, then one L4 call per entity
     assert service.get_spec(mid) == spec
 

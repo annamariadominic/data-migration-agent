@@ -113,3 +113,7 @@ class DesignNotReady(ServiceError):
 class DesignDecisionRefused(ServiceError):
     """A re-run, abandon or override that does not apply: the checks passed or have not run,
     a decision was already recorded, or an override has no reason."""
+
+
+class ReviewRefused(ServiceError):
+    """A review action, Save review or final approval that its preconditions refuse."""
