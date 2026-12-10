@@ -8,17 +8,18 @@ Coverage: every contract leaf (a path that is not a struct or array container) m
 by a column hint or given a source disposition. A hint covers the leaf it names; a hint on an
 array path (an `array<...>` column) covers the array's element paths too. An exploded entity
 covers its array: through `@elem` hints, or as a whole when its pre-transform makes the array
-out of a string leaf. A disposition on a container covers everything under it.
+out of a string leaf and a column reads `@elem`. A disposition on a container covers everything
+under it, so it may not overlap a path a column reads.
 """
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 
 from dma.spec.contract import ContractPath, ContractTypes
 from dma.spec.models import Entity, ExplodeRowSource, SourceDisposition, TargetDesign
-from dma.spec.paths import Segment, SpecPath, from_record_root
+from dma.spec.paths import EXPLODED, Segment, SpecPath, from_record_root
 from dma.spec.rules import foreign_key_findings
 
 RESERVED_TABLES = ("bronze", "ledger", "quarantine")
@@ -128,6 +129,24 @@ def _key_findings(entities: Sequence[Entity]) -> list[str]:
     by_name = {e.name: e for e in entities}
     for entity in entities:
         columns = {c.name: c for c in entity.columns}
+        if isinstance(entity.row_source, ExplodeRowSource) and not entity.foreign_keys:
+            findings.append(
+                f"entity {entity.name} explodes {entity.row_source.path} but declares no "
+                "foreign key to the entity it belongs to"
+            )
+        dedup = entity.dedup.keys if entity.dedup is not None else None
+        for what, keys in (
+            ("primary key", entity.primary_key),
+            ("dedup keys", dedup or ()),
+            *((f"foreign key {fk.name}", fk.columns) for fk in entity.foreign_keys),
+            *((f"foreign key {fk.name}", fk.ref_columns) for fk in entity.foreign_keys),
+        ):
+            for key, count in sorted(Counter(keys).items()):
+                if count > 1:
+                    verb = "name" if what == "dedup keys" else "names"
+                    finding = f"entity {entity.name}: {what} {verb} {key} more than once"
+                    if finding not in findings:
+                        findings.append(finding)
         for key in entity.primary_key:
             column = columns.get(key)
             if column is None:
@@ -184,7 +203,10 @@ def _coverage_findings(
             explode = entity.row_source.path
             array = explode.segments[:-1]
             kind = contract_type(array)
-            if kind is not None and kind not in _CONTAINERS:
+            reads_element = any(
+                hint.segments[0] is EXPLODED for c in entity.columns for hint in c.source_hints
+            )
+            if kind is not None and kind not in _CONTAINERS and reads_element:
                 exact.add(array)  # a pre-transform makes the array out of this leaf
                 hinted.add(array)
         for column in entity.columns:
@@ -210,6 +232,18 @@ def _coverage_findings(
             findings.append(
                 f"source path {disposition.path} is read by a column and also marked "
                 f"{disposition.status}; give it one or the other"
+            )
+            continue
+        overlapping = sorted(
+            str(SpecPath(h))
+            for h in hinted
+            if h[: len(segments)] == segments or segments[: len(h)] == h
+        )
+        if overlapping:
+            findings.append(
+                f"source path {disposition.path} is read by a column "
+                f"({', '.join(overlapping)}) and also marked {disposition.status}; give it "
+                "one or the other"
             )
             continue
         below.add(segments)

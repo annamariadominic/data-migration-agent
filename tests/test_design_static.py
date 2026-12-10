@@ -74,7 +74,16 @@ def test_reserved_column_names_are_rejected():
     ]
 
 
-def test_a_column_starting_with_an_underscore_is_not_a_name():
+def test_a_column_starting_with_an_underscore_is_reserved():
+    answer = proposal()
+    by_name(answer, "order")["columns"][1]["name"] = "_customer_name"
+    assert findings(answer) == [
+        "column order._customer_name starts with '_', which is reserved for metadata and step "
+        "columns"
+    ]
+
+
+def test_a_column_name_must_be_snake_case():
     answer = proposal()
     by_name(answer, "order")["columns"][1]["name"] = "Customer Name"
     assert findings(answer) == [
@@ -266,3 +275,117 @@ def test_untyped_operators_are_validated_against_the_registry():
     ]
     problems = operator_call(OperatorProposal(op="cast", args_json=json.dumps({"to": "x"})))[1]
     assert problems and problems[0].startswith("cast: invalid arguments (to:")
+
+
+# --- review remediation (PR #47) ---------------------------------------------------------------
+
+
+def test_a_disposition_on_a_container_may_not_cover_a_hinted_leaf():
+    answer = proposal()
+    answer["source_dispositions"].append(
+        {"path": "customer", "status": "excluded", "reason": "not needed"}
+    )
+    assert findings(answer) == [
+        "source path customer is read by a column (customer.name) and also marked excluded; "
+        "give it one or the other"
+    ]
+
+
+def test_a_disposition_below_a_hinted_array_is_rejected():
+    answer = proposal()
+    item = by_name(answer, "order_item")
+    item["columns"] = [c for c in item["columns"] if c["name"] != "qty"]
+    by_name(answer, "order")["columns"].append(column("item_list", ["items"], "array<string>"))
+    answer["source_dispositions"].append(
+        {"path": "items[].qty", "status": "excluded", "reason": "not needed"}
+    )
+    assert (
+        "source path items[].qty is read by a column (items) and also marked excluded; "
+        "give it one or the other"
+    ) in findings(answer)
+
+
+def test_an_exploded_child_needs_a_foreign_key_to_its_parent():
+    answer = proposal()
+    by_name(answer, "order_item")["foreign_keys"] = []
+    assert findings(answer) == [
+        "entity order_item explodes items[] but declares no foreign key to the entity it belongs to"
+    ]
+
+
+def test_a_pre_transform_explode_without_element_hints_covers_nothing():
+    answer = proposal()
+    tag = by_name(answer, "order_tag")
+    tag["columns"] = [c for c in tag["columns"] if c["name"] != "tag"]
+    tag["primary_key"] = ["order_id"]
+    assert findings(answer) == [
+        "source leaf tags is neither read by a column hint nor given a disposition "
+        "(unmapped, excluded or unsupported, with a reason)"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("change", "finding"),
+    [
+        (
+            lambda a: by_name(a, "order_item").update(primary_key=["order_id", "sku", "sku"]),
+            "entity order_item: primary key names sku more than once",
+        ),
+        (
+            lambda a: (
+                by_name(a, "order").update(dedup=True)
+                or by_name(a, "order").__setitem__("primary_key", ["order_id", "order_id"])
+            ),
+            "entity order: primary key names order_id more than once",
+        ),
+        (
+            lambda a: by_name(a, "order_item")["foreign_keys"][0].update(
+                columns=["order_id", "order_id"], ref_columns=["order_id", "order_id"]
+            ),
+            "entity order_item: foreign key fk_order_item_order names order_id more than once",
+        ),
+    ],
+)
+def test_a_key_may_not_repeat_a_column(change, finding):
+    answer = proposal()
+    change(answer)
+    assert finding in findings(answer)
+
+
+def test_dedup_keys_may_not_repeat_a_column():
+    design, dispositions, found = check_proposal(
+        DesignProposal.model_validate(proposal()), FIELDS, _known_paths(FIELDS), 1
+    )
+    assert design is not None and found == []
+    order = next(e for e in design.entities if e.name == "order")
+    assert order.dedup is not None
+    repeated = order.model_copy(
+        update={"dedup": order.dedup.model_copy(update={"keys": ("order_id", "order_id")})}
+    )
+    entities = tuple(repeated if e.name == "order" else e for e in design.entities)
+    redesigned = design.model_copy(update={"entities": entities})
+    assert "entity order: dedup keys name order_id more than once" in design_findings(
+        redesigned, dispositions, FIELDS
+    )
+
+
+def test_generated_foreign_key_names_never_collide():
+    answer = proposal()
+    answer["entities"].append(
+        entity(
+            "customer_2",
+            [column("order_id", ["order_id"], nullable=False)],
+            ["order_id"],
+        )
+    )
+    item = by_name(answer, "order_item")
+    item["foreign_keys"] = [
+        {"columns": ["order_id"], "ref_entity": "customer_2", "ref_columns": ["order_id"]},
+        {"columns": ["order_id"], "ref_entity": "order", "ref_columns": ["order_id"]},
+        {"columns": ["order_id"], "ref_entity": "customer", "ref_columns": ["order_id"]},
+        {"columns": ["order_id"], "ref_entity": "customer", "ref_columns": ["order_id"]},
+    ]
+    design, _, _ = to_design(DesignProposal.model_validate(answer), _known_paths(FIELDS), 1)
+    assert design is not None
+    names = [fk.name for e in design.entities for fk in e.foreign_keys if e.name == "order_item"]
+    assert len(names) == len(set(names)) == 4
