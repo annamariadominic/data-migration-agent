@@ -68,4 +68,43 @@ scenarios:
   rename_candidates: []
   blocked_tables: []
   run: published
-  note: bigint to double; the run's parse schema reads is_open as a double, so no value becomes null
+  note: bigint to double behind cast(boolean), which reads 1.0 as it read 1; the run's parse schema reads
+    is_open as a double, so no value becomes null
+- id: categories_as_array
+  file: yelp_like_50.categories_as_array.jsonl
+  description: categories written as an array
+  verdict: requires_remap
+  changes:
+  - path: categories
+    change: type_changed
+  - path: categories[]
+    change: added
+  rename_candidates: []
+  blocked_tables:
+  - business_by_category
+  - business_category
+  run: partially_published
+  note: 'string to array: business_category''s split_to_array pre-transform cannot take an array, so it
+    and its gold are blocked; business still publishes'
+- id: mixed
+  file: yelp_like_50.mixed.jsonl
+  description: added_field, renamed_categories and widened_is_open together
+  verdict: requires_remap
+  changes:
+  - path: attributes.`EVCharging`
+    change: added
+  - path: categories
+    change: removed
+  - path: category_list
+    change: added
+  - path: is_open
+    change: widened
+  rename_candidates:
+  - removed: categories
+    added: category_list
+  blocked_tables:
+  - business_by_category
+  - business_category
+  run: partially_published
+  note: 'a nested addition, a rename and a widening at once: the rename blocks business_category, the
+    widening and the addition change nothing that publishes'

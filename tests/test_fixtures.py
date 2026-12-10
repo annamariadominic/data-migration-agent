@@ -182,7 +182,7 @@ def test_regenerating_the_drift_batches_is_byte_identical_to_the_committed_files
 
     committed = sorted(p.name for p in (FIXTURES / "drift").iterdir())
     batches = [n for n in committed if n.endswith(".jsonl")]
-    assert len(batches) == 5 and "yelp_like_50.drift.yaml" in committed
+    assert len(batches) == 7 and "yelp_like_50.drift.yaml" in committed
     for name in batches:  # the sidecar is written only for the committed fixture itself
         assert (tmp_path / name).read_bytes() == (FIXTURES / "drift" / name).read_bytes(), name
     assert not (tmp_path / "yelp_like_50.drift.yaml").exists()
@@ -200,6 +200,8 @@ def test_each_drift_batch_changes_only_what_its_scenario_says():
         "renamed_categories": {"categories", "category_list"},
         "review_count_as_string": {"review_count"},
         "widened_is_open": {"is_open"},
+        "categories_as_array": {"categories"},
+        "mixed": {"attributes", "categories", "category_list", "is_open"},
     }
     assert [s["id"] for s in sidecar["scenarios"]] == list(changed)
     for scenario in sidecar["scenarios"]:
@@ -220,3 +222,49 @@ def _record_or_line(line: str):
         return json.loads(line)
     except json.JSONDecodeError:
         return line
+
+
+def _drift_generator():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("make_drift_batches", DRIFT_GENERATOR)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("scenario", "record"),
+    [
+        ("renamed_stars", {"business_id": "b", "stars": 4.0, "rating_value": 3.0}),
+        ("renamed_categories", {"business_id": "b", "categories": "A", "category_list": "B"}),
+        ("added_field", {"business_id": "b", "attributes": {"EVCharging": "False"}}),
+    ],
+)
+def test_a_drift_scenario_never_overwrites_a_field_the_record_holds(scenario, record):
+    module = _drift_generator()
+    _, change = module.SCENARIOS[scenario]
+    with pytest.raises(module.ScenarioCollision):
+        change(record)
+
+
+@pytest.mark.unit
+def test_drift_scenarios_leave_values_of_other_types_alone():
+    module = _drift_generator()
+    record = {"business_id": "b", "is_open": True, "review_count": True, "attributes": None}
+    for scenario in ("widened_is_open", "review_count_as_string", "added_field"):
+        _, change = module.SCENARIOS[scenario]
+        assert change(record) == record, scenario
+
+
+@pytest.mark.unit
+def test_the_type_change_scenario_really_changes_a_mapped_type():
+    rows = [
+        _record_or_line(line)
+        for line in (FIXTURES / "drift" / "yelp_like_50.categories_as_array.jsonl")
+        .read_text()
+        .splitlines()
+    ]
+    values = [r["categories"] for r in rows if isinstance(r, dict) and r.get("categories")]
+    assert values and all(isinstance(v, list) for v in values)
