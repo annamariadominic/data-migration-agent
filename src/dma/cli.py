@@ -493,17 +493,23 @@ def _echo_checks(state: DesignState, migration_id: str, config: Path) -> None:
     if checks is None:
         typer.echo("  data checks: not run yet (dma design check)")
         return
-    assessed = [c for c in checks.checks if c.status != "not_assessed"]
     counted = (
-        f"{len(checks.failures)} of {len(assessed)} failed"
+        f"{len(checks.failures)} of {checks.assessed} failed"
         if checks.failures
-        else (f"{len(assessed)} checks")
+        else (f"{checks.assessed} checks")
     )
     typer.echo(
         f"  data checks: {checks.status} ({counted}; {checks.sample_records:,} sample records, "
         f"{_plural(checks.edge_cases, 'edge case')}; "
-        f"{len(checks.checks) - len(assessed)} not assessed)"
+        f"{len(checks.not_assessed)} not assessed)"
     )
+    if checks.coverage == "none":
+        typer.echo("  coverage: none: no check could be assessed; the design is unverified")
+    elif checks.coverage == "partial":
+        typer.echo(
+            f"  coverage: partial: {len(checks.not_assessed)} of {len(checks.checks)} checks "
+            "unverified (they do not block L3/L4)"
+        )
     for check in checks.failures:
         typer.echo(f"    FAILED {check.finding}")
     decision = state.decision

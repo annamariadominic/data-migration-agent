@@ -11,6 +11,7 @@ from dma.profile.models import (
 )
 from dma.profile.profiler import (
     PROFILER_VERSION,
+    VALIDATION_EDGE_CASES,
     ContractPath,
     design_sample,
     pattern_of,
@@ -21,6 +22,7 @@ from dma.profile.profiler import (
 
 __all__ = [
     "PROFILER_VERSION",
+    "VALIDATION_EDGE_CASES",
     "CandidateKey",
     "ContractPath",
     "Embedded",

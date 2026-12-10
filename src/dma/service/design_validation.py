@@ -11,7 +11,17 @@ returns counts; `evaluate` applies the configured thresholds:
   complete key, at least `fk_containment_min`;
 - type consistent: hinted values the column type refuses / non-null hinted values, below
   `type_contradiction_max`. Not assessed for embedded-string hints (their type is checked at
-  mapping time through `parse_embedded` and `get_field`) and container hints.
+  mapping time through `parse_embedded` and `get_field`), container hints, and casts Spark
+  does not support from the source type (the mapping must convert those);
+- row source complete: for an exploded array read through a pre-transform, records the
+  pre-transform could not read / records holding a value there, at most
+  `pre_transform_failure_max`. Their elements never become rows, so without this check the
+  other checks would silently measure fewer records.
+
+Not-assessed checks never fail a design (the gate is unchanged), but the report says how much
+was assessed (`coverage`), so a pass over unmeasured checks is never shown as a plain pass.
+The validation sample is drawn with the frozen design's own profile (its seed and design
+sample size), and the report records that provenance with a digest of the records measured.
 
 When a check fails, L3 and L4 do not run until the user decides, once per design version:
 re-run the design with the findings (one scoped L2 call, design v+1, checked in turn),
@@ -20,6 +30,7 @@ abandon it, or proceed with a recorded reason (`validation: overridden`).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -33,7 +44,13 @@ from dma.config import DesignChecks
 from dma.profile.models import Profile
 from dma.service.errors import DesignNotReady, ServiceError
 from dma.service.models import SourceContract
-from dma.spec.design import DesignCheck, DesignCheckReport, DesignDecision, DesignVersion
+from dma.spec.design import (
+    DesignCheck,
+    DesignCheckReport,
+    DesignDecision,
+    DesignVersion,
+    ValidationProvenance,
+)
 from dma.spec.models import DesignValidation, ExplodeRowSource, TargetDesign
 from dma.spec.paths import EXPLODED, SpecPath
 from dma.workspace import Workspace
@@ -128,6 +145,9 @@ def evaluate(
     for entity in design.entities:
         counts = measured["entities"][entity.name]
         rows = counts["rows"]
+        source = counts.get("row_source")
+        if source is not None:
+            checks.append(_row_source(entity.name, source, thresholds))
         key = ", ".join(entity.primary_key)
         pk = counts["primary_key"]
         need = thresholds.pk_unique_min_with_dedup if entity.dedup is not None else 1.0
@@ -220,6 +240,28 @@ def evaluate(
     return tuple(checks)
 
 
+def _row_source(entity: str, counts: dict[str, Any], thresholds: DesignChecks) -> DesignCheck:
+    target = "row source pre-transform"
+    inputs, failed = counts["inputs"], counts["failed"]
+    if inputs == 0:
+        return _skipped(entity, "row_source_complete", target, "no record holds the array")
+    share = failed / inputs
+    limit = thresholds.pre_transform_failure_max
+    return DesignCheck(
+        entity=entity,
+        check="row_source_complete",
+        target=target,
+        status="passed" if share <= limit else "failed",
+        measured=share,
+        threshold=limit,
+        detail=(
+            f"the row-source pre-transform cannot read {_pct(share)} of {inputs:,} records "
+            f"({failed:,} {'record gives' if failed == 1 else 'records give'} no rows); "
+            f"at most {_pct(limit)}"
+        ),
+    )
+
+
 def _skipped(entity: str, check: Any, target: str, why: str) -> DesignCheck:
     return DesignCheck(
         entity=entity, check=check, target=target, status="not_assessed", detail=f"{target}: {why}"
@@ -235,19 +277,29 @@ def _pct(share: float) -> str:
     return f"{text}%"
 
 
+def sample_digest(raws: list[str]) -> str:
+    return hashlib.sha256("\n".join(raws).encode("utf-8")).hexdigest()
+
+
 def report(
     record: DesignVersion,
     checks: tuple[DesignCheck, ...],
     *,
     sample_records: int,
     edge_cases: int,
+    provenance: ValidationProvenance,
 ) -> DesignCheckReport:
+    assessed = sum(c.status != "not_assessed" for c in checks)
     return DesignCheckReport(
         design_version=record.design_version,
         batch_id=record.generation.batch_id,
         sample_records=sample_records,
         edge_cases=edge_cases,
+        provenance=provenance,
         status="failed" if any(c.status == "failed" for c in checks) else "passed",
+        coverage=(
+            "complete" if assessed == len(checks) else "none" if assessed == 0 else "partial"
+        ),
         checks=checks,
         created_at=datetime.now(UTC),
     )

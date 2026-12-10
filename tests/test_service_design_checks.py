@@ -15,7 +15,7 @@ from dma.llm import ScriptedTransport
 from dma.profile import validation_sample
 from dma.service import DesignDecisionRefused, DesignNotReady, Service, Upload
 from dma.service import design_validation as dv
-from dma.spec.design import DesignDecision
+from dma.spec.design import DesignDecision, ValidationProvenance
 from dma.spec.objective import ObjectiveDraft
 from dma.spec.paths import SpecPath
 
@@ -33,6 +33,15 @@ THRESHOLDS = DesignChecks(
     pk_unique_min_with_dedup=0.99, fk_containment_min=0.99, type_contradiction_max=0.5
 )
 DUPLICATES = {"order": {"rows": 10, "primary_key": {"complete_rows": 9, "distinct_keys": 8}}}
+PROVENANCE = ValidationProvenance(
+    profile_id="p",
+    seed=42,
+    design_sample_size=2000,
+    max_edge_cases=50,
+    schema_fingerprint="f" * 16,
+    sample_sha256="0" * 64,
+    thresholds=THRESHOLDS.model_dump(),
+)
 
 
 @pytest.fixture
@@ -277,17 +286,28 @@ def test_an_abandoned_design_never_runs(make):
         service.require_ready_design(mid)
 
 
+def one_duplicate(design, version):
+    """The same data for every version: one duplicate order key in 100 rows, which fails
+    without dedup (needs 100%) and passes with it (needs 99%)."""
+    near = {"rows": 100, "primary_key": {"complete_rows": 100, "distinct_keys": 99}}
+    return measurements(design, order=near)
+
+
 def test_a_rerun_is_one_scoped_l2_call_frozen_and_checked_as_the_next_version(make):
+    unfixed = proposal()
+    unfixed["entities"][0]["dedup"] = False
     fixed = proposal()
-    fixed["entities"][0]["dedup"] = True
-    service, mid, transport, _ = make([proposal(), fixed], counts=failing_first)
+    assert fixed["entities"][0]["dedup"]  # the re-run's answer adds dedup to order
+    service, mid, transport, _ = make([unfixed, fixed], counts=one_duplicate)
     service.design_silver(mid)
-    service.check_design(mid)
+    assert service.check_design(mid).status == "failed"
     new = service.rerun_design(mid, 1, who="anna")
     assert new.design_version == 2 and new.revises == 1 and new.parent_version == 1
+    assert new.design.entities[0].dedup is not None
+    assert service.design_state(mid, 2).checks.status == "passed"  # the correction fixed it
     assert new.revision_findings[0].startswith("entity order: primary key (order_id)")
     rerun_prompt = transport.requests[1].prompt
-    assert "entity order: primary key (order_id) is unique on 80%" in rerun_prompt
+    assert "entity order: primary key (order_id) is unique on 99%" in rerun_prompt
     assert "Change only these entities: order, and only" in rerun_prompt
     assert len(transport.requests) == 2
     old = service.design_state(mid, 1)
@@ -325,6 +345,7 @@ def test_the_affected_entities_include_a_foreign_keys_parent(make):
         dv.evaluate(design, counts, THRESHOLDS),
         sample_records=10,
         edge_cases=0,
+        provenance=PROVENANCE,
     )
     assert dv.affected_entities(design, report) == ("order", "order_tag")
 
@@ -349,7 +370,8 @@ def test_a_decision_is_shaped_by_its_action():
 def test_l2_then_the_checks_run_as_one_job(make, inline_jobs):
     service, mid, _, _ = make([proposal()], counts=failing_first)
     job = service.start_design_silver(mid)
-    assert job.status == "succeeded" and job.result == {"design_version": 1, "checks": "failed"}
+    assert job.status == "succeeded"
+    assert job.result == {"design_version": 1, "checks": "failed", "coverage": "complete"}
     assert service.design_state(mid).awaiting_decision
 
 
@@ -357,10 +379,10 @@ def test_check_and_rerun_jobs(make, inline_jobs):
     service, mid, _, _ = make([proposal(), proposal()], counts=failing_first)
     service.design_silver(mid)
     checked = service.start_check_design(mid)
-    assert checked.result == {"design_version": 1, "checks": "failed"}
+    assert checked.result == {"design_version": 1, "checks": "failed", "coverage": "complete"}
     rerun = service.start_rerun_design(mid, 1, who="anna")
     assert rerun.status == "succeeded"
-    assert rerun.result == {"design_version": 2, "checks": "passed"}
+    assert rerun.result == {"design_version": 2, "checks": "passed", "coverage": "complete"}
 
 
 def test_a_rerun_job_is_refused_before_it_starts(make, monkeypatch):
@@ -410,3 +432,97 @@ def test_cli_rerun_and_check(make, config_path, inline_jobs):
     assert "data checks: passed" in result.output
     checked = _cli(config_path, "design", "check", mid, "--version", "2")
     assert checked.exit_code == 0 and "data checks: passed" in checked.output
+
+
+# --- Coverage: an unmeasured check is not a pass ---------------------------------------------
+
+
+def _not_assessed(design, why="not assessable"):
+    counts = measurements(design)
+    for e in design.entities:
+        c = counts["entities"][e.name]
+        c["primary_key"] = {"not_assessed": why}
+        c["foreign_keys"] = [{"name": fk.name, "not_assessed": why} for fk in e.foreign_keys]
+        c["types"] = [t | {"not_assessed": why} for t in c["types"]]
+    return counts
+
+
+def test_a_design_with_nothing_assessed_is_unverified_not_validated(make, config_path):
+    service, mid, _, _ = make([proposal()], counts=lambda d, v: _not_assessed(d))
+    service.design_silver(mid)
+    report = service.check_design(mid)
+    assert report.status == "passed" and report.coverage == "none" and report.assessed == 0
+    assert report.summary == "passed, but no check could be assessed"
+    # the gate is unchanged: not-assessed checks never block L3 and L4
+    assert service.require_ready_design(mid).ready
+    shown = _cli(config_path, "design", "show", mid)
+    assert "coverage: none: no check could be assessed; the design is unverified" in shown.output
+
+
+def test_a_partly_assessed_design_says_how_much_was_measured(make):
+    def counts(design, version):
+        result = measurements(design)
+        result["entities"]["order"]["primary_key"] = {
+            "not_assessed": "key column order_id has 2 source hints (a, b); the mapping decides"
+        }
+        return result
+
+    service, mid, _, _ = make([proposal()], counts=counts)
+    service.design_silver(mid)
+    report = service.check_design(mid)
+    assert report.status == "passed" and report.coverage == "partial"
+    assert report.summary == f"passed ({len(report.checks) - 1} of {len(report.checks)} assessed)"
+    (skipped,) = report.not_assessed
+    assert skipped.check == "primary_key_unique" and "2 source hints" in skipped.detail
+
+
+def test_a_pre_transform_that_drops_records_fails_the_design(make):
+    service, mid, _, _ = make([proposal()])
+    design = service.design_silver(mid).design
+    counts = measurements(design)
+    counts["entities"]["order_tag"]["row_source"] = {"inputs": 10, "failed": 3}
+    checks = dv.evaluate(design, counts, THRESHOLDS)
+    (failed,) = [c for c in checks if c.status == "failed"]
+    assert failed.entity == "order_tag" and failed.check == "row_source_complete"
+    assert failed.detail == (
+        "the row-source pre-transform cannot read 30% of 10 records (3 records give no rows); "
+        "at most 1%"
+    )
+    counts["entities"]["order_tag"]["row_source"] = {"inputs": 0, "failed": 0}
+    (row_source,) = [
+        c for c in dv.evaluate(design, counts, THRESHOLDS) if c.target.startswith("row")
+    ]
+    assert row_source.status == "not_assessed"
+
+
+# --- Reproducible: pinned to the design's own profile ------------------------------------------
+
+
+def test_the_checks_use_the_designs_profile_not_the_current_sampling(make, config_path):
+    service, mid, _, seen = make([proposal()])
+    record = service.design_silver(mid)
+    changed = config_path.read_text().replace("seed: 42", "seed: 7")
+    changed = changed.replace("design_sample_size: 2000", "design_sample_size: 3")
+    config_path.write_text(changed)
+    later = Service(load_config(config_path, env_file=None))
+    report = later.check_design(mid)
+    provenance = report.provenance
+    assert provenance.profile_id == record.generation.profile_id
+    assert (provenance.seed, provenance.design_sample_size) == (42, 2000)
+    (raws, _) = seen[0]
+    assert len(raws) == 5  # the design's 2000-record sample holds the whole batch
+    assert provenance.sample_sha256 == dv.sample_digest(raws)
+    assert provenance.thresholds["fk_containment_min"] == 0.99
+    stored = json.loads(
+        (service.workspace.migration_dir(mid) / "designs" / "v001.checks.json").read_text()
+    )
+    assert stored["provenance"]["profile_id"] == record.generation.profile_id
+
+
+def test_the_checks_refuse_to_run_without_the_designs_profile(make):
+    service, mid, _, seen = make([proposal()])
+    record = service.design_silver(mid)
+    service.workspace.profile_path(mid, record.generation.profile_id).unlink()
+    with pytest.raises(dv.SampleExecuteFailed, match="cannot be reproduced"):
+        service.check_design(mid)
+    assert seen == []

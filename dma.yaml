@@ -58,3 +58,4 @@ design_checks:
   pk_unique_min_with_dedup: 0.99
   fk_containment_min: 0.99
   type_contradiction_max: 0.5
+  pre_transform_failure_max: 0.01

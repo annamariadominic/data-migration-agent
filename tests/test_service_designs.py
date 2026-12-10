@@ -124,7 +124,7 @@ def test_l2_runs_as_a_job(make, inline_jobs):
     service, mid, _ = make([proposal()])
     job = service.start_design_silver(mid)
     assert job.kind == "design_silver" and job.status == "succeeded"
-    assert job.result == {"design_version": 1, "checks": "passed"}
+    assert job.result == {"design_version": 1, "checks": "passed", "coverage": "complete"}
     assert service.get_design(mid).design_version == 1
 
 

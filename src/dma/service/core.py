@@ -51,7 +51,12 @@ from dma.service.models import (
     Upload,
 )
 from dma.service.readiness import readiness_findings
-from dma.spec.design import DesignCheckReport, DesignDecision, DesignVersion
+from dma.spec.design import (
+    DesignCheckReport,
+    DesignDecision,
+    DesignVersion,
+    ValidationProvenance,
+)
 from dma.spec.models import MigrationSpec, Source
 from dma.spec.objective import MigrationObjective, ObjectiveDraft
 from dma.workspace import Workspace
@@ -442,7 +447,7 @@ class Service:
         objective = self.get_objective(migration_id, record.objective_ref)
         batch_id = record.generation.batch_id
         contract = self.get_contract(migration_id, batch_id)
-        profile = self.get_profile(migration_id, batch_id)
+        profile = self._design_profile(migration_id, record)
         findings = tuple(c.finding for c in state.checks.failures)
         rerun = DesignRerun(
             design_version=record.design_version,
@@ -497,24 +502,41 @@ class Service:
             return stored
         batch_id = record.generation.batch_id
         contract = self.get_contract(migration_id, batch_id)
-        profile = self.get_profile(migration_id, batch_id)
-        sampling = self.settings.config.sampling
+        if contract.schema_fingerprint != record.schema_fingerprint:
+            raise design_validation.SampleExecuteFailed(
+                f"design v{record.design_version:03d} was designed on schema "
+                f"{record.schema_fingerprint}, but batch {batch_id} now has "
+                f"{contract.schema_fingerprint}; its checks cannot be reproduced"
+            )
+        # the design's own profile, seed and sample size: never the current sampling config,
+        # which may have changed since the design was frozen
+        profile = self._design_profile(migration_id, record)
         key_paths, value_paths = design_validation.key_and_value_paths(record.design)
+        max_edge_cases = profiler.VALIDATION_EDGE_CASES
         raws, edge_cases = profiler.validation_sample(
             lambda: self.workspace.iter_parseable_raws(migration_id, batch_id),
-            sampling.design_sample_size,
-            sampling.seed,
+            profile.sample_size,
+            profile.seed,
             key_paths,
             value_paths,
+            max_edge_cases,
         )
+        thresholds = self.settings.config.design_checks
         measured = design_validation.run_sample_execute(
             raws, contract, record.design, design_validation.not_assessed(profile, contract)
         )
-        checks = design_validation.evaluate(
-            record.design, measured, self.settings.config.design_checks
+        checks = design_validation.evaluate(record.design, measured, thresholds)
+        provenance = ValidationProvenance(
+            profile_id=profile.profile_id,
+            seed=profile.seed,
+            design_sample_size=profile.sample_size,
+            max_edge_cases=max_edge_cases,
+            schema_fingerprint=contract.schema_fingerprint,
+            sample_sha256=design_validation.sample_digest(raws),
+            thresholds=thresholds.model_dump(),
         )
         report = design_validation.report(
-            record, checks, sample_records=len(raws), edge_cases=edge_cases
+            record, checks, sample_records=len(raws), edge_cases=edge_cases, provenance=provenance
         )
         try:
             self.workspace.write_design_file(
@@ -527,6 +549,17 @@ class Service:
             assert stored is not None
             return stored
         return report
+
+    def _design_profile(self, migration_id: str, record: DesignVersion) -> Profile:
+        """The profile the design version was made from (`generation.profile_id`)."""
+        profile_id = record.generation.profile_id
+        cached = self.workspace.read_profile(migration_id, profile_id)
+        if cached is None:
+            raise design_validation.SampleExecuteFailed(
+                f"profile {profile_id} that design v{record.design_version:03d} was made from "
+                "is missing; its data checks cannot be reproduced"
+            )
+        return Profile.model_validate(cached)
 
     def design_state(self, migration_id: str, version: int | None = None) -> DesignState:
         """A design version with its checks, decision, spec validation and readiness."""

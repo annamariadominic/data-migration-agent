@@ -114,8 +114,9 @@ def measurements(design, **changes) -> dict:
             "rows": 10,
             "primary_key": {"complete_rows": 10, "distinct_keys": 10},
             "types": [
-                {"column": c.name, "hint": str(c.source_hints[0]), "values": 10, "contradicted": 0}
+                {"column": c.name, "hint": str(hint), "values": 10, "contradicted": 0}
                 for c in hinted
+                for hint in c.source_hints
             ],
             "foreign_keys": [
                 {"name": fk.name, "child_rows": 10, "contained": 10} for fk in e.foreign_keys

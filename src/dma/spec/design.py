@@ -75,8 +75,11 @@ class DesignVersion(StrictModel):
 
 # --- Design data checks (contract E, ADR-0020) ------------------------------------------------
 
-CheckKind = Literal["primary_key_unique", "foreign_key_containment", "type_consistent"]
+CheckKind = Literal[
+    "row_source_complete", "primary_key_unique", "foreign_key_containment", "type_consistent"
+]
 CheckStatus = Literal["passed", "failed", "not_assessed"]
+Coverage = Literal["complete", "partial", "none"]
 
 
 class DesignCheck(StrictModel):
@@ -97,22 +100,65 @@ class DesignCheck(StrictModel):
         return f"entity {self.entity}: {self.detail}"
 
 
+class ValidationProvenance(StrictModel):
+    """What the validation sample was drawn from, so the same checks can be reproduced: the
+    frozen design's profile, its seed and design-sample size (never the current config), the
+    edge-case cap, a digest of the exact records measured, and the thresholds applied."""
+
+    profile_id: str
+    seed: int
+    design_sample_size: int
+    max_edge_cases: int
+    schema_fingerprint: str
+    sample_sha256: str
+    """SHA-256 of the validation sample's raw records, newline-joined in batch order."""
+    thresholds: dict[str, float]
+
+
 class DesignCheckReport(StrictModel):
     """`designs/v<NNN>.checks.json`: the data checks of a frozen design version, written once.
-    `failed` when any check failed; not-assessed checks never fail a design."""
+    `failed` when any check failed; not-assessed checks never fail a design.
+
+    `coverage` says how much of that verdict was measured: `complete` when every check was
+    assessed, `partial` when some were not, `none` when none was. A `passed` design with
+    coverage `none` was not shown to be right, only not shown to be wrong."""
 
     model_version: Literal[1] = 1
     design_version: int = Field(ge=1)
     batch_id: str
     sample_records: int
     edge_cases: int
+    provenance: ValidationProvenance
     status: Literal["passed", "failed"]
+    coverage: Coverage
     checks: tuple[DesignCheck, ...]
     created_at: datetime
 
     @property
     def failures(self) -> tuple[DesignCheck, ...]:
         return tuple(c for c in self.checks if c.status == "failed")
+
+    @property
+    def not_assessed(self) -> tuple[DesignCheck, ...]:
+        return tuple(c for c in self.checks if c.status == "not_assessed")
+
+    @property
+    def assessed(self) -> int:
+        return len(self.checks) - len(self.not_assessed)
+
+    @property
+    def summary(self) -> str:
+        """`passed`, `failed (2 of 17 failed)`, `passed (12 of 17 assessed)` or
+        `passed, but no check could be assessed`: never a bare pass over unmeasured checks."""
+        total = len(self.checks)
+        if self.status == "failed":
+            text = f"failed ({len(self.failures)} of {total} failed"
+            return text + (f"; {self.assessed} assessed)" if self.coverage != "complete" else ")")
+        if self.coverage == "none":
+            return "passed, but no check could be assessed"
+        if self.coverage == "partial":
+            return f"passed ({self.assessed} of {total} assessed)"
+        return "passed"
 
     def to_json(self) -> str:
         data = self.model_dump(mode="json")
