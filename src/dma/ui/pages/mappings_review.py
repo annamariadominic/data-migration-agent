@@ -8,12 +8,18 @@ refused while any fails. The latest run's ledger summary and quarantine counts s
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import TypeVar
+
 import streamlit as st
 
 from dma.service import ReviewRefused, ServiceError
 from dma.service.agent_spec import execution_blockers
 from dma.spec.models import MigrationSpec
+from dma.spec.review import ApprovalEntry
 from dma.ui.common import get_service, pick_migration
+
+T = TypeVar("T")
 
 service = get_service()
 
@@ -209,20 +215,38 @@ def _latest_run(migration_id: str) -> None:
         st.dataframe(rows, hide_index=True)
 
 
-def _act(action, *args, **kwargs) -> None:
+def _submit(call: Callable[[], T], flash: Callable[[T], str]) -> None:
+    """Run a review call; flash what it did, or show why the service refused it."""
     try:
-        entry = action(migration_id, *args, **kwargs)
+        result = call()
     except ReviewRefused as error:
         st.session_state["review_error"] = str(error)
     else:
-        st.session_state["review_flash"] = (
-            f"{entry.approval_id}: {entry.action.replace('_', ' ')} "
-            f"{', '.join(entry.mapping_ids)} (pending until Save review)."
-        )
+        st.session_state["review_flash"] = flash(result)
     st.rerun()
 
 
+def _logged(entry: ApprovalEntry) -> str:
+    return (
+        f"{entry.approval_id}: {entry.action.replace('_', ' ')} "
+        f"{', '.join(entry.mapping_ids)} (pending until Save review)."
+    )
+
+
+def _saved(saved: MigrationSpec) -> str:
+    st.session_state.pop(spec_key, None)
+    ids = ", ".join(saved.change_log[-1].approval_ids)
+    return f"Saved the review as spec v{saved.spec_version:03d} ({ids})."
+
+
+def _approved(approved: MigrationSpec) -> str:
+    st.session_state.pop(spec_key, None)
+    (entry,) = approved.change_log[-1].approval_ids
+    return f"Spec v{approved.spec_version:03d} approved ({entry}): it can run."
+
+
 st.header("Review")
+reviewed: str = migration_id  # narrowed once for the callbacks below
 try:
     state = service.review_state(migration_id)
 except ServiceError as error:
@@ -277,11 +301,16 @@ with st.container(border=True):
     note = st.text_input("Note (optional)", key="review_note")
     left, middle, right = st.columns(3)
     if left.button("Approve", key="review_approve", disabled=not ids):
-        _act(service.approve_mappings, ids, who=who, note=note or None)
+        _submit(
+            lambda: service.approve_mappings(reviewed, ids, who=who, note=note or None), _logged
+        )
     if middle.button("Reject", key="review_reject", disabled=not ids):
-        _act(service.reject_mappings, ids, who=who, note=note or None)
+        _submit(lambda: service.reject_mappings(reviewed, ids, who=who, note=note or None), _logged)
     if right.button("Approve all provisional", key="review_approve_provisional"):
-        _act(service.approve_all_provisional, who=who, note=note or None)
+        _submit(
+            lambda: service.approve_all_provisional(reviewed, who=who, note=note or None),
+            _logged,
+        )
 
     st.markdown("**Pending actions**")
     if state.pending:
@@ -301,17 +330,7 @@ with st.container(border=True):
     else:
         st.caption("None: every action so far is saved in a spec version.")
     if st.button("Save review", key="save_review", type="primary", disabled=not state.pending):
-        try:
-            saved = service.save_review(migration_id, who=who)
-        except ReviewRefused as error:
-            st.session_state["review_error"] = str(error)
-        else:
-            ids_saved = ", ".join(saved.change_log[-1].approval_ids)
-            st.session_state["review_flash"] = (
-                f"Saved the review as spec v{saved.spec_version:03d} ({ids_saved})."
-            )
-            st.session_state.pop(spec_key, None)
-        st.rerun()
+        _submit(lambda: service.save_review(reviewed, who=who), _saved)
 
 with st.container(border=True):
     st.subheader("Final approval")
@@ -327,14 +346,4 @@ with st.container(border=True):
     else:
         st.info("Every precondition holds.")
     if st.button("Approve spec", key="approve_spec", disabled=bool(findings)):
-        try:
-            approved = service.approve_spec(migration_id, who=who)
-        except ReviewRefused as error:
-            st.session_state["review_error"] = str(error)
-        else:
-            (entry,) = approved.change_log[-1].approval_ids
-            st.session_state["review_flash"] = (
-                f"Spec v{approved.spec_version:03d} approved ({entry}): it can run."
-            )
-            st.session_state.pop(spec_key, None)
-        st.rerun()
+        _submit(lambda: service.approve_spec(reviewed, who=who), _approved)
