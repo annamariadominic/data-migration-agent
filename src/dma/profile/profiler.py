@@ -106,12 +106,16 @@ def validation_sample(
 
     Edge cases, in this order until `max_edge_cases`: for each key path, the first record
     whose value there is missing or null; for each value path, the records holding its
-    smallest and largest number or string. Paths through an array element are skipped."""
+    smallest and largest number and its smallest and largest string (each kind on its own,
+    so a path mixing them keeps both). Paths through an array element are skipped."""
     sample = _reservoir(raws(), size, seed)
     taken = {i for i, _ in sample}
     keys = [p.segments for p in key_paths if ELEMENT not in p.segments]
     values = [p.segments for p in value_paths if ELEMENT not in p.segments]
     missing: dict[tuple, int] = {}
+    # extrema per path and kind: numbers compare with numbers, strings with strings, so a
+    # path holding both keeps the smallest and largest of each (a string among numbers is
+    # what the type check needs to see)
     low: dict[tuple, tuple[Any, int]] = {}
     high: dict[tuple, tuple[Any, int]] = {}
     for i, raw in enumerate(raws()):
@@ -125,18 +129,18 @@ def validation_sample(
             value = _values_at([record], path)[0]
             if isinstance(value, bool) or not isinstance(value, int | float | str):
                 continue
-            number = not isinstance(value, str)
-            for best, sign in ((low, -1), (high, 1)):
-                current = best.get(path)
-                if current is None:
-                    best[path] = (value, i)
-                elif (not isinstance(current[0], str)) == number:
-                    # numbers compare with numbers, strings with strings
-                    if (value > current[0]) if sign > 0 else (value < current[0]):  # type: ignore[operator]
-                        best[path] = (value, i)
+            slot = (path, isinstance(value, str))
+            if slot not in low or value < low[slot][0]:
+                low[slot] = (value, i)
+            if slot not in high or value > high[slot][0]:
+                high[slot] = (value, i)
     edges: list[int] = []
     for i in [missing[p] for p in keys if p in missing] + [
-        best[p][1] for p in values for best in (low, high) if p in best
+        best[(p, kind)][1]
+        for p in values
+        for kind in (False, True)
+        for best in (low, high)
+        if (p, kind) in best
     ]:
         if i not in edges and len(edges) < max_edge_cases:
             edges.append(i)
