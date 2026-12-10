@@ -477,8 +477,8 @@ def test_a_single_entity_gold_table_is_ready():
     ("table", "finding"),
     [
         (_gold(source="nope"), "source nope is not an entity"),
-        (_gold(name="business"), "business is already a table name"),
-        (_gold(name="bronze"), "bronze is already a table name"),
+        (_gold(name="business"), "business collides with entity business once normalised"),
+        (_gold(name="bronze"), "bronze clashes with the reserved table name bronze"),
         (_gold(group_by=[{"column": "review.stars"}]), "review.stars is not a column of business"),
         (
             _gold(group_by=[{"column": "business.nope"}]),

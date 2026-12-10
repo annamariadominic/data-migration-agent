@@ -256,3 +256,51 @@ def test_filters_are_anded(spark):
     )
     filtered = _silver(spark).where(aggregate.filter_condition(plan))
     assert {r["business_id"] for r in filtered.collect()} == {"b1", "b2"}
+
+
+# --- Numeric filter literals the gold validator accepts run on Spark ------------------------
+
+NUMERIC_ROWS = [
+    ("a", 1, 100, 2**63 - 1, "999.99", 1.25),
+    ("b", -128, -2147483648, 5, "-1.50", 2.5),
+    ("c", 127, 7, -(2**63), "0.00", None),
+]
+NUMERIC_SCHEMA = "k string, t tinyint, i int, b bigint, d decimal(5,2), x double, _ingest_id string"
+
+
+def _numeric(spark):
+    from decimal import Decimal
+
+    rows = [(*r[:4], Decimal(r[4]), r[5], f"n{n}") for n, r in enumerate(NUMERIC_ROWS)]
+    return spark.createDataFrame(rows, NUMERIC_SCHEMA)
+
+
+@pytest.mark.parametrize(
+    ("kind", "column", "op", "value", "kept"),
+    [
+        ("tinyint", "t", "in", (127, -128), {"b", "c"}),
+        ("int", "i", "eq", -2147483648, {"b"}),
+        ("int", "i", "in", (100, 7), {"a", "c"}),
+        ("bigint", "b", "eq", 2**63 - 1, {"a"}),
+        ("bigint", "b", "lt", 0, {"c"}),
+        ("decimal(5,2)", "d", "in", (999.99, -1.5, 0), {"a", "b", "c"}),
+        ("decimal(5,2)", "d", "ge", 0, {"a", "c"}),
+        ("double", "x", "in", (1.25, 2.5), {"a", "b"}),
+        ("double", "x", "gt", 2, {"b"}),
+    ],
+)
+def test_numeric_literals_the_validator_accepts_run_on_spark(spark, kind, column, op, value, kept):
+    from dma.spec.gold_checks import value_problem
+
+    values = value if isinstance(value, tuple) else (value,)
+    assert [value_problem(kind, v) for v in values] == [None] * len(values)
+    plan = aggregate.GoldPlan(
+        name="numbers",
+        source="n",
+        filters=(aggregate.Filter(column, op, value),),
+        group_by=(("k", "k"),),
+        measures=(aggregate.Measure("rows", "count", None),),
+    )
+    result = aggregate.build_table(plan, _numeric(spark), "run-1")
+    assert {r["k"] for r in result.table.collect()} == kept
+    assert result.failures == []
