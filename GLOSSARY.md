@@ -34,6 +34,7 @@
 - **Provisionally accepted**: an assisted-mode status for high-score, non-mandatory mappings. Still needs final spec approval.
 - **Final approval**: the single spec-level approval that execution requires.
 - **Drift report**: a batch artifact classifying path changes against the approved contract, with a verdict and the blocked tables.
+- **Drift run**: a run of the approved spec on a batch whose contract differs from the one the spec is pinned to. Its code is identical (same `code_hash`); its `config.yaml` lists the drift report's `blocked_tables` and points at its own parse schema. An `incompatible` batch is refused.
 - **Rename candidate**: a removed and an added path with compatible types and similar profiles. Reported, not remapped, in P0-core.
 - **Live / replayed**: whether an LLM output came from a provider call or from the cache.
 - **Cassette**: saved LLM cache entries used to replay LLM stages in tests and the demo. Fixture-derived cassettes are committed; cassettes from real source data stay in `data_dir` (docs/cassettes.md).
