@@ -36,13 +36,24 @@ from dma.spec.types import Array, Scalar, SparkType, Struct, parse_type
 
 
 def readiness_findings(
-    spec: MigrationSpec, *, batch: Batch, contract: SourceContract, source_id: str
+    spec: MigrationSpec,
+    *,
+    batch: Batch,
+    contract: SourceContract,
+    source_id: str,
+    baseline: SourceContract | None = None,
 ) -> list[str]:
-    """Every reason `spec` cannot run on `batch`; empty when it can."""
-    types = ContractTypes(contract)
+    """Every reason `spec` cannot run on `batch`; empty when it can.
+
+    For a drift run `baseline` is the contract the spec is pinned to, which its code is
+    generated from: the spec is checked against it, and the batch's own `contract` only for
+    agreeing with the batch. What the batch's drift does to each table is the drift report's
+    to say (ADR-0019)."""
+    pinned = baseline or contract
+    types = ContractTypes(pinned)
     return (
         _contract_findings(batch, contract)
-        + _pinning_findings(spec, contract, source_id)
+        + _pinning_findings(spec, pinned, source_id)
         + _design_findings(spec, types)
         + _mapping_findings(spec, types)
     )
@@ -86,7 +97,7 @@ def _pinning_findings(spec: MigrationSpec, contract: SourceContract, source_id: 
     if spec.source.schema_fingerprint != contract.schema_fingerprint:
         findings.append(
             f"the spec is pinned to contract {spec.source.schema_fingerprint}, but this batch's "
-            f"contract is {contract.schema_fingerprint}; drift runs come with #25"
+            f"contract is {contract.schema_fingerprint}"
         )
     if spec.status != "approved":
         findings.append(f"spec v{spec.spec_version} has no final approval (status {spec.status})")

@@ -188,7 +188,7 @@ def test_run_pipeline_runs_behind_a_spinner_and_reports(app, service, monkeypatc
 
     m, batch = _with_batch(service)
     service.use_dev_spec(m.migration_id, batch.batch_id)
-    monkeypatch.setattr("dma.service.core.Service.check_readiness", lambda *a, **k: [])
+    monkeypatch.setattr("dma.service.core.readiness_findings", lambda *a, **k: [])
 
     def fake(package):
         import json

@@ -15,10 +15,15 @@ tables built on it. The verdict is `incompatible` when a root entity is blocked,
 format changed or more than half the records fail to parse; `requires_remap` when other tables
 are blocked; `compatible_with_warnings` when a removed path only empties nullable columns;
 `compatible` otherwise.
+
+A drift run reuses the approved spec's code unchanged; only its parse schema is its own:
+`parse_schema` takes C1's paths with C2's types on the widened ones, so permissive `from_json`
+does not null a value only because it is wider than C1 expected.
 """
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterable
 
 from dma.profile.models import PathProfile, SampleProfile
@@ -123,6 +128,55 @@ def drift_report(
         warnings=tuple(warnings),
         parse_failure_rate=failure_rate,
     )
+
+
+def parse_schema(baseline: SourceContract, contract: SourceContract, report: DriftReport) -> dict:
+    """A drift run's parse schema: `baseline`'s Spark schema (C1's paths) with each widened
+    path's node taken from `contract` (C2). A changed type keeps C1's (its tables are
+    blocked), and added paths stay out (unmapped), except below a path that was all-null and
+    is a struct or array now: its whole subtree comes from C2, and no mapping reads it yet.
+
+    Raises ValueError when a widened path is missing from either schema: skipping it would
+    null its values, the failure this schema exists to prevent."""
+    schema = copy.deepcopy(baseline.spark_schema)
+    for change in report.changes:
+        if change.change != "widened":
+            continue
+        segments = SpecPath.parse(change.path).segments
+        target = _schema_node(schema, segments)
+        wider = _schema_node(contract.spark_schema, segments)
+        if target is None or wider is None:
+            raise ValueError(f"widened path {change.path} is not in both contracts' schemas")
+        holder, key = target
+        holder[key] = copy.deepcopy(_type_at(wider))
+    return schema
+
+
+def _type_at(node: tuple[dict, str]) -> object:
+    holder, key = node
+    return holder[key]
+
+
+def _schema_node(schema: dict, segments: tuple) -> tuple[dict, str] | None:
+    """The dict and key holding the type at `segments` in a Spark JSON schema, or None."""
+    found: tuple[dict, str] | None = None
+    node = schema
+    for segment in segments:
+        if not isinstance(node, dict):
+            return None
+        if segment is ELEMENT:
+            if node.get("type") != "array":
+                return None
+            found = (node, "elementType")
+        else:
+            if node.get("type") != "struct":
+                return None
+            field = next((f for f in node["fields"] if f["name"] == segment), None)
+            if field is None:
+                return None
+            found = (field, "type")
+        node = _type_at(found)
+    return found
 
 
 # --- path classes ------------------------------------------------------------------------------
