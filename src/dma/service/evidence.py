@@ -268,13 +268,18 @@ def _reach(kind: str, target: str, chosen: Sequence[OperatorCall]) -> list[Opera
     return None
 
 
-def _prefiltered(column: Column, stats: PathProfile | None) -> bool:
+def _prefiltered(column: Column, stats: PathProfile | None, calls: Sequence[OperatorCall]) -> bool:
     """Whether the profile shows the candidate's values cannot fit the column's domain:
-    none of its most frequent values fits a declared range, accepted values or pattern. A
-    candidate the profile says nothing about is kept."""
+    none of its most frequent values fits a declared range, accepted values or pattern. Raw
+    values stand for outputs only as they are: through a cast, only the range is judged (a
+    number parses the same either way); through any other operator nothing is. A candidate
+    the profile says nothing about is kept."""
     domain = column.domain
     if stats is None or domain is None:
         return False
+    if calls and not (len(calls) == 1 and isinstance(calls[0], Cast)):
+        return False
+    as_is = not calls
     if stats.count - stats.null_count == 0:
         return True
     top = [v.value for v in stats.top_values if v.value is not None]
@@ -286,11 +291,11 @@ def _prefiltered(column: Column, stats: PathProfile | None) -> bool:
         high = domain.max if domain.max is not None else float("inf")
         if not any(low <= n <= high for n in numbers):
             return True
-    if domain.accepted_values:
+    if as_is and domain.accepted_values:
         accepted = set(domain.accepted_values)
         if not any(_printed(v) in accepted for v in top):
             return True
-    if domain.pattern is not None:
+    if as_is and domain.pattern is not None:
         try:
             pattern = compile_pattern(f"^(?:{domain.pattern})$")
         except re.error:
@@ -324,10 +329,17 @@ def candidates(
     scoring: Scoring,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """The competing candidates to execute (`{"path", "transform"}`), or why the search is
-    not assessed (no domain, or more survivors than `competitor_cap`)."""
+    not assessed (no domain, an exploded element the contract does not describe, or more
+    survivors than `competitor_cap`)."""
     entity, column = entity_and_column(spec, mapping)
     if column.domain is None or not column.domain.facets():
         return [], "the design declared no expected domain to judge candidates by"
+    source = entity.row_source
+    if isinstance(source, ExplodeRowSource) and source.pre_transform is not None:
+        return [], (
+            f"{entity.name}'s rows come from a pre-transform the contract does not describe, "
+            "so the search cannot cover their fields"
+        )
     types = ContractTypes(fields)
     stats = {p.path: p for p in profile.paths}
     chosen = set(mapping.source_paths)
@@ -339,7 +351,7 @@ def candidates(
         if problem is not None:
             continue
         calls = _reach(kind, column.type, mapping.transform)
-        if calls is None or _prefiltered(column, stats.get(str(root))):
+        if calls is None or _prefiltered(column, stats.get(str(root)), calls):
             continue
         found.append({"path": str(path), "transform": [c.model_dump(mode="json") for c in calls]})
     if len(found) > scoring.competitor_cap:
@@ -364,6 +376,11 @@ def competitors_signal(
     failed = [m["path"] for m in measured if "error" in m]
     if failed:
         return _missing(f"candidates not executed: {', '.join(failed)}"), ()
+    sparse = [m["path"] for m in measured if m["outputs"] < scoring.signature_min_outputs]
+    if sparse:
+        return _missing(
+            f"too few outputs to judge (under {scoring.signature_min_outputs}): {', '.join(sparse)}"
+        ), ()
     declared = column.domain.facets() if column.domain is not None else ()
     target = _column_tokens(entity, column)
     opaque = not any(_path_tokens(p) & target for p in mapping.source_paths)

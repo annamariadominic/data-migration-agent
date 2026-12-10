@@ -124,14 +124,14 @@ def test_the_verifiers_verdict_earns_its_points(scoring):
 DOMAIN = {"min": 0, "max": 1000}
 
 
-def _spec(*, alternatives=(), column="qty", path="@elem.qty", domain=DOMAIN):
+def _spec(*, alternatives=(), column="qty", path="@elem.qty", domain=DOMAIN, entity="order_item"):
     from design_helpers import frozen_design
 
     design, _ = frozen_design()
     data = design.model_dump(mode="json")
-    for entity in data["entities"]:
-        for c in entity["columns"]:
-            if c["name"] == column and entity["name"] == "order_item":
+    for e in data["entities"]:
+        for c in e["columns"]:
+            if c["name"] == column and e["name"] == entity:
                 c["domain"] = domain
     return MigrationSpec.model_validate(
         {
@@ -142,7 +142,7 @@ def _spec(*, alternatives=(), column="qty", path="@elem.qty", domain=DOMAIN):
             "mappings": [
                 {
                     "mapping_id": "m-001",
-                    "target": f"order_item.{column}",
+                    "target": f"{entity}.{column}",
                     "design_version": 1,
                     "source_paths": [path],
                     "alternatives": [{"source_paths": list(alternatives)}],
@@ -196,6 +196,21 @@ def test_the_profile_prefilters_candidates_whose_values_cannot_fit(scoring):
     paths = {c["path"] for c in found}
     assert "order_id" not in paths and "tags" in paths
     assert "customer.tier" not in paths  # all null in the contract
+
+
+def test_the_prefilter_never_judges_raw_values_a_transform_would_change(scoring):
+    flags = {"min": None, "max": None, "accepted_values": ["true", "false"], "pattern": None}
+    spec = _spec(entity="order", column="meta_flag", path="`Meta`", domain=flags)
+    profile = _profile(("tags", "string", ["Y", "N"]))  # to_boolean or a cast reads these
+    found, why = evidence.candidates(spec, spec.mappings[0], FIELDS, profile, scoring)
+    assert why is None and "tags" in {c["path"] for c in found}
+
+
+def test_competitors_are_not_assessed_for_an_element_a_pre_transform_gives(scoring):
+    tags = {"min": None, "max": None, "accepted_values": None, "pattern": "[a-z]+"}
+    spec = _spec(entity="order_tag", column="tag", path="@elem", domain=tags)
+    found, why = evidence.candidates(spec, spec.mappings[0], FIELDS, _profile(), scoring)
+    assert found == [] and why is not None and "pre-transform" in why
 
 
 def test_more_candidates_than_the_cap_are_not_assessed(scoring):
@@ -261,6 +276,19 @@ def test_competitors_are_not_assessed_when_a_candidate_did_not_run(scoring):
     measured = [*_measured(("tags", 40, 1.0)), {"path": "order_id", "error": "boom"}]
     signal, _ = evidence.competitors_signal(
         spec.mappings[0], spec.design.entities[1], column, measured, scoring
+    )
+    assert signal.state == "not_assessed" and "order_id" in signal.detail
+
+
+def test_competitors_are_not_assessed_when_a_candidate_gave_too_few_outputs(scoring):
+    spec = _spec()
+    column = spec.design.entities[1].columns[2]
+    signal, _ = evidence.competitors_signal(
+        spec.mappings[0],
+        spec.design.entities[1],
+        column,
+        _measured(("tags", 40, 1.0), ("order_id", 12, 1.0)),
+        scoring,
     )
     assert signal.state == "not_assessed" and "order_id" in signal.detail
 
