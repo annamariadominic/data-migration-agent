@@ -308,6 +308,8 @@ class MigrationSpec(StrictModel):
     rules: tuple[QualityRule, ...] = ()
     source_dispositions: tuple[SourceDisposition, ...] = ()
     change_log: tuple[ChangeLogEntry, ...] = ()
+    review_mode: Literal["assisted", "strict"] | None = None
+    """The review mode the mappings were routed under; None for a hand-written spec."""
     evidence_provenance: EvidenceProvenance | None = None
     """What the mappings' evidence was gathered from (agent specs); None otherwise."""
 

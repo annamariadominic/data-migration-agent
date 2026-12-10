@@ -44,7 +44,7 @@ def scoring(config_path):
     return load_config(config_path, env_file=None).config.scoring
 
 
-def _evidence(failed=0, failures=(), **levels) -> Evidence:
+def _evidence(failed=0, failures=(), nulls=None, **levels) -> Evidence:
     """Evidence at the best level of every signal but those given; None is not assessed."""
     signals = {}
     for name, best in BEST.items():
@@ -61,8 +61,8 @@ def _evidence(failed=0, failures=(), **levels) -> Evidence:
             rows=100,
             non_null_inputs=100,
             failed=failed,
-            non_null_outputs=100 - failed,
-            nulls_introduced=failed,
+            non_null_outputs=100 - (failed if nulls is None else nulls),
+            nulls_introduced=failed if nulls is None else nulls,
         ),
         pairs=pairs,
     )
@@ -305,3 +305,150 @@ def test_a_deliberately_wrong_mapping_is_flagged(scoring):
     assert mapping.review.status == "needs_review"
     assert {r.condition for r in mapping.mandatory_review} == {3, 4, 5, 7}
     assert mapping.score is not None and mapping.score < scoring.provisional_accept_min_score
+
+
+# --- review findings (#22) ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "to", "lossy"),
+    [
+        ("bigint", "double", True),  # above 2^53
+        ("int", "float", True),  # above 2^24
+        ("bigint", "float", True),
+        ("int", "double", False),
+        ("smallint", "float", False),
+        ("decimal(20,2)", "double", True),
+        ("decimal(10,2)", "double", False),
+        ("decimal(10,2)", "float", True),
+        ("bigint", "decimal(10,0)", True),
+        ("int", "decimal(12,2)", False),
+        ("double", "decimal(38,10)", True),
+        ("string", "double", False),  # failures are measured, not assumed
+    ],
+)
+def test_lossy_conversions_follow_exact_representability(kind, to, lossy):
+    assert routing.narrowing(kind, to) is lossy
+
+
+def test_a_bigint_cast_to_double_is_materially_lossy(scoring):
+    spec = _spec(
+        _evidence(), target="order_item.qty", paths=("@elem.qty",),
+        transform=[{"op": "cast", "to": "double"}, {"op": "cast", "to": "bigint"}],
+    )  # fmt: skip
+    mapping = _assess(spec, scoring)
+    assert 6 in [r.condition for r in mapping.mandatory_review]
+    assert "bigint to double" in str(mapping.mandatory_review[-1])
+
+
+def test_unexpected_nulls_are_material_null_production(scoring):
+    mapping = _assess(_spec(_evidence(nulls=10)), scoring)  # no failure check fired
+    (reason,) = mapping.mandatory_review
+    assert reason.condition == 6 and "become null without a failure" in reason.reason
+
+
+def test_nulls_a_null_if_makes_on_purpose_are_not_lossy(scoring):
+    spec = _spec(_evidence(nulls=10), transform=[{"op": "null_if", "values": ["n/a"]}])
+    mapping = _assess(spec, scoring)
+    assert mapping.mandatory_review == ()
+
+
+def test_a_mapping_with_no_evidence_records_the_missing_verifier(scoring):
+    mapping = _assess(_spec(None), scoring)
+    assert [r.condition for r in mapping.mandatory_review] == [3]
+    assert "no evidence" in mapping.mandatory_review[0].reason
+
+
+def _with_dedup_key(spec_dict_spec):
+    data = spec_dict_spec.model_dump(mode="json")
+    data["design"]["entities"][0]["dedup"] = {"keys": ["customer_name"]}
+    return MigrationSpec.model_validate(data)
+
+
+def test_a_dedup_key_needs_review_and_ranks_as_a_key(scoring):
+    spec = _with_dedup_key(_spec(_evidence()))
+    (mapping,) = routing.assess(spec, None, "assisted", scoring, FIELDS).mappings
+    assert [r.condition for r in mapping.mandatory_review] == [1]
+    assessed = routing.assess(spec, None, "assisted", scoring, FIELDS)
+    (item,) = routing.review_queue(assessed, None, scoring)
+    assert item.impact == scoring.impact_key
+
+
+def test_no_refinement_for_a_mapping_the_evidence_does_not_back(scoring):
+    mapping = _assess(
+        _spec(_evidence(failed=3, failures=("", "None", " "), verifier="disagree")), scoring
+    )
+    assert mapping.refinement is None
+
+
+def test_a_refinement_from_a_sample_of_the_failures_says_so(scoring):
+    mapping = _assess(_spec(_evidence(failed=8, failures=("", "None"))), scoring)
+    assert mapping.refinement is not None
+    assert "2 of 8 failed rows shown" in mapping.refinement
+
+
+def test_no_null_if_for_a_column_that_cannot_hold_nulls(scoring):
+    spec = _spec(
+        _evidence(failed=2, failures=("", "None")), target="order.order_id", paths=("order_id",)
+    )
+    mapping = _assess(spec, scoring)
+    assert mapping.refinement is not None and "null_if" not in mapping.refinement
+    assert "not nullable" in mapping.refinement
+
+
+def test_the_queue_keeps_decided_mappings_apart_from_unresolved_work(scoring):
+    spec = _spec(_evidence(proposer="low"), status="needs_review")
+    assessed = routing.assess(spec, None, "assisted", scoring, FIELDS)
+    data = assessed.model_dump(mode="json")
+    second = dict(data["mappings"][0], mapping_id="m-002", target="order.placed_at")
+    second["source_paths"] = ["placed_at"]
+    second["review"] = {"status": "approved", "reviewer": "ana"}
+    third = dict(second, mapping_id="m-003", target="order.meta_flag", source_paths=["`Meta`"])
+    third["review"] = {"status": "rejected", "reviewer": "ana"}
+    data["mappings"] += [second, third]
+    queue = routing.review_queue(MigrationSpec.model_validate(data), None, scoring)
+    assert [(q.mapping_id, q.group) for q in queue] == [
+        ("m-001", "score"),
+        ("m-002", "decided"),
+        ("m-003", "decided"),
+    ]
+
+
+def test_the_spec_records_the_review_mode_it_was_routed_under(scoring):
+    assessed = routing.assess(_spec(_evidence()), None, "strict", scoring, FIELDS)
+    assert assessed.review_mode == "strict"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"signature_consistent_min": 1.5},
+        {"transform_partial_min": 0.99, "transform_strong_min": 0.9},
+        {"signature_contradicts_below": 0.99},
+        {"provisional_accept_min_score": 101},
+        {"impact_key": 0},
+        {"competitor_cap": 0},
+        {"lossy_nulls_introduced_max": -0.1},
+    ],
+)
+def test_an_inconsistent_scoring_policy_is_refused(scoring, change):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        type(scoring).model_validate(scoring.model_dump() | change)
+
+
+def test_points_that_rise_as_evidence_weakens_or_exceed_100_are_refused(scoring):
+    from pydantic import ValidationError
+
+    data = scoring.model_dump()
+    rising = dict(
+        data, points=dict(data["points"], verifier={"agree": 15, "uncertain": 40, "disagree": 0})
+    )
+    with pytest.raises(ValidationError, match="must not rise"):
+        type(scoring).model_validate(rising)
+    over = dict(
+        data, points=dict(data["points"], verifier={"agree": 60, "uncertain": 15, "disagree": 0})
+    )
+    with pytest.raises(ValidationError, match="above 100"):
+        type(scoring).model_validate(over)

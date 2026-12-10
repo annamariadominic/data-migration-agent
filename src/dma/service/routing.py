@@ -35,13 +35,15 @@ from typing import Literal
 
 from dma.config import Scoring
 from dma.spec.contract import ContractPath, ContractTypes
-from dma.spec.evidence import Evidence, MandatoryReason
-from dma.spec.models import Entity, Mapping, MigrationSpec, Review
-from dma.spec.objective import MigrationObjective, critical_targets
-from dma.spec.operators import Cast, ParseTimestamp, chain_type
+from dma.spec.evidence import Evidence, MandatoryReason, SampleStats
+from dma.spec.models import Column, Entity, Mapping, MigrationSpec, Review
+from dma.spec.objective import MigrationObjective, critical_targets, key_columns
+from dma.spec.operators import REGISTRY, Cast, ParseTimestamp, chain_type
 
 ReviewMode = Literal["assisted", "strict"]
 REQUIRED_FOR_PROVISIONAL = ("verifier", "signature", "transform")
+DECIDED = frozenset({"approved", "edited", "rejected"})
+"""Review statuses a person set: no longer unresolved work."""
 SENTINELS = frozenset({"", "none", "null", "nil", "nan", "n/a", "na", "-", "--", "?", "unknown"})
 """Placeholder strings a `null_if` refinement may name (compared trimmed and lower-cased)."""
 _DATE_LIKE = re.compile(r"^\s*\d{1,4}[-/. ]\d{1,2}[-/. ]\d{1,4}([ T].*)?$")
@@ -58,33 +60,56 @@ def _entity(spec: MigrationSpec, mapping: Mapping) -> Entity:
     return next(e for e in spec.design.entities if e.name == name)
 
 
+def _column(spec: MigrationSpec, mapping: Mapping) -> Column:
+    name = mapping.target.split(".")[1]
+    return next(c for c in _entity(spec, mapping).columns if c.name == name)
+
+
 def is_key(spec: MigrationSpec, mapping: Mapping) -> bool:
-    """Whether the mapping writes a primary-key, foreign-key or relationship column."""
-    entity = _entity(spec, mapping)
-    column = mapping.target.split(".")[1]
-    related = {c for fk in entity.foreign_keys for c in fk.columns}
-    return column in entity.primary_key or column in related
+    """Whether the mapping writes a primary-key, dedup-key, foreign-key or relationship
+    column."""
+    return mapping.target.split(".")[1] in key_columns(_entity(spec, mapping))
+
+
+_INTEGRAL_DIGITS = {"tinyint": 3, "smallint": 5, "int": 10, "bigint": 19}
+"""Decimal digits the largest value of each integer type needs."""
+_EXACT_INTEGER_BITS = {"float": 24, "double": 53}
+"""Mantissa bits: every integer up to 2^bits is exact in the floating type."""
+_INTEGRAL_BITS = {"tinyint": 7, "smallint": 15, "int": 31, "bigint": 63}
+_EXACT_DIGITS = {"float": 6, "double": 15}
+"""Significant decimal digits every value round-trips through the floating type."""
 
 
 def narrowing(kind: str, to: str) -> bool:
-    """Whether casting a `kind` value to `to` can lose part of it: a smaller integer, a
-    floating or decimal number to an integer or fewer digits, a double to a float, or a
-    timestamp to a date (truncation)."""
+    """Whether casting a `kind` value to `to` can change it (the losslessness rule drift
+    analysis uses for widening): an integer into a smaller integer, too few decimal digits,
+    or a floating type whose mantissa cannot hold it exactly (bigint to double above 2^53,
+    int to float above 2^24); a floating or decimal number into an integer, a float or too
+    few digits; a floating number into a decimal (binary fractions round); a timestamp to a
+    date (truncation). A string is parsed, not narrowed: its failures are measured."""
     if kind == to:
         return False
-    if kind in _INTEGRAL_BY_WIDTH and to in _INTEGRAL_BY_WIDTH:
-        return _INTEGRAL_BY_WIDTH.index(to) < _INTEGRAL_BY_WIDTH.index(kind)
-    if kind in ("float", "double") and (
-        to in _INTEGRAL_BY_WIDTH or (kind, to) == ("double", "float")
-    ):
-        return True
     source, target = _DECIMAL.fullmatch(kind), _DECIMAL.fullmatch(to)
-    if source and to in _INTEGRAL_BY_WIDTH:
-        return True
-    if source and target:
-        p, s = int(source[1]), int(source[2])
-        q, t = int(target[1]), int(target[2])
-        return t < s or q - t < p - s
+    if kind in _INTEGRAL_BY_WIDTH:
+        if to in _INTEGRAL_BY_WIDTH:
+            return _INTEGRAL_BY_WIDTH.index(to) < _INTEGRAL_BY_WIDTH.index(kind)
+        if to in _EXACT_INTEGER_BITS:
+            return _INTEGRAL_BITS[kind] > _EXACT_INTEGER_BITS[to]
+        if target:
+            return int(target[1]) - int(target[2]) < _INTEGRAL_DIGITS[kind]
+        return False
+    if kind in ("float", "double"):
+        return to in _INTEGRAL_BY_WIDTH or (kind, to) == ("double", "float") or bool(target)
+    if source:
+        p, sc = int(source[1]), int(source[2])
+        if to in _INTEGRAL_BY_WIDTH:
+            return True
+        if to in _EXACT_DIGITS:
+            return p > _EXACT_DIGITS[to]
+        if target:
+            q, t = int(target[1]), int(target[2])
+            return t < sc or q - t < p - sc
+        return False
     return kind == "timestamp" and to == "date"
 
 
@@ -122,10 +147,12 @@ def mandatory_reasons(
         reasons.append(MandatoryReason(condition=condition, reason=reason))
 
     if is_key(spec, mapping):
-        add(1, f"{mapping.target} is a key or relationship column")
+        add(1, f"{mapping.target} is a key, dedup-key or relationship column")
     elif mapping.target in critical:
         add(2, f"{mapping.target} is mapped from a business-critical field of the objective")
     evidence = mapping.evidence
+    if evidence is None and mapping.unsupported is None:
+        add(3, "the verifier was not assessed: the mapping has no evidence")
     if evidence is not None:
         signals = evidence.signals
         verifier = signals.verifier
@@ -159,17 +186,38 @@ def _lossy(
         return f"the transform is unsupported: {mapping.unsupported}"
     parts = lossy_steps(spec, mapping, types)
     if evidence is not None and evidence.sample is not None:
-        sample = evidence.sample
-        if sample.non_null_inputs:
-            share = sample.failed / sample.non_null_inputs
-            if share > scoring.lossy_nulls_introduced_max:
-                parts.append(
-                    f"{_pct(share)} of {sample.non_null_inputs:,} non-null inputs fail to "
-                    f"convert (more than {_pct(scoring.lossy_nulls_introduced_max)})"
-                )
+        parts += _null_production(mapping, evidence.sample, scoring)
     if not parts:
         return None
     return "the transform is materially lossy: " + "; ".join(parts)
+
+
+def _null_production(mapping: Mapping, sample: SampleStats, scoring: Scoring) -> list[str]:
+    """Material null production, from the rows whose input held a value: conversions that
+    failed (a generated failure check fired) and nulls no failure check accounts for, each
+    against `lossy_nulls_introduced_max` together. Nulls an intentional-null step (`null_if`)
+    makes on purpose are not lost values and are left out; with such a step, every null
+    without a failure is taken as intended."""
+    if not sample.non_null_inputs:
+        return []
+    on_purpose = any(REGISTRY[c.op].produces_null_on_purpose(c) for c in mapping.transform)
+    unexplained = 0 if on_purpose else max(sample.nulls_introduced - sample.failed, 0)
+    share = (sample.failed + unexplained) / sample.non_null_inputs
+    if share <= scoring.lossy_nulls_introduced_max:
+        return []
+    found = []
+    if sample.failed:
+        found.append(
+            f"{_pct(sample.failed / sample.non_null_inputs)} of {sample.non_null_inputs:,} "
+            "non-null inputs fail to convert"
+        )
+    if unexplained:
+        found.append(
+            f"{_pct(unexplained / sample.non_null_inputs)} of {sample.non_null_inputs:,} "
+            "non-null inputs become null without a failure check or a null_if"
+        )
+    found[-1] += f" (together more than {_pct(scoring.lossy_nulls_introduced_max)})"
+    return found
 
 
 def _pct(share: float) -> str:
@@ -180,33 +228,53 @@ def _pct(share: float) -> str:
 # --- refinements ------------------------------------------------------------------------------
 
 
-def refinement(mapping: Mapping, scoring: Scoring) -> str | None:
+def refinement(mapping: Mapping, column: Column, scoring: Scoring) -> str | None:
     """A suggested change when the transform fails on a small, patterned subset of the data:
-    `null_if` for placeholder strings, or another `parse_timestamp` format for date-like
-    values. None when the failures share no pattern, or are not a small subset."""
+    `null_if` for placeholder strings (not for a column that cannot hold nulls: those rows
+    need a decision instead), or another `parse_timestamp` format for date-like values. Only
+    for a mapping the evidence backs (the verifier agrees and the value signature does not
+    contradict the domain); judged from the failing values L5 was shown, and said so when
+    those are a sample of the failed rows. None when the failures share no pattern, or are
+    not a small subset."""
     evidence = mapping.evidence
     if evidence is None or evidence.sample is None or not evidence.sample.failed:
+        return None
+    signals = evidence.signals
+    if signals.verifier.level != "agree" or signals.signature.level == "contradicts":
         return None
     sample = evidence.sample
     if sample.failed / sample.non_null_inputs > scoring.refinement_max_failed_share:
         return None
-    failed = [p.input[0] for p in evidence.pairs if p.kind == "failure" and p.input]
+    shown = [p for p in evidence.pairs if p.kind == "failure" and p.input]
+    failed = [p.input[0] for p in shown]
     texts = [v for v in failed if isinstance(v, str)]
     if not texts or len(texts) != len(failed):
         return None
     share = _pct(sample.failed / sample.non_null_inputs)
+    seen = sum(p.count for p in shown)
+    basis = (
+        ""
+        if seen >= sample.failed
+        else f" (judged from {seen} of {sample.failed} failed rows shown; check the rest)"
+    )
     if all(v.strip().lower() in SENTINELS for v in texts):
         values = sorted(set(texts))
+        listed = ", ".join(repr(v) for v in values)
+        if not column.nullable:
+            return (
+                f"{share} of inputs are placeholders ({listed}), but {column.name} is not "
+                "nullable: decide what those rows should hold rather than load them as null" + basis
+            )
         return (
-            f"{share} of inputs are placeholders ({', '.join(repr(v) for v in values)}): add a "
-            f"first step null_if {values!r} so they load as null instead of failing"
+            f"{share} of inputs are placeholders ({listed}): add a first step null_if "
+            f"{values!r} so they load as null instead of failing" + basis
         )
     if any(isinstance(c, ParseTimestamp) for c in mapping.transform) and all(
         _DATE_LIKE.match(v) for v in texts
     ):
         return (
             f"{share} of inputs look like dates in a format parse_timestamp does not list "
-            f"(for example {', '.join(texts[:3])}): add that format"
+            f"(for example {', '.join(texts[:3])}): add that format" + basis
         )
     return None
 
@@ -267,7 +335,7 @@ def assess(
     fields: Sequence[ContractPath],
 ) -> MigrationSpec:
     """The spec with each mapping's score, mandatory reasons, refinement and routed review
-    status."""
+    status, and the review mode it was routed under."""
     critical = critical_targets(spec, objective)
     types = ContractTypes(fields)
     mappings = []
@@ -281,12 +349,13 @@ def assess(
                 update={
                     "score": None if mapping.evidence is None else mapping.evidence.score,
                     "mandatory_review": reasons,
-                    "refinement": refinement(mapping, scoring),
+                    "refinement": refinement(mapping, _column(spec, mapping), scoring),
                     "review": route(mapping, reasons, mode, scoring),
                 }
             )
         )
-    return MigrationSpec.from_json(spec.model_copy(update={"mappings": tuple(mappings)}).to_json())
+    routed = spec.model_copy(update={"mappings": tuple(mappings), "review_mode": mode})
+    return MigrationSpec.from_json(routed.to_json())
 
 
 # --- review priority --------------------------------------------------------------------------
@@ -295,10 +364,10 @@ def assess(
 @dataclass(frozen=True)
 class QueueItem:
     mapping_id: str
-    group: Literal["blocked", "mandatory", "score"]
+    group: Literal["blocked", "mandatory", "score", "decided"]
     impact: int
     priority: int | None
-    """(100 - score) x impact for the score group; None for blocked and mandatory items."""
+    """(100 - score) x impact for the score group; None for the other groups."""
 
 
 def impact(spec: MigrationSpec, mapping: Mapping, critical: set[str], scoring: Scoring) -> int:
@@ -311,8 +380,9 @@ def review_queue(
     spec: MigrationSpec, objective: MigrationObjective | None, scoring: Scoring
 ) -> list[QueueItem]:
     """Every mapping in review order: blocked first, then mandatory items by criticality
-    (then lower score first), then the rest by (100 - score) x impact, highest first. This
-    ranks where attention pays off; it is not a confidence."""
+    (then lower score first), then the rest by (100 - score) x impact, highest first, and
+    last the mappings a person already approved, edited or rejected, apart from the
+    unresolved work. This ranks where attention pays off; it is not a confidence."""
     critical = critical_targets(spec, objective)
     items: list[tuple[tuple, QueueItem]] = []
     for m in spec.mappings:
@@ -321,6 +391,9 @@ def review_queue(
         if m.review.status == "blocked":
             item = QueueItem(m.mapping_id, "blocked", weight, None)
             rank: tuple = (0, 0, m.mapping_id)
+        elif m.review.status in DECIDED:
+            item = QueueItem(m.mapping_id, "decided", weight, None)
+            rank = (3, 0, m.mapping_id)
         elif m.mandatory_review:
             item = QueueItem(m.mapping_id, "mandatory", weight, None)
             rank = (1, -weight, score, m.mapping_id)
