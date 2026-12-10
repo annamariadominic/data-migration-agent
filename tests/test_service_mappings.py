@@ -214,6 +214,30 @@ def test_cli_mapping_run_refuses_an_unready_design(make, config_path, inline_job
     assert result.exit_code == 1 and "has not been checked" in result.output
 
 
+def test_l4_maps_from_the_designs_own_profile_not_the_current_sampling(make, config_path):
+    service, mid, _ = make([])
+    record = service.get_design(mid)
+    changed = config_path.read_text().replace("seed: 42", "seed: 7")
+    config_path.write_text(changed.replace("design_sample_size: 2000", "design_sample_size: 3"))
+    later, _ = make.build(ANSWERS)
+    assert later._profile_id(record.generation.batch_id) != record.generation.profile_id
+
+    later.map_design(mid)
+
+    l4 = [c for c in later.workspace.read_llm_calls(mid) if c["stage"] == "L4"]
+    assert l4 and all(record.generation.profile_id in c["input_artifact_ids"] for c in l4)
+
+
+def test_l4_refuses_a_contract_whose_fingerprint_moved_since_the_design(make, monkeypatch):
+    service, mid, transport = make(ANSWERS)
+    contract = service.get_contract(mid, service.get_design(mid).generation.batch_id)
+    moved = contract.model_copy(update={"schema_fingerprint": "e" * 16})
+    monkeypatch.setattr(service, "get_contract", lambda *_: moved)
+    with pytest.raises(MappingFailed, match="was designed on schema"):
+        service.map_design(mid)
+    assert len(transport.requests) == 1  # L2 only: L4 never ran
+
+
 def test_a_compiling_draft_names_its_execution_blockers(make):
     from dma.service.agent_spec import execution_blockers
 

@@ -846,8 +846,7 @@ class Service:
         state = self.require_ready_design(migration_id, design_version)
         record = state.record
         batch_id = record.generation.batch_id
-        contract = self.get_contract(migration_id, batch_id)
-        profile = self.get_profile(migration_id, batch_id)
+        contract, profile = self._pinned_inputs(migration_id, state)
         client = self._llm(migration_id)
         inputs = [
             batch_id,
@@ -889,6 +888,35 @@ class Service:
             )
         self.workspace.write_spec(migration_id, spec.spec_version, spec.to_json())
         return spec
+
+    def _pinned_inputs(
+        self, migration_id: str, state: DesignState
+    ) -> tuple[SourceContract, Profile]:
+        """The contract and profile a ready design was made and checked from: its own profile
+        (`generation.profile_id`), never one the current sampling config would build, and its
+        batch's contract only while it still has the fingerprint the design was frozen on."""
+        record = state.record
+        v = f"design v{record.design_version:03d}"
+        contract = self.get_contract(migration_id, record.generation.batch_id)
+        if contract.schema_fingerprint != record.schema_fingerprint:
+            raise MappingFailed(
+                f"{v} was designed on schema {record.schema_fingerprint}, but batch "
+                f"{record.generation.batch_id} now has {contract.schema_fingerprint}"
+            )
+        try:
+            profile = self._design_profile(migration_id, record)
+        except design_validation.SampleExecuteFailed as exc:
+            raise MappingFailed(str(exc)) from exc
+        checks = state.checks
+        if checks is not None and (
+            checks.provenance.profile_id != profile.profile_id
+            or checks.provenance.schema_fingerprint != record.schema_fingerprint
+        ):
+            raise MappingFailed(
+                f"{v}'s data checks ran on profile {checks.provenance.profile_id} and schema "
+                f"{checks.provenance.schema_fingerprint}, not the design's own"
+            )
+        return contract, profile
 
     def start_map_design(self, migration_id: str, design_version: int | None = None) -> Job:
         """`map_design` as a detached job; DesignNotReady now, not in the job."""
