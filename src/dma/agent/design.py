@@ -32,6 +32,7 @@ from dma.spec.models import (
     Column,
     Dedup,
     Entity,
+    ExpectedDomain,
     ExplodeRowSource,
     ForeignKey,
     RootRowSource,
@@ -43,7 +44,7 @@ from dma.spec.objective import MigrationObjective
 from dma.spec.paths import SpecPath, from_record_root
 
 MAX_REPAIRS = 2
-PROMPT = "design/v2"
+PROMPT = "design/v3"
 PRE_TRANSFORM_OPS = ("parse_embedded", "split_to_array")
 """Registry operators that can make an explode's array out of a string."""
 COLUMN_TYPES = (
@@ -58,6 +59,14 @@ class _Proposal(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class DomainProposal(_Proposal):
+    min: float | None
+    max: float | None
+    accepted_values: list[str] | None
+    pattern: str | None
+    cardinality: Literal["unique", "low", "high"] | None
+
+
 class ColumnProposal(_Proposal):
     name: str
     type: str
@@ -65,6 +74,7 @@ class ColumnProposal(_Proposal):
     description: str
     semantic_role: str | None
     expected_domain: str | None
+    domain: DomainProposal | None
     source_hints: list[str]
 
 
@@ -315,6 +325,7 @@ def _entity(
                     description=col.description,
                     semantic_role=col.semantic_role or None,
                     expected_domain=col.expected_domain or None,
+                    domain=_domain(col.domain),
                     source_hints=tuple(hints),
                 )
             )
@@ -504,6 +515,11 @@ def to_proposal(design: TargetDesign, dispositions: Sequence[SourceDisposition])
                         description=c.description,
                         semantic_role=c.semantic_role,
                         expected_domain=c.expected_domain,
+                        domain=(
+                            None
+                            if c.domain is None
+                            else DomainProposal.model_validate(c.domain.model_dump())
+                        ),
                         source_hints=[str(h) for h in c.source_hints],
                     )
                     for c in entity.columns
@@ -517,6 +533,14 @@ def to_proposal(design: TargetDesign, dispositions: Sequence[SourceDisposition])
             for d in dispositions
         ],
     )
+
+
+def _domain(proposed: DomainProposal | None) -> ExpectedDomain | None:
+    """The facets L2 declared, or None when it declared none: an empty domain says nothing."""
+    if proposed is None:
+        return None
+    domain = ExpectedDomain.model_validate(proposed.model_dump())
+    return domain if domain.facets() else None
 
 
 def _rerun_block(rerun: DesignRerun | None) -> dict | None:

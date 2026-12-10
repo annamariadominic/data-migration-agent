@@ -36,6 +36,7 @@ def column(name, hints, type_="string", nullable=True):
         "description": f"the {name}",
         "semantic_role": None,
         "expected_domain": None,
+        "domain": None,
         "source_hints": list(hints),
     }
 
