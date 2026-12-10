@@ -10,7 +10,7 @@ import json
 import pytest
 from design_helpers import FIELDS, column, entity, proposal
 
-from dma.agent.design import DesignProposal, known_paths, check_proposal, to_design, to_proposal
+from dma.agent.design import DesignProposal, check_proposal, known_paths, to_design, to_proposal
 from dma.agent.operators import OperatorProposal, operator_call
 from dma.spec.design_checks import design_findings, normalised
 from dma.spec.models import TargetDesign

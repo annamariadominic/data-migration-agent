@@ -127,8 +127,7 @@ def measurements(design, **changes) -> dict:
 
 def frozen_design(version: int = 1):
     """The valid answer as a frozen design and its dispositions."""
-    from dma.agent.design import DesignProposal, to_design
-    from dma.agent.design import known_paths
+    from dma.agent.design import DesignProposal, known_paths, to_design
 
     design, dispositions, findings = to_design(
         DesignProposal.model_validate(proposal()), known_paths(FIELDS), version

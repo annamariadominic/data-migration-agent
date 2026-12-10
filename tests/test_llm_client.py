@@ -571,9 +571,7 @@ def test_a_cached_first_form_that_no_longer_validates_falls_back_to_the_cached_s
 
 
 @pytest.mark.unit
-def test_parallel_fallback_calls_replay_the_same_forms_in_input_order(
-    tmp_path, workspace, prompts
-):
+def test_parallel_fallback_calls_replay_the_same_forms_in_input_order(tmp_path, workspace, prompts):
     from dma.llm import SchemaUnsupported
 
     countries = ["France", "Spain", "Italy", "Peru"]
