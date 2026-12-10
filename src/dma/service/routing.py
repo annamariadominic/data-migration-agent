@@ -229,7 +229,7 @@ def route(
         return Review(
             status="needs_review",
             reviewer="assisted_routing",
-            note="mandatory review: " + "; ".join(f"({r.condition}) {r.reason}" for r in reasons),
+            note="mandatory review: " + "; ".join(str(r) for r in reasons),
         )
     evidence = mapping.evidence
     if evidence is None:
@@ -251,8 +251,8 @@ def route(
     return Review(
         status="provisionally_accepted",
         reviewer="assisted_routing",
-        note=f"evidence score {evidence.score}, {len(evidence.assessed)} of 5 signals "
-        "assessed, no mandatory condition; still needs final spec approval",
+        note=f"evidence score {evidence.score}, {mapping.coverage_text}, no mandatory "
+        "condition; still needs final spec approval",
     )
 
 
@@ -298,19 +298,14 @@ class QueueItem:
     """(100 - score) x impact for the score group; None for blocked and mandatory items."""
 
 
-def impact(
-    spec: MigrationSpec, mapping: Mapping, critical: set[str], scoring: Scoring | None = None
-) -> int:
-    key, crit, other = (3, 2, 1) if scoring is None else (
-        scoring.impact_key, scoring.impact_critical, scoring.impact_other
-    )  # fmt: skip
+def impact(spec: MigrationSpec, mapping: Mapping, critical: set[str], scoring: Scoring) -> int:
     if is_key(spec, mapping):
-        return key
-    return crit if mapping.target in critical else other
+        return scoring.impact_key
+    return scoring.impact_critical if mapping.target in critical else scoring.impact_other
 
 
 def review_queue(
-    spec: MigrationSpec, objective: MigrationObjective | None, scoring: Scoring | None = None
+    spec: MigrationSpec, objective: MigrationObjective | None, scoring: Scoring
 ) -> list[QueueItem]:
     """Every mapping in review order: blocked first, then mandatory items by criticality
     (then lower score first), then the rest by (100 - score) x impact, highest first. This

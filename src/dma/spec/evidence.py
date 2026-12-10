@@ -176,6 +176,9 @@ class MandatoryReason(StrictModel):
     condition: int = Field(ge=1, le=7)
     reason: str
 
+    def __str__(self) -> str:
+        return f"({self.condition}) {self.reason}"
+
 
 EVIDENCE_ALGORITHMS = {
     "sample_execute": "mappings/2",

@@ -291,7 +291,7 @@ def test_the_queue_puts_blocked_then_mandatory_by_criticality_then_by_score_and_
         }
     )
     assessed = routing.assess(spec, None, "assisted", scoring, FIELDS)
-    queue = routing.review_queue(assessed, None)
+    queue = routing.review_queue(assessed, None, scoring)
     assert [q.mapping_id for q in queue] == ["m-003", "m-002", "m-004", "m-001", "m-005"]
     assert [q.group for q in queue] == ["blocked", "mandatory", "mandatory", "score", "score"]
     assert queue[1].impact == 3 and queue[3].priority == (100 - 85) * 1
