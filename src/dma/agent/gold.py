@@ -23,8 +23,9 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from dma.agent.mapping import entity_block
 from dma.llm import LLMClient, LLMOutput, LLMOutputInvalid
 from dma.spec.design import DesignAttempt, GoldGeneration
+from dma.spec.design_checks import RESERVED_TABLES
 from dma.spec.gold import GoldTable, RejectedGold, UnansweredQuestion
-from dma.spec.gold_checks import gold_findings
+from dma.spec.gold_checks import gold_findings, gold_name_findings
 from dma.spec.models import Entity
 from dma.spec.objective import MigrationObjective
 
@@ -103,9 +104,20 @@ class GoldResult:
 class _Checked:
     """One proposed table: the spec table when it converted, and what is wrong with it."""
 
-    name: str
+    proposal: GoldTableProposal
     table: GoldTable | None
     findings: tuple[str, ...]
+
+    @property
+    def name(self) -> str:
+        return self.proposal.name
+
+    def rejected(self) -> RejectedGold:
+        """The record kept of it when it is rejected: the table when it converted, else the
+        proposal as L3 wrote it."""
+        if self.table is not None:
+            return RejectedGold(table=self.table, findings=self.findings)
+        return RejectedGold(proposal=self.proposal.model_dump(mode="json"), findings=self.findings)
 
 
 # --- The stage --------------------------------------------------------------------------------
@@ -119,13 +131,18 @@ def design_gold(
     unique_on_sample: Collection[str],
     inputs: Sequence[str],
 ) -> GoldResult:
-    """L3 with up to `MAX_REPAIRS` repairs; tables still invalid after them are rejected."""
+    """L3 with up to `MAX_REPAIRS` repairs; tables still invalid after them are rejected.
+
+    The tables come from the last answer that matched the output schema: each one valid on
+    its own and not sharing a name keeps its place, every other proposal of that answer is
+    rejected with its findings, converted or not."""
     questions = set(objective.key_question_ids)
     base = {
         "objective": _escaped(_objective_block(objective)),
         "entities": _escaped("\n\n".join(entity_block(e) for e in entities)),
         "max_repairs": MAX_REPAIRS,
         "not_joinable": ", ".join(e.name for e in entities if e.name not in unique_on_sample),
+        "reserved_tables": ", ".join(RESERVED_TABLES),
     }
     attempts: list[DesignAttempt] = []
     findings: list[str] = []
@@ -133,7 +150,11 @@ def design_gold(
     answer: GoldProposal | None = None
     checked: list[_Checked] = []
     for attempt in range(MAX_REPAIRS + 1):
-        variables = base | {"attempt": attempt, "findings": findings, "previous": previous}
+        variables = base | {
+            "attempt": attempt,
+            "findings": [_escaped(f) for f in findings],  # they quote the model's own text
+            "previous": previous,
+        }
         try:
             result = client.call("L3", PROMPT, variables, GoldProposal, inputs)
         except LLMOutputInvalid as exc:
@@ -153,16 +174,11 @@ def design_gold(
             break
         previous = _escaped(answer.model_dump_json(indent=1))
     kept = tuple(c.table for c in checked if not c.findings and c.table is not None)
-    rejected = tuple(
-        RejectedGold(table=c.table, findings=c.findings)
-        for c in checked
-        if c.findings and c.table is not None
-    )
-    unconverted = [f for c in checked if c.table is None for f in c.findings]
+    rejected = tuple(c.rejected() for c in checked if c.findings or c.table is None)
     return GoldResult(
         gold=kept,
         rejected=rejected,
-        unanswered=unanswered(objective, kept, rejected, answer, unconverted),
+        unanswered=unanswered(objective, kept, rejected, answer),
         generation=GoldGeneration(prompt=PROMPT, attempts=tuple(attempts)),
     )
 
@@ -174,21 +190,22 @@ def check_answer(
     unique_on_sample: Collection[str],
 ) -> list[_Checked]:
     """Each proposed table converted and validated, in the answer's order; past the third,
-    tables are refused."""
+    tables are refused. Tables whose names collide once normalised are each refused, so
+    neither can overwrite the other."""
+    collisions = gold_name_findings([t.name for t in answer.tables[:MAX_TABLES]])
     checked = []
     for n, proposal in enumerate(answer.tables):
+        where = f"gold table {proposal.name}"
         if n >= MAX_TABLES:
-            checked.append(
-                _Checked(proposal.name, None, (f"gold table {proposal.name}: at most three",))
-            )
+            checked.append(_Checked(proposal, None, (f"{where}: at most three",)))
             continue
         table, problems = to_table(proposal, entities)
         if table is not None:
             problems += gold_findings(
                 table, entities, questions=questions, unique_on_sample=unique_on_sample
             )
-        where = f"gold table {proposal.name}"
-        checked.append(_Checked(proposal.name, table, tuple(f"{where}: {p}" for p in problems)))
+        problems += collisions.get(proposal.name, [])
+        checked.append(_Checked(proposal, table, tuple(f"{where}: {p}" for p in problems)))
     return checked
 
 
@@ -196,10 +213,6 @@ def answer_findings(answer: GoldProposal, checked: Sequence[_Checked]) -> list[s
     findings = [f for c in checked for f in c.findings]
     if not answer.tables:
         findings.append("propose at least one gold table that answers a key question")
-    names = [c.name for c in checked]
-    findings += [
-        f"gold table {n}: the name is used twice" for n in sorted(set(names)) if names.count(n) > 1
-    ]
     return findings
 
 
@@ -265,12 +278,14 @@ def unanswered(
     kept: Sequence[GoldTable],
     rejected: Sequence[RejectedGold],
     answer: GoldProposal | None,
-    unconverted: Sequence[str],
 ) -> tuple[UnansweredQuestion, ...]:
     """Every confirmed question no kept table cites, with L3's reason or why its table went."""
     served = {q for t in kept for q in t.serves_questions}
     said = {u.question_id: u.reason for u in (answer.unanswered_questions if answer else ())}
-    by_rejected = {q: r.table.name for r in rejected for q in r.table.serves_questions}
+    by_rejected: dict[str, str] = {}
+    for r in rejected:
+        for q in r.serves_questions:
+            by_rejected.setdefault(q, r.name)
     out = []
     for q in objective.key_question_ids:
         if q in served:
@@ -279,7 +294,7 @@ def unanswered(
             reason = f"its gold table {by_rejected[q]} was rejected"
         elif said.get(q, "").strip():
             reason = said[q].strip()
-        elif unconverted:
+        elif rejected:
             reason = "no valid gold table answers it"
         else:
             reason = "no gold table answers it"

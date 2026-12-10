@@ -219,6 +219,14 @@ class GoldDesign(StrictModel):
     generation: GoldGeneration
     created_at: datetime
 
+    @model_validator(mode="after")
+    def _kept_names_are_unique(self) -> Self:
+        names = [t.name for t in self.gold]
+        repeated = sorted({n for n in names if names.count(n) > 1})
+        if repeated:
+            raise ValueError(f"gold table names repeat: {', '.join(repeated)}")
+        return self
+
     @classmethod
     def from_json(cls, text: str | bytes) -> GoldDesign:
         return cls.model_validate_json(text)
