@@ -396,8 +396,8 @@ def join_basis(design: TargetDesign, checks: DesignCheckReport) -> dict[str, str
         if c.measured >= 1.0:
             basis[c.entity] = "measured: every sampled key distinct"
         elif entity.dedup is not None:
+            share = f"{c.measured * 100:.4f}".rstrip("0").rstrip(".")  # never rounds to 100
             basis[c.entity] = (
-                f"after dedup: {_pct(c.measured)} of sampled keys distinct, and dedup keeps "
-                "one row per key"
+                f"after dedup: {share}% of sampled keys distinct, and dedup keeps one row per key"
             )
     return basis

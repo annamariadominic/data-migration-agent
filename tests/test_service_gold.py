@@ -151,12 +151,14 @@ def test_a_question_only_dependent_gold_served_becomes_unanswered(designed_migra
 def test_join_eligibility_records_measured_uniqueness_apart_from_uniqueness_after_dedup(
     designed_migration,
 ):
-    near = {"order": {"rows": 1000, "primary_key": {"complete_rows": 1000, "distinct_keys": 995}}}
+    near = {
+        "order": {"rows": 10000, "primary_key": {"complete_rows": 10000, "distinct_keys": 9998}}
+    }
     service, mid, _ = designed_migration([gold_answer()], counts=lambda d: measurements(d, **near))
     gold = service.design_gold(mid)
 
     assert gold.join_basis["order"] == (
-        "after dedup: 99.5% of sampled keys distinct, and dedup keeps one row per key"
+        "after dedup: 99.98% of sampled keys distinct, and dedup keeps one row per key"
     )
     assert gold.join_basis["order_item"] == "measured: every sampled key distinct"
     assert [t.name for t in gold.gold] == ["items_by_customer"]  # order has a dedup policy
