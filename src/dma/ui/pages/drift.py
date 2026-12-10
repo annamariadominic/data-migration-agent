@@ -142,3 +142,38 @@ if report.warnings:
         hide_index=True,
         alt="Changes a run would continue past",
     )
+
+st.subheader("Runs of this batch")
+batch_runs = [r for r in service.list_runs(migration_id) if r.batch_id == batch_id]
+if not batch_runs:
+    st.caption(
+        "Not run yet. An incompatible batch is refused; any other runs from Runs & Report with"
+        " the approved spec's code, its blocked tables listed in the run's config."
+    )
+    st.stop()
+run = max(batch_runs, key=lambda r: r.run_id)  # run ids start with their UTC time
+st.markdown(
+    f"Latest run `{run.run_id}`: **{(run.status or 'unknown').replace('_', ' ')}**"
+    f" · exit code {run.exit_code} · spec v{run.spec_version} · code `{run.code_hash}`"
+)
+run_report = service.get_report(migration_id, run.run_id)
+if run_report is None:
+    st.caption("This run has no readable report.")
+else:
+    st.dataframe(
+        [
+            {
+                "table": name,
+                "layer": table.layer,
+                "status": table.status,
+                "rows": table.row_count,
+                "reason": table.reason,
+            }
+            for name, table in run_report.tables.items()
+        ],
+        key="run_tables",
+        hide_index=True,
+        alt="Each table of the batch's latest run: published, failed or blocked, and why",
+    )
+if len(batch_runs) > 1:
+    st.caption(f"{len(batch_runs) - 1} earlier run(s) of this batch are on Runs & Report.")
