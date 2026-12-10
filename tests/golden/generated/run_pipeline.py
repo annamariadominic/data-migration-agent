@@ -140,15 +140,21 @@ def _run(
         ledger = _write_ledger(ledgers, staging, table_format, spark)
         for name in gold.TABLES:
             plan = gold.PLANS[name]
-            if plan.source not in published:
+            reads = [plan.source] + ([plan.join.to] if plan.join else [])
+            missing = [entity for entity in reads if entity not in published]
+            if missing:
                 tables[name] = {
                     "layer": "gold",
                     "status": "blocked",
-                    "reason": f"{plan.source} did not publish; not processed: {records} records",
+                    "reason": f"{', '.join(missing)} did not publish; not processed: "
+                    f"{records} records",
                 }
                 continue
             try:
-                built = aggregate.build_table(plan, published[plan.source], config["run_id"])
+                dimension = published[plan.join.to] if plan.join else None
+                built = aggregate.build_table(
+                    plan, published[plan.source], config["run_id"], dimension
+                )
                 results.append(built)
                 entry = {"layer": "gold", **built.counts, "rules": built.rules}
                 if built.failures:
