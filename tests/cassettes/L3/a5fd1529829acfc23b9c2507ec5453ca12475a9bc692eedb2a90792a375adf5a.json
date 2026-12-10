@@ -1,0 +1,121 @@
+{
+  "cost_usd": null,
+  "format": 1,
+  "identity": {
+    "input_artifact_ids": [
+      "a2db50650cbb2c14",
+      "design:v001",
+      "objective:v001"
+    ],
+    "model": "claude-sonnet-5-5",
+    "output": {
+      "name": "GoldProposal",
+      "schema_sha256": "50d801a84800c763a66e40467475721c42dafe9dee4682b0178762c3f0a2596d",
+      "version": 1
+    },
+    "prompt": {
+      "name": "gold",
+      "version": 1
+    },
+    "provider": "anthropic",
+    "rendered_prompt_sha256": "0e7109ef01cb572fab7bf018edf96ef616cd88e34ca5f090d410bf49f4426ff1",
+    "settings": {
+      "max_tokens": 8000,
+      "temperature": null
+    }
+  },
+  "input_tokens": 4331,
+  "key": "a5fd1529829acfc23b9c2507ec5453ca12475a9bc692eedb2a90792a375adf5a",
+  "latency_ms": 8331.69385700603,
+  "output": {
+    "tables": [
+      {
+        "description": "One row per city with the average star rating and number of businesses, answering which cities have the highest average rating.",
+        "filters": [
+          {
+            "column": "business.city",
+            "op": "is_not_null",
+            "value_json": "null"
+          },
+          {
+            "column": "business.stars",
+            "op": "is_not_null",
+            "value_json": "null"
+          }
+        ],
+        "group_by": [
+          {
+            "as_": "city",
+            "column": "business.city"
+          }
+        ],
+        "join": null,
+        "measures": [
+          {
+            "agg": "avg",
+            "column": "business.stars",
+            "name": "avg_stars"
+          },
+          {
+            "agg": "count",
+            "column": null,
+            "name": "business_count"
+          }
+        ],
+        "name": "city_rating_summary",
+        "serves_questions": [
+          "q-001"
+        ],
+        "source": "business"
+      },
+      {
+        "description": "One row per city and price range level with the number of businesses, answering how price ranges are distributed by city.",
+        "filters": [
+          {
+            "column": "business.city",
+            "op": "is_not_null",
+            "value_json": "null"
+          },
+          {
+            "column": "business.price_range",
+            "op": "is_not_null",
+            "value_json": "null"
+          }
+        ],
+        "group_by": [
+          {
+            "as_": "city",
+            "column": "business.city"
+          },
+          {
+            "as_": "price_range",
+            "column": "business.price_range"
+          }
+        ],
+        "join": null,
+        "measures": [
+          {
+            "agg": "count",
+            "column": null,
+            "name": "business_count"
+          }
+        ],
+        "name": "city_price_range_distribution",
+        "serves_questions": [
+          "q-003"
+        ],
+        "source": "business"
+      }
+    ],
+    "unanswered_questions": [
+      {
+        "question_id": "q-002",
+        "reason": "Counting open businesses per category needs business_category joined with business (is_open), and joins to these entities are disallowed because their primary key was not unique on the validation sample, so a join could multiply rows."
+      }
+    ]
+  },
+  "output_tokens": 816,
+  "prompt_sha256": "1071e1108817b4bb1f00ae9ce6a7bf96ddc8a21da860fc824472c60711b6f7fc",
+  "recorded_at": "2026-12-10T02:44:23+00:00",
+  "resolved_model": "claude-sonnet-5-5"
+}

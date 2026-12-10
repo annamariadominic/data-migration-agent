@@ -16,7 +16,7 @@ from dma.profile.models import (  # re-exported: the UI sees profiles through th
     Profile,
     ValueCount,
 )
-from dma.spec.design import DesignCheckReport, DesignDecision, DesignVersion
+from dma.spec.design import DesignCheckReport, DesignDecision, DesignVersion, GoldDesign
 from dma.spec.models import DesignValidation
 
 __all__ = [
@@ -218,7 +218,9 @@ class Upload(_Model):
 
 JobStatus = Literal["queued", "running", "succeeded", "failed"]
 # One per entry of service.jobs.KINDS.
-JobKind = Literal["frame_objective", "design_silver", "check_design", "rerun_design", "map_design"]
+JobKind = Literal[
+    "frame_objective", "design_silver", "check_design", "rerun_design", "design_gold", "map_design"
+]
 
 
 class Job(_Model):
@@ -301,6 +303,8 @@ class DesignState(_Model):
     decision: DesignDecision | None
     validation: DesignValidation | None
     blocked: tuple[str, ...]
+    gold: GoldDesign | None = None
+    """L3's gold tables for this version, once designed."""
 
     @property
     def ready(self) -> bool:

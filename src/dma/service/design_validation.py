@@ -49,6 +49,7 @@ from dma.spec.design import (
     DesignCheckReport,
     DesignDecision,
     DesignVersion,
+    GoldDesign,
     ValidationProvenance,
 )
 from dma.spec.models import DesignValidation, ExplodeRowSource, TargetDesign
@@ -311,6 +312,11 @@ def report(
 def load_checks(workspace: Workspace, migration_id: str, version: int) -> DesignCheckReport | None:
     text = workspace.read_design_file(migration_id, version, "checks")
     return None if text is None else DesignCheckReport.model_validate_json(text)
+
+
+def load_gold(workspace: Workspace, migration_id: str, version: int) -> GoldDesign | None:
+    text = workspace.read_design_file(migration_id, version, "gold")
+    return None if text is None else GoldDesign.from_json(text)
 
 
 def load_decision(workspace: Workspace, migration_id: str, version: int) -> DesignDecision | None:
