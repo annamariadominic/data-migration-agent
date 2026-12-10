@@ -306,3 +306,19 @@ def test_newlines_in_keys_never_split_a_summary_line():
     profile = profile_records(records, [ContractPath("`a\nb`", "string", False)])
     (line,) = profile.summary().splitlines()
     assert line.startswith("`a\\nb`: string") and "keys k\\nx" in line
+
+
+def test_validation_edge_cases_keep_extremes_of_numbers_and_strings_apart():
+    import json
+
+    from dma.profile import validation_sample
+    from dma.spec.paths import SpecPath
+
+    rows = [{"n": i} for i in range(10)]
+    rows[6]["n"] = "zzz"  # a string among numbers: what the type check must see
+    rows[8]["n"] = "aaa"
+    raws = [json.dumps(r) for r in rows]
+    picked, edges = validation_sample(lambda: iter(raws), 1, 3, [], [SpecPath.parse("n")])
+    values = [json.loads(r)["n"] for r in picked]
+    assert "zzz" in values and "aaa" in values
+    assert any(isinstance(v, int) for v in values) and edges >= 3

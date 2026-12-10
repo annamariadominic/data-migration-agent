@@ -16,6 +16,8 @@ from dma.profile.models import (  # re-exported: the UI sees profiles through th
     Profile,
     ValueCount,
 )
+from dma.spec.design import DesignCheckReport, DesignDecision, DesignVersion
+from dma.spec.models import DesignValidation
 
 __all__ = [
     "Batch",
@@ -215,7 +217,8 @@ class Upload(_Model):
 
 
 JobStatus = Literal["queued", "running", "succeeded", "failed"]
-JobKind = Literal["frame_objective", "design_silver"]  # one per entry of service.jobs.KINDS
+# One per entry of service.jobs.KINDS.
+JobKind = Literal["frame_objective", "design_silver", "check_design", "rerun_design"]
 
 
 class Job(_Model):
@@ -287,3 +290,22 @@ class DriftReport(_Model):
     parse_failure_rate: float = 0.0
     baseline_profile_id: str | None = None  # the profiles that ranked rename candidates; a
     profile_id: str | None = None  # change of profiler or sampling makes the report again
+
+
+class DesignState(_Model):
+    """A frozen design version with its data checks and the user's decision, if any; `ready`
+    when L3 and L4 may run on it, otherwise `blocked` says why."""
+
+    record: DesignVersion
+    checks: DesignCheckReport | None
+    decision: DesignDecision | None
+    validation: DesignValidation | None
+    blocked: tuple[str, ...]
+
+    @property
+    def ready(self) -> bool:
+        return not self.blocked
+
+    @property
+    def awaiting_decision(self) -> bool:
+        return self.checks is not None and self.checks.status == "failed" and self.decision is None

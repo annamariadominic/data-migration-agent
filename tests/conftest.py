@@ -1,4 +1,5 @@
 import pytest
+from design_helpers import measurements
 
 
 def _stub_infer_schema(landing, out, batch_id):
@@ -26,11 +27,16 @@ def _stub_infer_schema(landing, out, batch_id):
 
 @pytest.fixture(autouse=True)
 def _no_spark_subprocess_outside_the_spark_tier(request, monkeypatch):
-    """Registering a batch starts a JVM to infer its contract; unit tests use a stub instead.
-    Tests marked spark, e2e or live_llm run the real job."""
+    """Registering a batch starts a JVM to infer its contract, and checking a design one to
+    measure it; unit tests use stubs instead (every design check passes on 10 rows). Tests
+    marked spark, e2e or live_llm run the real jobs."""
     if any(request.node.get_closest_marker(m) for m in ("spark", "e2e", "live_llm")):
         return
     monkeypatch.setattr("dma.service.batches.run_infer_schema", _stub_infer_schema)
+    monkeypatch.setattr(
+        "dma.service.design_validation.run_sample_execute",
+        lambda raws, contract, design, skip: measurements(design),
+    )
 
 
 _TYPES = {bool: "boolean", int: "bigint", float: "double", str: "string"}

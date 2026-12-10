@@ -93,3 +93,13 @@ class DesignInvalid(DesignFailed):
     def __init__(self, message: str, findings: tuple[str, ...]) -> None:
         self.findings = findings
         super().__init__(message)
+
+
+class DesignNotReady(ServiceError):
+    """L3 and L4 may not run on the design version: its data checks have not run, failed with
+    no decision, or it was abandoned or re-designed."""
+
+
+class DesignDecisionRefused(ServiceError):
+    """A re-run, abandon or override that does not apply: the checks passed or have not run,
+    a decision was already recorded, or an override has no reason."""

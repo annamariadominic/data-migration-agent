@@ -71,6 +71,23 @@ st.markdown(
 if run.error:
     st.error("The run failed outside its report:")
     st.code(run.error, language="text")
+# only the spec the run recorded: a run without one is never attributed the latest spec
+run_spec = None
+if run.spec_version is not None:
+    try:
+        run_spec = service.get_spec(migration_id, run.spec_version)
+    except ServiceError:
+        run_spec = None
+run_design = run_spec.design if run_spec is not None else None
+validation = run_design.validation if run_design is not None else None
+if run_design is not None and validation is not None and validation.status == "overridden":
+    # the reason is the user's text: st.text, never Markdown
+    st.warning(
+        f"Design v{run_design.design_version:03d} failed its data checks; "
+        f"{validation.who or 'someone'} chose to proceed with this reason:"
+    )
+    st.text(validation.reason)
+    st.dataframe([{"failed check": f} for f in validation.findings], hide_index=True)
 report = service.get_report(migration_id, run_id)
 if report is None:
     st.caption("This run has no readable report.")
