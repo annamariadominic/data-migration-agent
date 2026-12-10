@@ -288,7 +288,7 @@ def test_a_rerun_is_one_scoped_l2_call_frozen_and_checked_as_the_next_version(ma
     assert new.revision_findings[0].startswith("entity order: primary key (order_id)")
     rerun_prompt = transport.requests[1].prompt
     assert "entity order: primary key (order_id) is unique on 80%" in rerun_prompt
-    assert "Change only these entities: order. Return" in rerun_prompt
+    assert "Change only these entities: order, and only" in rerun_prompt
     assert len(transport.requests) == 2
     old = service.design_state(mid, 1)
     assert old.decision == DesignDecision.model_validate(
