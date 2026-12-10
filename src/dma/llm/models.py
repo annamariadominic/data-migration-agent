@@ -37,6 +37,11 @@ class MissingAPIKey(LLMError):
     """A live call needs a provider whose API key is not in `.env`."""
 
 
+class SchemaUnsupported(LLMError):
+    """The provider refused the output model's JSON schema (a union it cannot express, say).
+    A stage that offers a simpler fallback model is asked again with it (ADR-0016)."""
+
+
 class LLMOutputInvalid(LLMError):
     """The provider answered, but not with a valid output model. Not a transport error: the
     stage decides whether to repair (ADR-0016)."""

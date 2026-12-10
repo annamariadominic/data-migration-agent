@@ -5,12 +5,21 @@
 The stage's provider, model, temperature and token limit come from config. Every call, live
 or replayed, appends a record to the migration's call log. The cache key is the call's full
 identity (see `cache_identity`), so a replay is the same call, never a near miss.
+
+`call_with_fallback` takes a second, simpler form of the same answer. When the provider
+refuses the first form's schema (`SchemaUnsupported`), the call is made again in the simpler
+form, and that provider and model go straight to it for the rest of the client's life. When
+the provider accepts the schema but its answer does not validate against it (structured
+output that cannot express part of it, such as a free-form object inside a union), that one
+call is made again in the simpler form. Answers that do not validate are never cached, so a
+replay finds whichever form was.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -21,7 +30,15 @@ from pydantic import ValidationError
 
 from dma.config import Config, Stage
 from dma.llm.adapters import Completion, Request, Transport
-from dma.llm.models import CacheMiss, LLMOutput, LLMOutputInvalid, LLMResult, Source, T
+from dma.llm.models import (
+    CacheMiss,
+    LLMOutput,
+    LLMOutputInvalid,
+    LLMResult,
+    SchemaUnsupported,
+    Source,
+    T,
+)
 from dma.llm.prompts import Prompt, PromptStore
 from dma.workspace import LLMCache, Workspace
 
@@ -95,6 +112,8 @@ class LLMClient:
         self.cache = cache or workspace.llm_cache
         self.mode = config.cache_mode
         self.clock: Callable[[], float] = time.perf_counter
+        self._schema_refused: set[tuple[str, str, str]] = set()
+        self._lock = threading.Lock()
 
     def call(
         self,
@@ -105,19 +124,9 @@ class LLMClient:
         input_artifact_ids: Sequence[str] = (),
     ) -> LLMResult[T]:
         stage_config = self.config.llm[stage]
-        template = self.prompts.get(prompt)
-        rendered = template.render(dict(variables))
-        settings = {"temperature": stage_config.temperature, "max_tokens": stage_config.max_tokens}
-        identity = cache_identity(
-            provider=stage_config.provider,
-            model=stage_config.model,
-            prompt=template,
-            output_model=output_model,
-            settings=settings,
-            input_artifact_ids=input_artifact_ids,
-            rendered_prompt=rendered,
+        identity, key, template, rendered = self._identity(
+            stage, prompt, variables, output_model, input_artifact_ids
         )
-        key = cache_key(identity)
 
         started = self.clock()
         entry = self.cache.read(key) if self.mode != "live" else None
@@ -159,6 +168,63 @@ class LLMClient:
             raise invalid from exc
         record = self._log(stage, identity, key, entry, source, latency_ms)
         return LLMResult(output=output, source=source, cache_key=key, record=record)
+
+    def call_with_fallback(
+        self,
+        stage: Stage,
+        prompt: str,
+        variables: Mapping[str, Any],
+        output_model: type[LLMOutput],
+        fallback_model: type[LLMOutput],
+        input_artifact_ids: Sequence[str] = (),
+    ) -> LLMResult[Any]:
+        """`call` with `output_model`, or with `fallback_model` when the provider refuses the
+        first one's schema or answers it with output that does not validate. A replay returns
+        whichever of the two was cached and still validates, the first form first; a cached
+        answer that no longer validates falls back exactly as a live one does."""
+        stage_config = self.config.llm[stage]
+        refused = (stage_config.provider, stage_config.model, output_model.__name__)
+        if refused not in self._schema_refused:
+            if self.mode != "live":
+                for model in (output_model, fallback_model):
+                    key = self._identity(stage, prompt, variables, model, input_artifact_ids)[1]
+                    if self.cache.read(key) is None:
+                        continue
+                    try:
+                        return self.call(stage, prompt, variables, model, input_artifact_ids)
+                    except LLMOutputInvalid:
+                        continue  # logged by `call`; the other form may be cached and valid
+            try:
+                return self.call(stage, prompt, variables, output_model, input_artifact_ids)
+            except SchemaUnsupported:
+                with self._lock:
+                    self._schema_refused.add(refused)
+            except LLMOutputInvalid:
+                pass  # this answer could not be read in the first form: ask in the second
+        return self.call(stage, prompt, variables, fallback_model, input_artifact_ids)
+
+    def _identity(
+        self,
+        stage: Stage,
+        prompt: str,
+        variables: Mapping[str, Any],
+        output_model: type[LLMOutput],
+        input_artifact_ids: Sequence[str],
+    ) -> tuple[dict[str, Any], str, Prompt, str]:
+        stage_config = self.config.llm[stage]
+        template = self.prompts.get(prompt)
+        rendered = template.render(dict(variables))
+        settings = {"temperature": stage_config.temperature, "max_tokens": stage_config.max_tokens}
+        identity = cache_identity(
+            provider=stage_config.provider,
+            model=stage_config.model,
+            prompt=template,
+            output_model=output_model,
+            settings=settings,
+            input_artifact_ids=input_artifact_ids,
+            rendered_prompt=rendered,
+        )
+        return identity, cache_key(identity), template, rendered
 
     def parallel_map(self, fn: Callable[[A], B], items: Iterable[A]) -> list[B]:
         return parallel_map(fn, items, self.config.max_parallel_calls)

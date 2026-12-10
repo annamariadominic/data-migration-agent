@@ -64,6 +64,7 @@ BUILT = {
     "pages/objective.py",
     "pages/drift.py",
     "pages/design.py",
+    "pages/mappings_review.py",
 }
 
 
@@ -1060,3 +1061,96 @@ def test_an_unassessed_design_is_shown_as_unverified(app, designing, monkeypatch
     assert "data checks not assessed (none could be measured; unverified)" in warnings
     assert not any("data checks" in s.value for s in app.success)
     assert any("the design is unverified, not validated" in w.value for w in app.warning)
+
+
+# --- Mappings (issue #19) ---------------------------------------------------------------------
+
+
+@pytest.fixture
+def mapping(service, monkeypatch, inline_jobs):
+    """A migration whose design (v001) is frozen and checked; L4 answers by entity."""
+    from design_helpers import FIELDS, ByEntityTransport, mapping_answer, proposal
+
+    from dma.spec.objective import ObjectiveDraft
+
+    def make(mappings=None, checked=True):
+        answers = mappings or {e: mapping_answer(e) for e in ("order", "order_item", "order_tag")}
+        transport = ByEntityTransport([proposal()], answers)
+        monkeypatch.setattr(
+            "dma.service.core.default_transports", lambda *_: {"anthropic": transport}
+        )
+        fields = [(f.path, f.type, f.all_null) for f in FIELDS]
+        m, _ = _register_with_contract(service, monkeypatch, b'{"order_id": "o1"}\n', fields)
+        draft = ObjectiveDraft(statement="Orders", inferred=False, key_questions=("How many?",))
+        service.confirm_objective(m.migration_id, draft)
+        service.design_silver(m.migration_id)
+        if checked:
+            service.check_design(m.migration_id)
+        return m, transport
+
+    return make
+
+
+def test_mappings_wait_for_a_checked_design(app, mapping):
+    mapping(checked=False)
+    app.switch_page("pages/mappings_review.py").run()
+    assert not app.exception
+    assert "L4 waits for the design" in app.warning[0].value
+    assert app.button(key="map_design").disabled
+
+
+def test_l4_maps_the_design_and_lists_each_mapping(app, service, mapping):
+    m, transport = mapping()
+    app.switch_page("pages/mappings_review.py").run()
+    app.button(key="map_design").click().run()
+    assert not app.exception
+    assert "Saved spec v001: 9 mappings, 0 blocked, 0 execution blocker(s)." in _texts(app)
+    order = app.dataframe[0].value
+    assert list(order["mapping"]) == ["m-001", "m-002", "m-003", "m-004"]
+    assert list(order["transform"])[2] == "parse_timestamp"
+    assert list(order["confidence"])[3] == "low"
+    assert list(order["status"]) == ["needs review"] * 4
+    assert service.get_spec(m.migration_id).origin == "agent"
+
+
+def test_blocked_mappings_are_shown_with_why(app, mapping):
+    from design_helpers import mapping_answer
+
+    bad = mapping_answer("order")
+    bad["mappings"][3]["transform"] = [{"op": "trim"}]
+    answers = {"order": bad} | {e: mapping_answer(e) for e in ("order_item", "order_tag")}
+    mapping(answers)
+    app.switch_page("pages/mappings_review.py").run()
+    app.button(key="map_design").click().run()
+    assert not app.exception
+    assert "1 mapping(s) are blocked" in app.error[0].value
+    blocked = app.dataframe[0].value
+    assert list(blocked["target"]) == ["order.meta_flag"]
+    assert "the chain produces string" in blocked["why"][0]
+
+
+def test_a_failed_mapping_job_is_shown(app, mapping):
+    from dma.llm import MissingAPIKey
+
+    mapping({e: MissingAPIKey("no key") for e in ("order", "order_item", "order_tag")})
+    app.switch_page("pages/mappings_review.py").run()
+    app.button(key="map_design").click().run()
+    assert not app.exception
+    assert "The last mapping attempt failed" in app.error[0].value
+    assert "mapping (L4) failed: no key" in app.code[0].value
+
+
+def test_the_mappings_page_says_a_draft_with_blockers_is_not_ready_to_run(app, mapping):
+    from design_helpers import mapping_answer
+
+    bad = mapping_answer("order")
+    bad["mappings"][0]["source_paths"] = ["order_number"]  # the key column
+    answers = {"order": bad} | {e: mapping_answer(e) for e in ("order_item", "order_tag")}
+    mapping(answers)
+    app.switch_page("pages/mappings_review.py").run()
+    app.button(key="map_design").click().run()
+    assert not app.exception
+    assert "Not ready to run: 1 required column(s)" in app.warning[0].value
+    assert list(app.dataframe[1].value["blocker"]) == [
+        "order.order_id: a key column with m-001 is blocked, so order cannot run"
+    ]
