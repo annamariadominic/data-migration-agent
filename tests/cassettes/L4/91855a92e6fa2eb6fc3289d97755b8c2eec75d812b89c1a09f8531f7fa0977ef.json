@@ -27,7 +27,7 @@
   },
   "input_tokens": 9506,
   "key": "91855a92e6fa2eb6fc3289d97755b8c2eec75d812b89c1a09f8531f7fa0977ef",
-  "latency_ms": 17984.406450996175,
+  "latency_ms": 18119.178995024413,
   "output": {
     "mappings": [
       {
@@ -78,7 +78,7 @@
         "alternatives": [],
         "column": "state",
         "confidence": "high",
-        "rationale": "Direct two-letter string field.",
+        "rationale": "Direct two-letter state string.",
         "source_paths": [
           "state"
         ],
@@ -89,7 +89,7 @@
         "alternatives": [],
         "column": "postal_code",
         "confidence": "high",
-        "rationale": "Already a string of five digits, kept as text.",
+        "rationale": "Already a string of five digits; kept as text.",
         "source_paths": [
           "postal_code"
         ],
@@ -100,7 +100,7 @@
         "alternatives": [],
         "column": "latitude",
         "confidence": "high",
-        "rationale": "Source is already a double.",
+        "rationale": "Already a double.",
         "source_paths": [
           "latitude"
         ],
@@ -111,7 +111,7 @@
         "alternatives": [],
         "column": "longitude",
         "confidence": "high",
-        "rationale": "Source is already a double.",
+        "rationale": "Already a double.",
         "source_paths": [
           "longitude"
         ],
@@ -122,7 +122,7 @@
         "alternatives": [],
         "column": "stars",
         "confidence": "high",
-        "rationale": "Source is already a double.",
+        "rationale": "Already a double.",
         "source_paths": [
           "stars"
         ],
@@ -130,26 +130,26 @@
         "unsupported": null
       },
       {
-        "alternatives": [],
-        "column": "review_count",
-        "confidence": "low",
-        "rationale": "Source is a string, so it is cast to int; no operator can strip the thousands separator in values like '1,204', so those may fail the cast.",
-        "source_paths": [
-          "review_count"
-        ],
-        "transform": [
+        "alternatives": [
           {
-            "op": "cast",
-            "to": "int"
+            "rationale": "A cast to int would work for plain digits but fail on comma-separated values.",
+            "source_paths": [
+              "review_count"
+            ]
           }
         ],
-        "unsupported": null
+        "column": "review_count",
+        "confidence": "medium",
+        "rationale": "Thousands separators must be removed before the int cast, which the available operators cannot do.",
+        "source_paths": [],
+        "transform": [],
+        "unsupported": "The source is a string with thousands separators such as '1,204'. No operator removes characters or joins regex groups, and a direct cast to int would fail on those values."
       },
       {
         "alternatives": [],
         "column": "is_open",
         "confidence": "high",
-        "rationale": "Source is a bigint of 1 or 0, cast to boolean.",
+        "rationale": "The source is a bigint of 0 or 1, so a cast to boolean gives false or true.",
         "source_paths": [
           "is_open"
         ],
@@ -176,7 +176,7 @@
         "alternatives": [],
         "column": "price_range",
         "confidence": "high",
-        "rationale": "Digit string cast to int; nulls stay null.",
+        "rationale": "The source is a digit string, so it is cast to int.",
         "source_paths": [
           "attributes.`RestaurantsPriceRange2`"
         ],
@@ -192,7 +192,7 @@
         "alternatives": [],
         "column": "takes_out",
         "confidence": "high",
-        "rationale": "The text 'None' becomes null, then 'True' and 'False' are mapped to booleans.",
+        "rationale": "The text 'None' is nulled, then 'True' and 'False' are converted to booleans.",
         "source_paths": [
           "attributes.`RestaurantsTakeOut`"
         ],
@@ -205,13 +205,11 @@
           },
           {
             "false_values": [
-              "False",
-              "false"
+              "False"
             ],
             "op": "to_boolean",
             "true_values": [
-              "True",
-              "true"
+              "True"
             ]
           }
         ],
@@ -221,7 +219,7 @@
         "alternatives": [],
         "column": "wifi",
         "confidence": "high",
-        "rationale": "'None' becomes null, then the free, paid or no word is extracted from the Python-literal quoting such as u'free'.",
+        "rationale": "The text 'None' is nulled, then the word inside the Python-literal quotes is extracted.",
         "source_paths": [
           "attributes.`WiFi`"
         ],
@@ -235,7 +233,7 @@
           {
             "group": 1,
             "op": "regex_extract",
-            "pattern": "'(free|paid|no)'"
+            "pattern": "'([^']*)'"
           }
         ],
         "unsupported": null
@@ -244,7 +242,7 @@
         "alternatives": [],
         "column": "business_parking",
         "confidence": "high",
-        "rationale": "The column wants the raw Python-literal string, so it is passed through unchanged.",
+        "rationale": "The raw Python-literal string is kept as is.",
         "source_paths": [
           "attributes.`BusinessParking`"
         ],
@@ -255,7 +253,7 @@
         "alternatives": [],
         "column": "hours_monday",
         "confidence": "high",
-        "rationale": "Direct open-close text.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "hours.`Monday`"
         ],
@@ -266,7 +264,7 @@
         "alternatives": [],
         "column": "hours_tuesday",
         "confidence": "high",
-        "rationale": "Direct open-close text.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "hours.`Tuesday`"
         ],
@@ -277,7 +275,7 @@
         "alternatives": [],
         "column": "hours_wednesday",
         "confidence": "high",
-        "rationale": "Direct open-close text.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "hours.`Wednesday`"
         ],
@@ -288,7 +286,7 @@
         "alternatives": [],
         "column": "hours_thursday",
         "confidence": "high",
-        "rationale": "Direct open-close text.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "hours.`Thursday`"
         ],
@@ -299,7 +297,7 @@
         "alternatives": [],
         "column": "hours_friday",
         "confidence": "high",
-        "rationale": "Direct open-close text.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "hours.`Friday`"
         ],
@@ -310,7 +308,7 @@
         "alternatives": [],
         "column": "hours_saturday",
         "confidence": "high",
-        "rationale": "Direct open-close text.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "hours.`Saturday`"
         ],
@@ -321,7 +319,7 @@
         "alternatives": [],
         "column": "hours_sunday",
         "confidence": "high",
-        "rationale": "Direct open-close text.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "hours.`Sunday`"
         ],
@@ -341,8 +339,8 @@
       }
     ]
   },
-  "output_tokens": 2829,
+  "output_tokens": 2812,
   "prompt_sha256": "8650395565a2bd6c0a22d3071fda9bed8b9790127b2ea79a42ffc4afe6e16b59",
-  "recorded_at": "2026-12-10T13:57:16+00:00",
+  "recorded_at": "2026-12-10T14:16:40+00:00",
   "resolved_model": "claude-sonnet-5-5"
 }

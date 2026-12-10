@@ -27,14 +27,14 @@
   },
   "input_tokens": 8520,
   "key": "4bc214c20bad1ce73c5067148263dc048ce5cd5ca1cef99140eb31b04553f971",
-  "latency_ms": 2850.4413189948536,
+  "latency_ms": 3216.910332965199,
   "output": {
     "mappings": [
       {
         "alternatives": [],
         "column": "business_id",
         "confidence": "high",
-        "rationale": "The business_id is read from the record root, the same for every category element of the record.",
+        "rationale": "business_id is read from the record root, the same for every category element of the business, and it is already a string.",
         "source_paths": [
           "business_id"
         ],
@@ -45,17 +45,17 @@
         "alternatives": [],
         "column": "category",
         "confidence": "high",
-        "rationale": "Each element of the categories array, already split and trimmed by the pre-transform, is the single category name.",
+        "rationale": "The element of the categories array, made by the pre-transform split_to_array, is the single category name and is already a trimmed string.",
         "source_paths": [
-          "categories[]"
+          "@elem"
         ],
         "transform": [],
         "unsupported": null
       }
     ]
   },
-  "output_tokens": 173,
+  "output_tokens": 185,
   "prompt_sha256": "8650395565a2bd6c0a22d3071fda9bed8b9790127b2ea79a42ffc4afe6e16b59",
-  "recorded_at": "2026-12-10T13:57:01+00:00",
+  "recorded_at": "2026-12-10T14:16:25+00:00",
   "resolved_model": "claude-sonnet-5-5"
 }
