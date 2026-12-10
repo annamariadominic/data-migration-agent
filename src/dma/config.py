@@ -109,6 +109,13 @@ class Scoring(_Strict):
     transform_strong_min: float
     transform_partial_min: float
     lossy_nulls_introduced_max: float
+    impact_key: int = 3
+    impact_critical: int = 2
+    impact_other: int = 1
+    """Review priority: (100 - score) x impact; keys and relationships, then business-critical
+    fields, then the rest."""
+    refinement_max_failed_share: float = 0.1
+    """A refinement is suggested only when at most this share of non-null inputs failed."""
     l5_pairs_per_mapping: int
     l5_max_failure_pairs: int
     l5_max_edge_pairs: int
