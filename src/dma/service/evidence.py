@@ -30,9 +30,14 @@ by frequency; never the proposer's rationale.
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
+import subprocess
+import sys
+import tempfile
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from dma.config import Scoring
@@ -40,9 +45,11 @@ from dma.profile.models import PathProfile, SampleProfile
 from dma.spec.contract import ContractPath, ContractTypes
 from dma.spec.evidence import (
     Candidate,
+    Evidence,
     SamplePair,
     SampleStats,
     Signal,
+    Signals,
     SignalState,
     Verification,
 )
@@ -199,7 +206,7 @@ def _column_tokens(column: Column) -> set[str]:
     return tokens(column.name) | tokens(column.description)
 
 
-def _entity_and_column(spec: MigrationSpec, mapping: Mapping) -> tuple[Entity, Column]:
+def entity_and_column(spec: MigrationSpec, mapping: Mapping) -> tuple[Entity, Column]:
     entity_name, column_name = mapping.target.split(".")
     entity = next(e for e in spec.design.entities if e.name == entity_name)
     return entity, next(c for c in entity.columns if c.name == column_name)
@@ -316,7 +323,7 @@ def candidates(
 ) -> tuple[list[dict[str, Any]], str | None]:
     """The competing candidates to execute (`{"path", "transform"}`), or why the search is
     not assessed (no domain, or more survivors than `competitor_cap`)."""
-    entity, column = _entity_and_column(spec, mapping)
+    entity, column = entity_and_column(spec, mapping)
     if column.domain is None or not column.domain.facets():
         return [], "the design declared no expected domain to judge candidates by"
     types = ContractTypes(fields)
@@ -455,10 +462,127 @@ def select_pairs(
     )
 
 
-def entity_of(spec: MigrationSpec, mapping: Mapping) -> tuple[Entity, Column]:
-    return _entity_and_column(spec, mapping)
+# --- the sample_execute subprocess ----------------------------------------------------------
+
+
+class SampleExecuteFailed(Exception):
+    """The mapping sample_execute subprocess failed."""
+
+
+def run_sample_execute(
+    raws: list[str],
+    edge_positions: Sequence[int],
+    spark_schema: dict,
+    spec: MigrationSpec,
+    requests: Sequence[dict[str, Any]],
+    scoring: Scoring,
+) -> dict[str, Any]:
+    """`python -m dma.jobs.sample_execute mappings` on `raws`; its measurements by mapping
+    id. `requests` are `{"mapping_id", "candidates"}`."""
+    with tempfile.TemporaryDirectory(prefix="dma-sample-execute-") as tmp:
+        folder = Path(tmp)
+        sample = folder / "sample.jsonl"
+        sample.write_text("\n".join(raws) + "\n", encoding="utf-8")
+        request = {
+            "sample": str(sample),
+            "edge_positions": list(edge_positions),
+            "spark_schema": spark_schema,
+            "spec": spec.model_dump(mode="json", by_alias=True),
+            "requests": list(requests),
+            "low_top_values": scoring.cardinality_low_top_values,
+            "high_distinct_share": scoring.cardinality_high_distinct_share,
+        }
+        (folder / "input.json").write_text(json.dumps(request), encoding="utf-8")
+        out = folder / "measurements.json"
+        command = [sys.executable, "-m", "dma.jobs.sample_execute", "mappings"]
+        command += ["--input", str(folder / "input.json"), "--out", str(out)]
+        env = {**os.environ, "PYSPARK_PYTHON": sys.executable}
+        proc = subprocess.run(command, env=env, capture_output=True, text=True)
+        if proc.returncode != 0 or not out.is_file():
+            raise SampleExecuteFailed(
+                f"mapping sample execution failed (exit {proc.returncode}):\n" + proc.stderr[-2000:]
+            )
+        return json.loads(out.read_text(encoding="utf-8"))
+
+
+# --- assembling the evidence ----------------------------------------------------------------
+
+
+def sample_stats(measured: dict[str, Any]) -> SampleStats:
+    return SampleStats(
+        rows=measured["rows"],
+        non_null_inputs=measured["non_null_inputs"],
+        failed=measured["failed"],
+        non_null_outputs=measured["non_null_outputs"],
+        nulls_introduced=measured["nulls_introduced"],
+    )
+
+
+def mapping_evidence(
+    spec: MigrationSpec,
+    mapping: Mapping,
+    *,
+    measured: dict[str, Any] | None,
+    not_run: str,
+    candidates_why: str | None,
+    verification: Verification | None,
+    unverified: str,
+    pairs: tuple[SamplePair, ...],
+    scoring: Scoring,
+) -> Evidence:
+    """One mapping's evidence from what its sample execution measured (None when the job did
+    not run, `not_run` saying why; a measurement with `error` when Spark could not analyse
+    it), its competitor search and its L5 verdict."""
+    _, column = entity_and_column(spec, mapping)
+    stats = None
+    facets: dict[str, float] = {}
+    if measured is not None and "error" in measured:
+        not_run = f"Spark could not run the mapping: {measured['error']}"
+        measured = None
+    if measured is not None:
+        stats = sample_stats(measured)
+        facets = measured["facets"]
+    if measured is None:
+        signature = _missing(f"sample execution did not run: {not_run}")
+        competitors, kept = _missing(f"sample execution did not run: {not_run}"), ()
+    else:
+        assert stats is not None
+        signature = signature_signal(column, facets, stats.non_null_outputs, scoring)
+        competitors, kept = competitors_signal(
+            mapping, column, measured.get("candidates", []), scoring, candidates_why
+        )
+    return Evidence(
+        signals=Signals(
+            verifier=verifier_signal(verification, scoring, unverified),
+            signature=signature,
+            competitors=competitors,
+            proposer=proposer_signal(mapping.proposer_confidence, scoring),
+            transform=transform_signal(stats, scoring, not_run),
+        ),
+        sample=stats,
+        facets=facets,
+        candidates=kept,
+        verification=verification,
+        pairs=pairs,
+    )
+
+
+def profile_lines(spec: MigrationSpec, mapping: Mapping, profile: SampleProfile) -> str:
+    """The profile lines of the mapping's source paths, read from the record root."""
+    entity, _ = entity_and_column(spec, mapping)
+    lines = {p.path: line for p, line in zip(profile.paths, profile.lines(), strict=True)}
+    shown = []
+    for path in mapping.source_paths:
+        root = str(record_root(entity, path))
+        shown.append(lines.get(root, f"{path}: (not in the profile)"))
+    return "\n".join(shown)
 
 
 def record_root(entity: Entity, path: SpecPath) -> SpecPath:
     source = entity.row_source
-    return from_record_root(path, source.path if isinstance(source, ExplodeRowSource) else None)
+    explode = source.path if isinstance(source, ExplodeRowSource) else None
+    root = from_record_root(path, explode)
+    if explode is not None and isinstance(source, ExplodeRowSource) and source.pre_transform:
+        if root.segments[: len(explode.segments)] == explode.segments:
+            return SpecPath(explode.segments[:-1])  # the string a pre-transform splits
+    return root

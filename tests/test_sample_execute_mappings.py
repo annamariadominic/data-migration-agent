@@ -88,7 +88,7 @@ def _spec() -> MigrationSpec:
 def _measure(spark, requests):
     raws = [json.dumps(r) for r in RECORDS]
     return measure_mappings(
-        spark, raws, SCHEMA, _spec(), requests, design_records=4, low_top_values=2
+        spark, raws, SCHEMA, _spec(), requests, edge_positions=[4], low_top_values=2
     )
 
 

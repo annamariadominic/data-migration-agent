@@ -77,7 +77,7 @@ def test_one_call_judges_every_mapping_of_the_entity_without_the_rationale(clien
     assert result.verified["m-001"].verdict == "agree"
     assert result.verified["m-001"].issue is None
     assert result.verified["m-002"].issue == "unit"
-    assert result.verified["m-002"].source == "live" and result.missing == {}
+    assert result.verified["m-002"].cache_key and result.missing == {}
     (request,) = transport.requests
     assert "because I said so" not in request.prompt and "high" not in request.prompt
     assert '["4.5"] -&gt; 4.5  [frequent] x 3' in request.prompt

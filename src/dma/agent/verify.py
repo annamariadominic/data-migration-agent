@@ -99,7 +99,6 @@ def verify_entity(
             suggestion=(answer.suggestion or "").strip() or None,
             explanation=answer.explanation.strip(),
             cache_key=result.cache_key,
-            source=result.source,
         )
     return EntityVerification(verified, missing)
 

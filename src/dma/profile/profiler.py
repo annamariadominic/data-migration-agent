@@ -100,9 +100,11 @@ def validation_sample(
     key_paths: Iterable[SpecPath],
     value_paths: Iterable[SpecPath],
     max_edge_cases: int = VALIDATION_EDGE_CASES,
+    positions: list[int] | None = None,
 ) -> tuple[list[str], int]:
     """The design sample plus edge cases from the rest of the batch, as raw records in batch
     order, and how many edge cases joined. `raws` gives a fresh pass over the batch each call.
+    When `positions` is given, the edge cases' positions in the result are appended to it.
 
     Edge cases, in this order until `max_edge_cases`: for each key path, the first record
     whose value there is missing or null; for each value path, the records holding its
@@ -146,7 +148,10 @@ def validation_sample(
             edges.append(i)
     wanted = set(edges)
     extra = [(i, raw) for i, raw in enumerate(raws()) if i in wanted] if wanted else []
-    return [raw for _, raw in sorted(sample + extra)], len(extra)
+    ordered = sorted(sample + extra)
+    if positions is not None:
+        positions.extend(n for n, (i, _) in enumerate(ordered) if i in wanted)
+    return [raw for _, raw in ordered], len(extra)
 
 
 def profile_records(

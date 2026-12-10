@@ -322,3 +322,20 @@ def test_validation_edge_cases_keep_extremes_of_numbers_and_strings_apart():
     values = [json.loads(r)["n"] for r in picked]
     assert "zzz" in values and "aaa" in values
     assert any(isinstance(v, int) for v in values) and edges >= 3
+
+
+def test_the_validation_sample_can_say_where_its_edge_cases_are():
+    import json
+
+    from dma.profile import validation_sample
+    from dma.spec.paths import SpecPath
+
+    raws = [json.dumps({"n": i}) for i in range(10)]
+    positions: list[int] = []
+    picked, edges = validation_sample(
+        lambda: iter(raws), 2, 3, [], [SpecPath.parse("n")], positions=positions
+    )
+    assert len(positions) == edges and edges > 0
+    design = set(validation_sample(lambda: iter(raws), 2, 3, [], [], 0)[0])
+    assert {picked[p] for p in positions}.isdisjoint(design)
+    assert {r for n, r in enumerate(picked) if n not in positions} == design

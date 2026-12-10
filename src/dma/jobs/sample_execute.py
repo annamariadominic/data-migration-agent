@@ -295,13 +295,13 @@ def measure_mappings(
     spec: MigrationSpec,
     requests: Sequence[MappingRequest],
     *,
-    design_records: int,
+    edge_positions: Sequence[int] = (),
     low_top_values: int = 50,
     high_distinct_share: float = 0.5,
 ) -> dict[str, Any]:
     """Each requested mapping run on `raws` through the step expressions the code generator
-    writes, counted on its entity's rows. The first `design_records` raws are the design
-    sample; the rest are edge cases. Per mapping:
+    writes, counted on its entity's rows. The raws at `edge_positions` are edge cases; the
+    rest are the design sample. Per mapping:
 
     - `rows`, `non_null_inputs` (first source path), `failed` (a non-null input whose chain
       gave null at a step that should not), `non_null_outputs`, `nulls_introduced`;
@@ -312,9 +312,12 @@ def measure_mappings(
       Spark cannot analyse it;
     - `error` instead of all that when Spark cannot analyse the mapping itself."""
     schema = StructType.fromJson(spark_schema)
-    frame = spark.createDataFrame([(i, r) for i, r in enumerate(raws)], "_i int, _raw string")
+    edges = set(edge_positions)
+    frame = spark.createDataFrame(
+        [(i, i in edges, r) for i, r in enumerate(raws)], "_i int, _is_edge boolean, _raw string"
+    )
     parsed = frame.select(
-        "_i", F.from_json("_raw", schema, {"mode": "PERMISSIVE"}).alias("_parsed")
+        "_i", "_is_edge", F.from_json("_raw", schema, {"mode": "PERMISSIVE"}).alias("_parsed")
     ).cache()
     entities = {e.name: e for e in spec.design.entities}
     mappings = {m.mapping_id: m for m in spec.mappings}
@@ -334,7 +337,6 @@ def measure_mappings(
                 spec,
                 mapping,
                 column.domain,
-                design_records,
                 low_top_values,
                 high_distinct_share,
             )
@@ -356,7 +358,6 @@ def _measure_mapping(
     spec: MigrationSpec,
     mapping: Any,
     domain: ExpectedDomain | None,
-    design_records: int,
     low_top_values: int,
     high_distinct_share: float,
 ) -> dict[str, Any]:
@@ -376,7 +377,7 @@ def _measure_mapping(
         result.alias("_out"),
         F.to_json(F.array(*inputs)).alias("_input_json"),
         F.to_json(F.array(result)).alias("_output_json"),
-        (F.col("_i") >= F.lit(design_records)).alias("_edge"),
+        F.col("_is_edge").alias("_edge"),
     ).cache()
     counted = measured.select(
         F.count(F.lit(1)).alias("rows"),
@@ -520,7 +521,7 @@ def main(argv: list[str] | None = None) -> None:
                 spec["spark_schema"],
                 MigrationSpec.model_validate(spec["spec"]),
                 [MappingRequest(r["mapping_id"], tuple(r["candidates"])) for r in spec["requests"]],
-                design_records=spec["design_records"],
+                edge_positions=spec["edge_positions"],
                 low_top_values=spec["low_top_values"],
                 high_distinct_share=spec["high_distinct_share"],
             )

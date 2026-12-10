@@ -93,7 +93,7 @@ class Verification(StrictModel):
     suggestion: str | None = None
     explanation: str = ""
     cache_key: str | None = None
-    source: Literal["live", "replayed"] | None = None
+    """The L5 call's cache entry; whether it was live or replayed is in the call log."""
 
 
 class Evidence(StrictModel):

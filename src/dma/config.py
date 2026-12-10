@@ -95,6 +95,10 @@ class Scoring(_Strict):
     signature_consistent_min: float
     signature_contradicts_below: float
     competitor_cap: int
+    cardinality_low_top_values: int = 50
+    """`low` cardinality: the share of outputs these most frequent values cover."""
+    cardinality_high_distinct_share: float = 0.5
+    """`high` cardinality: distinct outputs over outputs, scored relative to this share."""
     transform_strong_min: float
     transform_partial_min: float
     lossy_nulls_introduced_max: float
