@@ -23,7 +23,7 @@ from dma.spec.base import StrictModel
 from dma.spec.evidence import Evidence
 from dma.spec.gold import GoldTable, RejectedGold, UnansweredQuestion, validate_gold
 from dma.spec.names import ColumnRef, ColumnType, MappingId, Name, RuleId, TableOrColumnRef
-from dma.spec.operators import OperatorCall, compile_pattern
+from dma.spec.operators import _NUMERIC, OperatorCall, compile_pattern
 from dma.spec.paths import RootPath, SpecPath
 
 MODEL_VERSION: Literal[1] = 1
@@ -75,7 +75,6 @@ class ForeignKey(StrictModel):
 
 
 MAX_ACCEPTED_VALUES = 50
-_NUMERIC_TYPE = re.compile(r"tinyint|smallint|int|bigint|float|double|decimal\(\d+,\d+\)")
 
 
 class ExpectedDomain(StrictModel):
@@ -134,7 +133,7 @@ class Column(StrictModel):
         domain = self.domain
         if domain is None:
             return self
-        if "range" in domain.facets() and not _NUMERIC_TYPE.fullmatch(self.type):
+        if "range" in domain.facets() and not _NUMERIC.fullmatch(self.type):
             raise ValueError(
                 f"column {self.name} ({self.type}): a domain range (min/max) needs a numeric column"
             )
