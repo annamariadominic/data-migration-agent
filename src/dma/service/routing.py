@@ -45,7 +45,8 @@ REQUIRED_FOR_PROVISIONAL = ("verifier", "signature", "transform")
 SENTINELS = frozenset({"", "none", "null", "nil", "nan", "n/a", "na", "-", "--", "?", "unknown"})
 """Placeholder strings a `null_if` refinement may name (compared trimmed and lower-cased)."""
 _DATE_LIKE = re.compile(r"^\s*\d{1,4}[-/. ]\d{1,2}[-/. ]\d{1,4}([ T].*)?$")
-_INTEGRAL = ("tinyint", "smallint", "int", "bigint")
+_INTEGRAL_BY_WIDTH = ("tinyint", "smallint", "int", "bigint")
+"""Integer types narrowest first: a cast to an earlier one narrows."""
 _DECIMAL = re.compile(r"decimal\((\d+),(\d+)\)")
 
 
@@ -71,12 +72,14 @@ def narrowing(kind: str, to: str) -> bool:
     timestamp to a date (truncation)."""
     if kind == to:
         return False
-    if kind in _INTEGRAL and to in _INTEGRAL:
-        return _INTEGRAL.index(to) < _INTEGRAL.index(kind)
-    if kind in ("float", "double") and (to in _INTEGRAL or (kind, to) == ("double", "float")):
+    if kind in _INTEGRAL_BY_WIDTH and to in _INTEGRAL_BY_WIDTH:
+        return _INTEGRAL_BY_WIDTH.index(to) < _INTEGRAL_BY_WIDTH.index(kind)
+    if kind in ("float", "double") and (
+        to in _INTEGRAL_BY_WIDTH or (kind, to) == ("double", "float")
+    ):
         return True
     source, target = _DECIMAL.fullmatch(kind), _DECIMAL.fullmatch(to)
-    if source and to in _INTEGRAL:
+    if source and to in _INTEGRAL_BY_WIDTH:
         return True
     if source and target:
         p, s = int(source[1]), int(source[2])
