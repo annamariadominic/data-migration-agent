@@ -180,15 +180,20 @@ class LLMClient:
     ) -> LLMResult[Any]:
         """`call` with `output_model`, or with `fallback_model` when the provider refuses the
         first one's schema or answers it with output that does not validate. A replay returns
-        whichever of the two was cached."""
+        whichever of the two was cached and still validates, the first form first; a cached
+        answer that no longer validates falls back exactly as a live one does."""
         stage_config = self.config.llm[stage]
         refused = (stage_config.provider, stage_config.model, output_model.__name__)
         if refused not in self._schema_refused:
             if self.mode != "live":
                 for model in (output_model, fallback_model):
                     key = self._identity(stage, prompt, variables, model, input_artifact_ids)[1]
-                    if self.cache.read(key) is not None:
+                    if self.cache.read(key) is None:
+                        continue
+                    try:
                         return self.call(stage, prompt, variables, model, input_artifact_ids)
+                    except LLMOutputInvalid:
+                        continue  # logged by `call`; the other form may be cached and valid
             try:
                 return self.call(stage, prompt, variables, output_model, input_artifact_ids)
             except SchemaUnsupported:

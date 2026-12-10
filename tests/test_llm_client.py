@@ -537,3 +537,65 @@ def test_an_answer_that_does_not_validate_is_asked_again_in_the_fallback_form(
     assert [r.output_model for r in fake.requests] == [Capital, CapitalPlain, Capital]
     replay, again = make_client(tmp_path, workspace, prompts, mode="replay_only", script=[])
     assert fallback(replay).output == CapitalPlain(name="Paris") and again.requests == []
+
+
+def _corrupt_first_form(client, workspace, country):
+    """Cache an invalid first-form answer beside the valid fallback answer for `country`."""
+    variables = {"country": country}
+    typed = client._identity("L1", "capital/v1", variables, Capital, ["batch:a"])[1]
+    plain = client._identity("L1", "capital/v1", variables, CapitalPlain, ["batch:a"])[1]
+    entry = workspace.llm_cache.read(plain)
+    workspace.llm_cache.write(typed, {**entry, "key": typed, "output": {"town": "?"}})
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("mode", ["replay_only", "prefer_cache"])
+def test_a_cached_first_form_that_no_longer_validates_falls_back_to_the_cached_second(
+    tmp_path, workspace, prompts, mode
+):
+    from dma.llm import SchemaUnsupported
+
+    client, _ = make_client(
+        tmp_path, workspace, prompts, script=[SchemaUnsupported("refused"), {"name": "Paris"}]
+    )
+    fallback(client)
+    _corrupt_first_form(client, workspace, "France")
+    replay, fake = make_client(tmp_path, workspace, prompts, mode=mode, script=[])
+
+    result = fallback(replay)
+
+    assert result.output == CapitalPlain(name="Paris") and result.source == "replayed"
+    assert fake.requests == []
+    errors = [r for r in workspace.read_llm_calls(MIGRATION) if "error" in r]
+    assert errors[-1]["error"].startswith("LLMOutputInvalid")
+
+
+@pytest.mark.unit
+def test_parallel_fallback_calls_replay_the_same_forms_in_input_order(
+    tmp_path, workspace, prompts
+):
+    from dma.llm import SchemaUnsupported
+
+    countries = ["France", "Spain", "Italy", "Peru"]
+    script = [SchemaUnsupported("refused")] + [{"name": c.upper()} for c in countries]
+    client, _ = make_client(tmp_path, workspace, prompts, mode="live", script=script)
+    for c in countries:  # sequentially, so the script order is the prompt order
+        client.call_with_fallback(
+            "L1", "capital/v1", {"country": c}, Capital, CapitalPlain, ["batch:a"]
+        )
+    _corrupt_first_form(client, workspace, "Spain")
+
+    def replayed():
+        replay, fake = make_client(tmp_path, workspace, prompts, mode="replay_only", script=[])
+        results = replay.parallel_map(
+            lambda c: replay.call_with_fallback(
+                "L1", "capital/v1", {"country": c}, Capital, CapitalPlain, ["batch:a"]
+            ),
+            countries,
+        )
+        assert fake.requests == []
+        return [(type(r.output).__name__, r.output.model_dump(), r.cache_key) for r in results]
+
+    first = replayed()
+    assert first == replayed()
+    assert [o for _, o, _ in first] == [{"name": c.upper()} for c in countries]
