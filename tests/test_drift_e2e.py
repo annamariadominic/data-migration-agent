@@ -305,3 +305,58 @@ def test_a_widened_batch_loses_nothing_against_the_baseline(migration, spark, tm
     assert sum(r["is_open"] is None for r in rows.values()) > sum(
         r["is_open"] is None for r in business.values()
     )
+
+
+def test_drift_blocking_comes_before_source_and_join_dependencies(tmp_path):
+    """#51 with #50: a table the drift report blocks is blocked for that reason first; a gold
+    table drift leaves alone is still blocked when its source or join dimension did not
+    publish."""
+    from test_pipeline_e2e import DEV_SPEC, _run, _with_status_child
+
+    from dma.service import open_service
+
+    spec_path = tmp_path / "joined.json"
+    spec_path.write_text(json.dumps(_with_status_child(json.loads(DEV_SPEC.read_text()))))
+    service = open_service(_config(tmp_path / "svc", dev_spec=spec_path), env_file=None)
+    migration, _, run = _run(service, FIXTURE)
+    assert run.status == "published", run.error
+    package = service.workspace.run_dir(migration.migration_id, run.run_id) / "generated"
+
+    # drift blocks the join's source entity only: its gold is blocked through the dependency
+    code, report, stderr = _rerun(
+        package, tmp_path / "child", cwd=package, blocked_tables={"business_status": "drifted"}
+    )
+    assert code == 2, stderr
+    tables = report["tables"]
+    assert tables["business_status"]["reason"] == "drifted; not processed: 50 records"
+    assert tables["status_by_state"]["status"] == "blocked"
+    assert tables["status_by_state"]["reason"] == (
+        "business_status did not publish; not processed: 50 records"
+    )
+    assert tables["business"]["status"] == "published"
+    assert tables["open_business_by_state"]["status"] == "published"
+
+    # drift names the joined gold table itself: its own reason wins, though both inputs publish
+    code, report, stderr = _rerun(
+        package, tmp_path / "gold", cwd=package, blocked_tables={"status_by_state": "drifted"}
+    )
+    assert code == 2, stderr
+    tables = report["tables"]
+    assert tables["status_by_state"]["reason"] == "drifted; not processed: 50 records"
+    assert tables["business_status"]["status"] == "published"
+    assert tables["business"]["status"] == "published"
+
+    # drift blocks the join dimension and the gold table: drift's reason, not the dependency's
+    code, report, stderr = _rerun(
+        package,
+        tmp_path / "dimension",
+        cwd=package,
+        blocked_tables={"business": "dimension drifted", "status_by_state": "built on business"},
+    )
+    assert code in (1, 2), stderr
+    tables = report["tables"]
+    assert tables["business"]["reason"] == "dimension drifted; not processed: 50 records"
+    assert tables["status_by_state"]["reason"] == "built on business; not processed: 50 records"
+    assert tables["business_status"]["reason"] == (
+        "business did not publish; not processed: 50 records"
+    )
