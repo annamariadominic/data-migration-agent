@@ -22,7 +22,7 @@ import shutil
 import sys
 import tempfile
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Any
@@ -66,6 +66,7 @@ LOCK_FILE = "lock"
 LOCK_GUARD_FILE = "lock.guard"
 LLM_CACHE_DIR = "llm_cache"
 LLM_CALLS_FILE = "llm_calls.jsonl"
+APPROVALS_FILE = "approvals.jsonl"
 CACHE_KEY = re.compile(r"[0-9a-f]{64}")  # llm.cache_key: a full sha256
 
 
@@ -480,6 +481,38 @@ class Workspace:
                 records.append(json.loads(line.decode("ascii")))
             except (UnicodeDecodeError, json.JSONDecodeError):
                 continue  # empty, or cut off by a crash
+        return records
+
+    # --- the approvals log ----------------------------------------------------------------------
+
+    def append_approval(self, migration_id: str, make: Callable[[int], dict]) -> dict:
+        """Append the review action `make(n)` builds, `n` being its 1-based place in the log,
+        under the migration's guard so two writers never take the same place. Returns it."""
+        path = self.migration_dir(migration_id) / APPROVALS_FILE
+        with self.lock_guard(migration_id):
+            record = make(len(self.read_approvals(migration_id)) + 1)
+            line = (json.dumps(record, sort_keys=True, ensure_ascii=True) + "\n").encode("ascii")
+            with path.open("ab+") as handle:
+                if handle.tell() > 0:
+                    handle.seek(-1, os.SEEK_END)
+                    if handle.read(1) != b"\n":
+                        line = b"\n" + line
+                handle.write(line)
+                handle.flush()
+                os.fsync(handle.fileno())
+        return record
+
+    def read_approvals(self, migration_id: str) -> list[dict]:
+        """The approvals log in append order, skipping any half line a crash left."""
+        path = self.migration_dir(migration_id) / APPROVALS_FILE
+        if not path.is_file():
+            return []
+        records = []
+        for line in path.read_bytes().split(b"\n"):
+            try:
+                records.append(json.loads(line.decode("ascii")))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
         return records
 
     @staticmethod
