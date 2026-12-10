@@ -18,15 +18,15 @@
       "version": 1
     },
     "provider": "anthropic",
-    "rendered_prompt_sha256": "0e7109ef01cb572fab7bf018edf96ef616cd88e34ca5f090d410bf49f4426ff1",
+    "rendered_prompt_sha256": "49f1701ffb211e0d5e48145abea48a73d769783fae1ac5a9ea5e24283df82554",
     "settings": {
       "max_tokens": 8000,
       "temperature": null
     }
   },
-  "input_tokens": 4331,
-  "key": "a5fd1529829acfc23b9c2507ec5453ca12475a9bc692eedb2a90792a375adf5a",
-  "latency_ms": 8331.69385700603,
+  "input_tokens": 4282,
+  "key": "50ef1c36887fbc0dca44f09aa89dd6a42b81b9fd15836475f7a95e06f6e0ebe7",
+  "latency_ms": 6952.044998994097,
   "output": {
     "tables": [
       {
@@ -69,7 +69,7 @@
         "source": "business"
       },
       {
-        "description": "One row per city and price range level with the number of businesses, answering how price ranges are distributed by city.",
+        "description": "One row per city and price range level with the number of businesses, showing how price ranges are distributed by city.",
         "filters": [
           {
             "column": "business.city",
@@ -110,12 +110,12 @@
     "unanswered_questions": [
       {
         "question_id": "q-002",
-        "reason": "Counting open businesses per category needs business_category joined with business (is_open), and joins to these entities are disallowed because their primary key was not unique on the validation sample, so a join could multiply rows."
+        "reason": "Needs openness (business.is_open) by category (business_category.category), which requires joining business_category to business, and that join is not allowed because the business primary key was not unique on the validation sample."
       }
     ]
   },
-  "output_tokens": 816,
+  "output_tokens": 833,
   "prompt_sha256": "1071e1108817b4bb1f00ae9ce6a7bf96ddc8a21da860fc824472c60711b6f7fc",
-  "recorded_at": "2026-12-10T02:44:23+00:00",
+  "recorded_at": "2026-12-10T10:57:01+00:00",
   "resolved_model": "claude-sonnet-5-5"
 }
