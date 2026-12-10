@@ -296,12 +296,12 @@ def mapping_measurements(spec, requests, **changes) -> dict:
                     "failed": False,
                     "edge": False,
                     "count": 40 - n,
+                    "pool": "sampled",
+                    "rank": n,
                 }
                 for n in range(25)
             ],
-            "candidates": [
-                {"path": c["path"], "outputs": 40, "facets": {}} for c in request["candidates"]
-            ],
+            "candidates": [{**c, "outputs": 40, "facets": {}} for c in request["candidates"]],
         } | changes.get(mid, {})
     return out
 

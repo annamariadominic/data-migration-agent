@@ -11,20 +11,26 @@ Pure functions turn what the mapping `sample_execute` measured into the five sig
   that fit it; `consistent` when every facet reaches `signature_consistent_min`,
   `contradicts` when any is below `signature_contradicts_below`, else `partly`. Not assessed
   without a domain or below `signature_min_outputs` outputs.
-- **competitors**: the candidate set is every contract leaf the entity's rows can read that
-  reaches the column type through at most one registry operator, other than the chosen path.
-  Profile statistics drop candidates whose values cannot fit the domain; the rest run in the
-  same job. A candidate is plausible when it is value-consistent (as above, on enough outputs)
-  and its name tokens overlap the column's, or L4 listed it as an alternative, or the chosen
-  path's own name does not overlap the column's (an opaque name earns no free pass). None
-  plausible is `none`, one `one`, more `several`. Not assessed without a domain to judge by,
-  with more candidates than `competitor_cap`, or when a candidate could not be executed.
+- **competitors**: the search space (`SEARCH_OPERATORS`) is every contract leaf the entity's
+  rows can read, through each registry conversion to the column type that needs no invented
+  argument, plus L4's alternatives that spec validity accepts. Every candidate in it runs in
+  the same Spark job and is scored on the column's facets there (Spark's own types and Java
+  regex): nothing is dropped on profile top values, which say nothing about the rest of a
+  distribution. A candidate is plausible when it is value-consistent (as above, on enough
+  outputs) and its name tokens overlap the column's, or L4 listed it as an alternative, or the
+  chosen path's own name does not overlap the column's (an opaque name earns no free pass).
+  None plausible is `none`, one source `one`, more `several`. Not assessed, with every
+  executed candidate kept, when the search cannot be complete: no domain, an exploded
+  element whose fields come from a pre-transform, more than `competitor_search_max` to run, a
+  candidate that could not be executed, a candidate tied to the column with too few outputs to
+  judge, or more than `competitor_cap` value-consistent ones.
 - **proposer**: L4's coarse confidence; not assessed when it gave none.
 - **verifier**: the L5 verdict; not assessed when the call failed or skipped the mapping.
 
-The verifier sees `l5_pairs_per_mapping` seeded before-and-after pairs per mapping: up to
-`l5_max_failure_pairs` failed rows, up to `l5_max_edge_pairs` edge-case rows, the rest drawn
-by frequency; never the proposer's rationale.
+The verifier sees at most `l5_pairs_per_mapping` seeded before-and-after pairs per mapping:
+up to `l5_max_failure_pairs` failed values, up to `l5_max_edge_pairs` edge-case values, the
+rest from a draw weighted by count over every value group of the sample (bounded and
+deterministic for the seed; rare values can be drawn); never the proposer's rationale.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ import json
 import os
 import random
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -41,7 +48,7 @@ from pathlib import Path
 from typing import Any
 
 from dma.config import Scoring
-from dma.profile.models import PathProfile, SampleProfile
+from dma.profile.models import SampleProfile
 from dma.spec.contract import ContractPath, ContractTypes
 from dma.spec.evidence import (
     Candidate,
@@ -52,6 +59,7 @@ from dma.spec.evidence import (
     Signals,
     SignalState,
     Verification,
+    check_shares,
 )
 from dma.spec.models import Column, Entity, ExplodeRowSource, Mapping, MigrationSpec
 from dma.spec.operators import (
@@ -61,7 +69,6 @@ from dma.spec.operators import (
     SplitToArray,
     ToBoolean,
     chain_type,
-    compile_pattern,
 )
 from dma.spec.paths import ELEMENT, EXPLODED, SpecPath, from_record_root
 
@@ -246,11 +253,24 @@ def _readable_leaves(
     return out
 
 
-def _reach(kind: str, target: str, chosen: Sequence[OperatorCall]) -> list[OperatorCall] | None:
-    """The chain of at most one registry operator that turns a `kind` value into `target`,
-    or None. A timestamp or array step reuses the chosen mapping's formats or delimiter."""
+SEARCH_OPERATORS = ("identity", "cast", "to_boolean", "parse_timestamp", "split_to_array")
+"""The candidate search space: every contract leaf the entity's rows can read, through each
+registry conversion to the column type that needs no invented argument. A cast takes the
+column type; `to_boolean` its default vocabulary; `parse_timestamp` the chosen mapping's
+formats, else `DEFAULT_TIMESTAMP_FORMATS`; `split_to_array` the chosen delimiter, else `,`.
+Operators whose arguments would have to be made up (`null_if`, `get_field`, `map_values`,
+`regex_extract`, `parse_embedded`), cleaning that keeps the same values (`trim`) and
+multi-input operators are outside it. L4's alternatives that spec validity accepts are run
+too, with their own chains."""
+OUTSIDE_SEARCH = "null_if, get_field, map_values, regex_extract, parse_embedded"
+
+
+def conversions(kind: str, target: str, chosen: Sequence[OperatorCall]) -> list[list[OperatorCall]]:
+    """Every chain of at most one search operator that turns a `kind` value into `target`,
+    each a separate candidate (a cast and `to_boolean` read the same strings differently)."""
     options: list[list[OperatorCall]] = [[]]
-    options.append([Cast(op="cast", to=target)])
+    if kind != target:
+        options.append([Cast(op="cast", to=target)])
     if target == "boolean":
         options.append([ToBoolean(op="to_boolean")])
     if target == "timestamp":
@@ -261,76 +281,27 @@ def _reach(kind: str, target: str, chosen: Sequence[OperatorCall]) -> list[Opera
     if target == "array<string>":
         delimiter = next((c.delimiter for c in chosen if isinstance(c, SplitToArray)), ",")
         options.append([SplitToArray(op="split_to_array", delimiter=delimiter)])
+    found = []
     for calls in options:
         output, findings = chain_type(kind, calls)
         if output == target and not findings:
-            return calls
-    return None
+            found.append(calls)
+    return found
 
 
-def _prefiltered(column: Column, stats: PathProfile | None, calls: Sequence[OperatorCall]) -> bool:
-    """Whether the profile shows the candidate's values cannot fit the column's domain:
-    none of its most frequent values fits a declared range, accepted values or pattern. Raw
-    values stand for outputs only as they are: through a cast, only the range is judged (a
-    number parses the same either way); through any other operator nothing is. A candidate
-    the profile says nothing about is kept."""
-    domain = column.domain
-    if stats is None or domain is None:
-        return False
-    if calls and not (len(calls) == 1 and isinstance(calls[0], Cast)):
-        return False
-    as_is = not calls
-    if stats.count - stats.null_count == 0:
-        return True
-    top = [v.value for v in stats.top_values if v.value is not None]
-    if not top:
-        return False
-    if "range" in domain.facets():
-        numbers = [n for n in (_number(v) for v in top) if n is not None]
-        low = domain.min if domain.min is not None else float("-inf")
-        high = domain.max if domain.max is not None else float("inf")
-        if not any(low <= n <= high for n in numbers):
-            return True
-    if as_is and domain.accepted_values:
-        accepted = set(domain.accepted_values)
-        if not any(_printed(v) in accepted for v in top):
-            return True
-    if as_is and domain.pattern is not None:
-        try:
-            pattern = compile_pattern(f"^(?:{domain.pattern})$")
-        except re.error:
-            return False
-        if not any(pattern.match(_printed(v)) for v in top):
-            return True
-    return False
-
-
-def _number(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        return float(str(value).strip())
-    except ValueError:
-        return None
-
-
-def _printed(value: Any) -> str:
-    """A value written the way Spark casts it to a string (`true`, not `True`)."""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return value if isinstance(value, str) else json.dumps(value)
+def _calls(calls: Sequence[OperatorCall]) -> list[dict[str, Any]]:
+    return [c.model_dump(mode="json") for c in calls]
 
 
 def candidates(
     spec: MigrationSpec,
     mapping: Mapping,
     fields: Sequence[ContractPath],
-    profile: SampleProfile,
     scoring: Scoring,
 ) -> tuple[list[dict[str, Any]], str | None]:
-    """The competing candidates to execute (`{"path", "transform"}`), or why the search is
-    not assessed (no domain, an exploded element the contract does not describe, or more
-    survivors than `competitor_cap`)."""
+    """The competing candidates to execute (`{"source_paths", "transform", "origin"}`), or
+    why the search cannot be complete: no domain to judge by, an exploded element whose
+    fields the contract does not describe, or more than `competitor_search_max` to run."""
     entity, column = entity_and_column(spec, mapping)
     if column.domain is None or not column.domain.facets():
         return [], "the design declared no expected domain to judge candidates by"
@@ -341,25 +312,62 @@ def candidates(
             "so the search cannot cover their fields"
         )
     types = ContractTypes(fields)
-    stats = {p.path: p for p in profile.paths}
-    chosen = set(mapping.source_paths)
+    chosen = (tuple(mapping.source_paths), tuple(mapping.transform))
     found: list[dict[str, Any]] = []
-    for path, root in _readable_leaves(entity, fields):
-        if path in chosen:
-            continue
+    for path, _ in _readable_leaves(entity, fields):
         kind, problem = types.path_type(path, entity)
-        if problem is not None:
+        if problem is not None or kind is None:
             continue
-        calls = _reach(kind, column.type, mapping.transform)
-        if calls is None or _prefiltered(column, stats.get(str(root)), calls):
+        for calls in conversions(kind, column.type, mapping.transform):
+            if ((path,), tuple(calls)) == chosen:
+                continue
+            found.append(
+                {"source_paths": [str(path)], "transform": _calls(calls), "origin": "search"}
+            )
+    for alt in mapping.alternatives:
+        if not alt.source_paths or (tuple(alt.source_paths), tuple(alt.transform)) == chosen:
             continue
-        found.append({"path": str(path), "transform": [c.model_dump(mode="json") for c in calls]})
-    if len(found) > scoring.competitor_cap:
+        kinds = [types.path_type(p, entity) for p in alt.source_paths]
+        if any(problem is not None or kind is None for kind, problem in kinds):
+            continue
+        output, findings = chain_type([k for k, _ in kinds if k is not None], alt.transform)
+        if output != column.type or findings:
+            continue
+        found.append(
+            {
+                "source_paths": [str(p) for p in alt.source_paths],
+                "transform": _calls(alt.transform),
+                "origin": "alternative",
+            }
+        )
+    if len(found) > scoring.competitor_search_max:
         return [], (
-            f"{len(found)} candidates survive the profile pre-filter, more than the cap of "
-            f"{scoring.competitor_cap}"
+            f"{len(found)} candidates to run, more than competitor_search_max "
+            f"({scoring.competitor_search_max})"
         )
     return found, None
+
+
+def _candidate(m: dict[str, Any]) -> Candidate:
+    """One executed (or failed) candidate as the evidence keeps it, before it is judged."""
+    paths = tuple(SpecPath.parse(p) for p in m["source_paths"])
+    transform = tuple(m.get("transform", ()))
+    origin = m.get("origin", "search")
+    if "error" in m:
+        return Candidate(
+            source_paths=paths, transform=transform, origin=origin, error=m["error"],
+            why=f"not executed: {m['error']}",
+        )  # fmt: skip
+    try:
+        return Candidate(
+            source_paths=paths, transform=transform, origin=origin, outputs=m["outputs"],
+            facets=m.get("facets", {}), why="",
+        )  # fmt: skip
+    except (KeyError, ValueError) as exc:
+        return Candidate(
+            source_paths=paths, transform=transform, origin=origin,
+            error=f"invalid measurement: {exc}", why="not executed: invalid measurement",
+        )  # fmt: skip
 
 
 def competitors_signal(
@@ -370,58 +378,81 @@ def competitors_signal(
     scoring: Scoring,
     why: str | None = None,
 ) -> tuple[Signal, tuple[Candidate, ...]]:
-    """The signal from the executed candidates, and each one as the evidence keeps it."""
+    """The signal from the executed candidates, and every candidate as the evidence keeps
+    it, executed or not, judged or not.
+
+    A candidate is plausible when it is value-consistent and something ties it to the
+    column: its name overlaps the column's, L4 listed it as an alternative, or the chosen
+    path's own name does not overlap the column's. Plausible candidates are counted by their
+    source paths, so one leaf through two conversions is one competitor. Not assessed when
+    the search was incomplete (`why`), a candidate could not be executed, a candidate tied to
+    the column has too few outputs to judge, or more than `competitor_cap` are
+    value-consistent (the domain does not tell sources apart)."""
     if why is not None:
         return _missing(why), ()
-    failed = [m["path"] for m in measured if "error" in m]
-    if failed:
-        return _missing(f"candidates not executed: {', '.join(failed)}"), ()
-    sparse = [m["path"] for m in measured if m["outputs"] < scoring.signature_min_outputs]
-    if sparse:
-        return _missing(
-            f"too few outputs to judge (under {scoring.signature_min_outputs}): {', '.join(sparse)}"
-        ), ()
     declared = column.domain.facets() if column.domain is not None else ()
     target = _column_tokens(entity, column)
     opaque = not any(_path_tokens(p) & target for p in mapping.source_paths)
-    listed = {p for alt in mapping.alternatives for p in alt.source_paths}
+    listed = {tuple(alt.source_paths) for alt in mapping.alternatives}
     kept: list[Candidate] = []
+    unjudged: list[str] = []
     for m in measured:
-        path = SpecPath.parse(m["path"])
-        fits = consistent(m["facets"], declared, m["outputs"], scoring)
+        base = _candidate(m)
+        if base.error is not None:
+            kept.append(base)
+            continue
+        assert base.outputs is not None
         reasons = []
-        if _path_tokens(path) & target:
+        if any(_path_tokens(p) & target for p in base.source_paths):
             reasons.append("its name overlaps the column's")
-        if path in listed:
+        if base.origin == "alternative" or base.source_paths in listed:
             reasons.append("L4 listed it as an alternative")
         if opaque:
             reasons.append("the chosen path's name does not overlap the column's")
+        fits = consistent(base.facets, declared, base.outputs, scoring)
+        enough = base.outputs >= scoring.signature_min_outputs
         plausible = fits and bool(reasons)
         if plausible:
-            why_text = "value-consistent, and " + "; ".join(reasons)
+            text = "value-consistent, and " + "; ".join(reasons)
+        elif not enough:
+            text = f"{base.outputs:,} outputs, too few to judge"
+            if reasons:
+                unjudged.append(_paths_text(base))
         elif not fits:
-            why_text = f"not value-consistent on {m['outputs']:,} outputs"
+            text = f"not value-consistent on {base.outputs:,} outputs"
         else:
-            why_text = "value-consistent, but nothing ties it to the column"
+            text = "value-consistent, but nothing ties it to the column"
         kept.append(
-            Candidate(
-                path=path,
-                transform=tuple(m.get("transform", ())),
-                outputs=m["outputs"],
-                consistent=fits,
-                plausible=plausible,
-                why=why_text,
-            )
+            base.model_copy(update={"consistent": fits, "plausible": plausible, "why": text})
         )
-    plausible = [c for c in kept if c.plausible]
+    kept_t = tuple(kept)
+    failed = [_paths_text(c) for c in kept if c.error is not None]
+    if failed:
+        return _missing(f"candidates not executed: {', '.join(failed)}"), kept_t
+    if unjudged:
+        return _missing(
+            f"too few outputs to judge (under {scoring.signature_min_outputs}) for candidates "
+            f"tied to the column: {', '.join(unjudged)}"
+        ), kept_t
+    fitting = [c for c in kept if c.consistent]
+    if len(fitting) > scoring.competitor_cap:
+        return _missing(
+            f"{len(fitting)} value-consistent candidates, more than the cap of "
+            f"{scoring.competitor_cap}: the domain does not tell sources apart"
+        ), kept_t
+    plausible = list(dict.fromkeys(c.source_paths for c in kept if c.plausible))
+    names = ", ".join(", ".join(str(p) for p in paths) for paths in plausible)
     points = scoring.points.competitors
-    names = ", ".join(str(c.path) for c in plausible)
     if not plausible:
         signal = Signal(
             state="positive",
             level="none",
             points=points.none,
-            detail=f"no plausible competitor among {len(kept)} executed",
+            detail=(
+                f"no plausible competitor among {len(kept)} executed (contract leaves through "
+                f"argument-free conversions, and L4's alternatives; {OUTSIDE_SEARCH} not "
+                "searched)"
+            ),
         )
     elif len(plausible) == 1:
         signal = Signal(
@@ -434,7 +465,12 @@ def competitors_signal(
             points=points.several,
             detail=f"{len(plausible)} plausible: {names}",
         )
-    return signal, tuple(kept)
+    return signal, kept_t
+
+
+def _paths_text(candidate: Candidate) -> str:
+    chain = " | ".join(c.op for c in candidate.transform) or "identity"
+    return f"{', '.join(str(p) for p in candidate.source_paths)} ({chain})"
 
 
 # --- the verifier's pairs -------------------------------------------------------------------
@@ -443,34 +479,44 @@ def competitors_signal(
 def select_pairs(
     groups: Sequence[dict[str, Any]], scoring: Scoring, seed: str
 ) -> tuple[SamplePair, ...]:
-    """The before-and-after pairs L5 sees: failures first (most frequent first), then edge
-    rows, then values drawn by frequency, `l5_pairs_per_mapping` in all. A value seen both in
-    the design sample and as an edge case is one pair, counted once with both counts."""
-    merged: dict[str, dict[str, Any]] = {}
+    """The before-and-after pairs L5 sees, `l5_pairs_per_mapping` at most in all: up to
+    `l5_max_failure_pairs` failed values (most frequent first), up to `l5_max_edge_pairs`
+    edge-case values (a seeded choice), then the job's frequency-weighted draw over every
+    value group, in draw order. A value seen both in the design sample and as an edge case
+    is one pair, counted once with both counts."""
+    total = scoring.l5_pairs_per_mapping
+    distinct: dict[str, dict[str, Any]] = {}
+    sampled_rank: dict[str, int] = {}
     for g in groups:
+        ident = json.dumps([g["input"], g["output"], g["failed"], g["edge"]], sort_keys=True)
+        distinct.setdefault(ident, g)
+        key = json.dumps([g["input"], g["output"], g["failed"]], sort_keys=True)
+        if g.get("pool") == "sampled":
+            sampled_rank[key] = min(sampled_rank.get(key, g.get("rank", 0)), g.get("rank", 0))
+    merged: dict[str, dict[str, Any]] = {}
+    for g in distinct.values():
         key = json.dumps([g["input"], g["output"], g["failed"]], sort_keys=True)
         if key in merged:
             merged[key]["count"] += g["count"]
             merged[key]["edge"] = merged[key]["edge"] or g["edge"]
         else:
-            merged[key] = {**g}
-    pool = sorted(merged.items(), key=lambda kv: (-kv[1]["count"], kv[0]))
+            merged[key] = {k: g[k] for k in ("input", "output", "failed", "edge", "count")}
+    by_count = sorted(merged.items(), key=lambda kv: (-kv[1]["count"], kv[0]))
     rng = random.Random(seed)
     chosen: list[tuple[str, str]] = []
-    failures = [k for k, g in pool if g["failed"]][: scoring.l5_max_failure_pairs]
-    chosen += [(k, "failure") for k in failures]
-    edges = [k for k, g in pool if g["edge"] and not g["failed"]]
-    if len(edges) > scoring.l5_max_edge_pairs:
-        edges = sorted(rng.sample(edges, scoring.l5_max_edge_pairs), key=edges.index)
+    failures = [k for k, g in by_count if g["failed"]]
+    chosen += [(k, "failure") for k in failures[: min(scoring.l5_max_failure_pairs, total)]]
+    room = min(scoring.l5_max_edge_pairs, total - len(chosen))
+    edges = [k for k, g in by_count if g["edge"] and not g["failed"]]
+    if len(edges) > room:
+        edges = sorted(rng.sample(edges, room), key=edges.index)
     chosen += [(k, "edge") for k in edges]
     taken = {k for k, _ in chosen}
-    rest = [(k, g["count"]) for k, g in pool if k not in taken and not g["failed"]]
-    want = max(0, scoring.l5_pairs_per_mapping - len(chosen))
-    drawn: list[str] = []
-    while rest and len(drawn) < want:
-        n = rng.choices(range(len(rest)), weights=[c for _, c in rest])[0]
-        drawn.append(rest.pop(n)[0])
-    chosen += [(k, "frequent") for k in sorted(drawn, key=lambda k: -merged[k]["count"])]
+    drawn = sorted(
+        (k for k in sampled_rank if k not in taken and not merged[k]["failed"]),
+        key=lambda k: (sampled_rank[k], k),
+    )
+    chosen += [(k, "frequent") for k in drawn[: max(0, total - len(chosen))]]
     return tuple(
         SamplePair(
             input=tuple(merged[k]["input"]),
@@ -489,6 +535,36 @@ class SampleExecuteFailed(Exception):
     """The mapping sample_execute subprocess failed."""
 
 
+SAMPLE_EXECUTE_TIMEOUT_SECONDS = 30 * 60
+"""A mapping sample execution that hangs fails instead of holding the mapping job."""
+
+
+def run_bounded(command: list[str], env: dict[str, str], timeout: float) -> tuple[int, str]:
+    """Run `command` in its own process group; its exit code and stderr. Past `timeout`
+    seconds the whole group (the Spark JVM with it) is killed and SampleExecuteFailed
+    raised."""
+    proc = subprocess.Popen(
+        command,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        _, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+        proc.communicate()
+        raise SampleExecuteFailed(
+            f"mapping sample execution timed out after {timeout:g}s and was stopped"
+        ) from None
+    return proc.returncode, err
+
+
 def run_sample_execute(
     raws: list[str],
     edge_positions: Sequence[int],
@@ -496,9 +572,12 @@ def run_sample_execute(
     spec: MigrationSpec,
     requests: Sequence[dict[str, Any]],
     scoring: Scoring,
+    *,
+    timeout: float = SAMPLE_EXECUTE_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """`python -m dma.jobs.sample_execute mappings` on `raws`; its measurements by mapping
-    id. `requests` are `{"mapping_id", "candidates"}`."""
+    id. `requests` are `{"mapping_id", "candidates", "seed"}`. The job runs in its own process
+    group, so a timeout stops the Spark JVM with it."""
     with tempfile.TemporaryDirectory(prefix="dma-sample-execute-") as tmp:
         folder = Path(tmp)
         sample = folder / "sample.jsonl"
@@ -514,16 +593,20 @@ def run_sample_execute(
                 "low_top_share": scoring.cardinality_low_top_share,
                 "high_distinct_share": scoring.cardinality_high_distinct_share,
             },
+            "screening": {
+                "consistent_min": scoring.signature_consistent_min,
+                "min_outputs": scoring.signature_min_outputs,
+            },
         }
         (folder / "input.json").write_text(json.dumps(request), encoding="utf-8")
         out = folder / "measurements.json"
         command = [sys.executable, "-m", "dma.jobs.sample_execute", "mappings"]
         command += ["--input", str(folder / "input.json"), "--out", str(out)]
         env = {**os.environ, "PYSPARK_PYTHON": sys.executable}
-        proc = subprocess.run(command, env=env, capture_output=True, text=True)
-        if proc.returncode != 0 or not out.is_file():
+        returncode, err = run_bounded(command, env, timeout)
+        if returncode != 0 or not out.is_file():
             raise SampleExecuteFailed(
-                f"mapping sample execution failed (exit {proc.returncode}):\n" + proc.stderr[-2000:]
+                f"mapping sample execution failed (exit {returncode}):\n" + err[-2000:]
             )
         return json.loads(out.read_text(encoding="utf-8"))
 
@@ -563,8 +646,12 @@ def mapping_evidence(
         not_run = f"Spark could not run the mapping: {measured['error']}"
         measured = None
     if measured is not None:
-        stats = sample_stats(measured)
-        facets = measured["facets"]
+        try:
+            stats = sample_stats(measured)
+            facets = check_shares(dict(measured["facets"]))
+        except (KeyError, TypeError, ValueError) as exc:
+            not_run = f"the measurement is not consistent: {exc}"
+            stats, facets, measured = None, {}, None
     if measured is None:
         signature = _missing(f"sample execution did not run: {not_run}")
         competitors, kept = _missing(f"sample execution did not run: {not_run}"), ()

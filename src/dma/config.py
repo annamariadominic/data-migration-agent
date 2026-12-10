@@ -6,14 +6,16 @@ key in `dma.yaml` is refused: API keys live only in `.env`.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 import yaml
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, PositiveInt, SecretStr
+from pydantic import BaseModel, ConfigDict, PositiveInt, SecretStr, model_validator
 
 from dma.runtime.io import TableFormat
 
@@ -95,6 +97,9 @@ class Scoring(_Strict):
     signature_consistent_min: float
     signature_contradicts_below: float
     competitor_cap: int
+    """Not assessed when more candidates than this are value-consistent."""
+    competitor_search_max: int = 300
+    """Not assessed when the search space holds more candidates than this to run."""
     cardinality_low_top_values: int = 50
     cardinality_low_top_share: float = 0.1
     """`low` cardinality: the share of outputs covered by the most frequent values, at most
@@ -107,6 +112,23 @@ class Scoring(_Strict):
     l5_pairs_per_mapping: int
     l5_max_failure_pairs: int
     l5_max_edge_pairs: int
+
+    def fingerprint(self) -> str:
+        """SHA-256 of the policy's canonical JSON: which scoring a spec's evidence used."""
+        canonical = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    @model_validator(mode="after")
+    def _pair_budget(self) -> Self:
+        if self.l5_pairs_per_mapping < 1:
+            raise ValueError("l5_pairs_per_mapping must be at least 1")
+        if self.l5_max_failure_pairs < 0 or self.l5_max_edge_pairs < 0:
+            raise ValueError("l5_max_failure_pairs and l5_max_edge_pairs cannot be negative")
+        if self.l5_max_failure_pairs + self.l5_max_edge_pairs > self.l5_pairs_per_mapping:
+            raise ValueError(
+                "l5_max_failure_pairs + l5_max_edge_pairs must not exceed l5_pairs_per_mapping"
+            )
+        return self
 
 
 class DesignChecks(_Strict):

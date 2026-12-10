@@ -4,6 +4,8 @@ Thresholds and points come from `dma.yaml`'s `scoring` section (starting priors)
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from design_helpers import FIELDS
 
@@ -175,53 +177,83 @@ def _profile(*paths):
     )
 
 
-def test_candidates_are_leaves_one_registry_operator_from_the_column_type(scoring):
+def _paths(found):
+    return {(tuple(c["source_paths"]), json.dumps(c["transform"])) for c in found}
+
+
+def test_the_search_covers_every_readable_leaf_and_argument_free_conversion(scoring):
     spec = _spec()
-    found, why = evidence.candidates(spec, spec.mappings[0], FIELDS, _profile(), scoring)
+    found, why = evidence.candidates(spec, spec.mappings[0], FIELDS, scoring)
     assert why is None
-    by_path = {c["path"]: c["transform"] for c in found}
+    by_path = {c["source_paths"][0]: c["transform"] for c in found}
     assert "@elem.qty" not in by_path  # the chosen path itself
     assert by_path["order_id"] == [{"op": "cast", "to": "bigint"}]
     assert by_path["@elem.sku"] == [{"op": "cast", "to": "bigint"}]
     assert "items[].qty" not in by_path and "customer" not in by_path  # unreadable, container
+    assert "customer.tier" not in by_path  # all null in the contract
+    assert all(c["origin"] == "search" for c in found)
 
 
-def test_the_profile_prefilters_candidates_whose_values_cannot_fit(scoring):
+def test_no_candidate_is_dropped_on_its_top_values(scoring):
+    """The old pre-filter dropped `order_id` because its top values were not numbers; a
+    distribution's top values say nothing about the rest, so every reachable leaf runs."""
     spec = _spec()
-    profile = _profile(
-        ("order_id", "string", ["o1", "o2"]),  # no number in range
-        ("tags", "string", ["5", "x"]),
-    )
-    found, _ = evidence.candidates(spec, spec.mappings[0], FIELDS, profile, scoring)
-    paths = {c["path"] for c in found}
-    assert "order_id" not in paths and "tags" in paths
-    assert "customer.tier" not in paths  # all null in the contract
+    found, _ = evidence.candidates(spec, spec.mappings[0], FIELDS, scoring)
+    assert "order_id" in {c["source_paths"][0] for c in found}
 
 
-def test_the_prefilter_never_judges_raw_values_a_transform_would_change(scoring):
+def test_every_materially_different_conversion_is_its_own_candidate(scoring):
     flags = {"min": None, "max": None, "accepted_values": ["true", "false"], "pattern": None}
     spec = _spec(entity="order", column="meta_flag", path="`Meta`", domain=flags)
-    profile = _profile(("tags", "string", ["Y", "N"]))  # to_boolean or a cast reads these
-    found, why = evidence.candidates(spec, spec.mappings[0], FIELDS, profile, scoring)
-    assert why is None and "tags" in {c["path"] for c in found}
+    found, _ = evidence.candidates(spec, spec.mappings[0], FIELDS, scoring)
+    tags = [c["transform"] for c in found if c["source_paths"] == ["tags"]]
+    assert [{"op": "cast", "to": "boolean"}] in tags
+    assert [{"op": "to_boolean", "true_values": None, "false_values": None}] in tags
+
+
+def test_valid_l4_alternatives_run_with_their_own_chains(scoring):
+    spec = _spec(alternatives=["order_id"])
+    data = spec.model_dump(mode="json")
+    data["mappings"][0]["alternatives"] = [
+        {
+            "source_paths": ["order_id"],
+            "transform": [{"op": "trim"}, {"op": "cast", "to": "bigint"}],
+        },
+        {"source_paths": ["order_id"], "transform": []},  # a string is not a bigint: invalid
+    ]
+    spec = MigrationSpec.model_validate(data)
+    found, _ = evidence.candidates(spec, spec.mappings[0], FIELDS, scoring)
+    alternatives = [c for c in found if c["origin"] == "alternative"]
+    assert [c["transform"] for c in alternatives] == [
+        [{"op": "trim"}, {"op": "cast", "to": "bigint"}]
+    ]
 
 
 def test_competitors_are_not_assessed_for_an_element_a_pre_transform_gives(scoring):
     tags = {"min": None, "max": None, "accepted_values": None, "pattern": "[a-z]+"}
     spec = _spec(entity="order_tag", column="tag", path="@elem", domain=tags)
-    found, why = evidence.candidates(spec, spec.mappings[0], FIELDS, _profile(), scoring)
+    found, why = evidence.candidates(spec, spec.mappings[0], FIELDS, scoring)
     assert found == [] and why is not None and "pre-transform" in why
 
 
-def test_more_candidates_than_the_cap_are_not_assessed(scoring):
+def test_a_search_larger_than_its_bound_is_not_assessed(scoring):
     spec = _spec()
-    capped = scoring.model_copy(update={"competitor_cap": 2})
-    found, why = evidence.candidates(spec, spec.mappings[0], FIELDS, _profile(), capped)
-    assert found == [] and why is not None and "cap of 2" in why
+    bounded = scoring.model_copy(update={"competitor_search_max": 2})
+    found, why = evidence.candidates(spec, spec.mappings[0], FIELDS, bounded)
+    assert found == [] and why is not None and "competitor_search_max (2)" in why
 
 
 def _measured(*candidates):
-    return [{"path": p, "outputs": n, "facets": {"range": share}} for p, n, share in candidates]
+    return [
+        {
+            "source_paths": [p],
+            "transform": [],
+            "origin": "search",
+            "outputs": n,
+            "facets": {"range": share},
+        }
+        for p, n, share in candidates
+    ]
 
 
 def test_value_consistent_candidates_whose_names_overlap_are_plausible(scoring):
@@ -235,7 +267,20 @@ def test_value_consistent_candidates_whose_names_overlap_are_plausible(scoring):
         scoring,
     )
     assert [(c.path.segments[-1], c.plausible) for c in kept] == [("qty", True), ("tags", False)]
+    assert kept[0].facets == {"range": 1.0} and kept[0].outputs == 50
     assert (signal.level, signal.points) == ("one", 5)
+
+
+def test_one_leaf_through_two_conversions_is_one_competitor(scoring):
+    spec = _spec(path="`Meta`")
+    column = spec.design.entities[1].columns[2]
+    twice = _measured(("tags", 40, 1.0), ("tags", 40, 1.0))
+    twice[1]["transform"] = [{"op": "cast", "to": "bigint"}]
+    signal, kept = evidence.competitors_signal(
+        spec.mappings[0], spec.design.entities[1], column, twice, scoring
+    )
+    assert [c.plausible for c in kept] == [True, True]
+    assert signal.level == "one"
 
 
 def test_a_named_chosen_path_admits_only_overlapping_or_listed_competitors(scoring):
@@ -255,6 +300,7 @@ def test_a_named_chosen_path_admits_only_overlapping_or_listed_competitors(scori
         spec.mappings[0], spec.design.entities[1], column, [], scoring
     )
     assert (none.state, none.level, none.points) == ("positive", "none", 15)
+    assert "not searched" in none.detail  # the search space is stated
 
 
 def test_several_plausible_competitors_earn_nothing(scoring):
@@ -270,17 +316,36 @@ def test_several_plausible_competitors_earn_nothing(scoring):
     assert (signal.state, signal.level, signal.points) == ("negative", "several", 0)
 
 
-def test_competitors_are_not_assessed_when_a_candidate_did_not_run(scoring):
+def test_a_candidate_that_did_not_run_leaves_the_signal_not_assessed_but_kept(scoring):
     spec = _spec()
     column = spec.design.entities[1].columns[2]
-    measured = [*_measured(("tags", 40, 1.0)), {"path": "order_id", "error": "boom"}]
-    signal, _ = evidence.competitors_signal(
+    measured = [
+        *_measured(("tags", 40, 1.0)),
+        {"source_paths": ["order_id"], "transform": [], "error": "boom"},
+    ]
+    signal, kept = evidence.competitors_signal(
         spec.mappings[0], spec.design.entities[1], column, measured, scoring
     )
     assert signal.state == "not_assessed" and "order_id" in signal.detail
+    assert [c.error for c in kept] == [None, "boom"]  # the run one is kept, judged
+    assert kept[0].outputs == 40 and kept[0].consistent is True
 
 
-def test_competitors_are_not_assessed_when_a_candidate_gave_too_few_outputs(scoring):
+def test_a_sparse_candidate_tied_to_the_column_cannot_be_judged(scoring):
+    spec = _spec()
+    column = spec.design.entities[1].columns[2]
+    signal, kept = evidence.competitors_signal(
+        spec.mappings[0],
+        spec.design.entities[1],
+        column,
+        _measured(("tags", 40, 1.0), ("@elem.qty_old", 12, 1.0)),
+        scoring,
+    )
+    assert signal.state == "not_assessed" and "qty_old" in signal.detail
+    assert kept[1].why.startswith("12 outputs, too few")
+
+
+def test_a_sparse_candidate_nothing_ties_to_the_column_does_not_block(scoring):
     spec = _spec()
     column = spec.design.entities[1].columns[2]
     signal, _ = evidence.competitors_signal(
@@ -290,45 +355,92 @@ def test_competitors_are_not_assessed_when_a_candidate_gave_too_few_outputs(scor
         _measured(("tags", 40, 1.0), ("order_id", 12, 1.0)),
         scoring,
     )
-    assert signal.state == "not_assessed" and "order_id" in signal.detail
+    assert signal.level == "none"  # it could not be plausible whatever its values
+
+
+def test_more_value_consistent_candidates_than_the_cap_are_not_assessed(scoring):
+    spec = _spec()
+    column = spec.design.entities[1].columns[2]
+    capped = scoring.model_copy(update={"competitor_cap": 1})
+    signal, kept = evidence.competitors_signal(
+        spec.mappings[0],
+        spec.design.entities[1],
+        column,
+        _measured(("tags", 40, 1.0), ("order_id", 40, 1.0)),
+        capped,
+    )
+    assert signal.state == "not_assessed" and "cap of 1" in signal.detail
+    assert len(kept) == 2
 
 
 def test_competitors_are_not_assessed_without_a_domain_to_judge_them(scoring):
     spec = _spec(domain=None)
-    found, why = evidence.candidates(spec, spec.mappings[0], FIELDS, _profile(), scoring)
+    found, why = evidence.candidates(spec, spec.mappings[0], FIELDS, scoring)
     assert found == [] and why is not None and "expected domain" in why
 
 
 # --- the verifier's pairs -------------------------------------------------------------------
 
 
-def _group(value, count=1, failed=False, edge=False):
-    return {
+def _group(value, count=1, failed=False, edge=False, rank=None):
+    group = {
         "input": [value],
         "output": None if failed else value,
         "failed": failed,
         "edge": edge,
         "count": count,
+        "pool": "failed" if failed else ("edge" if edge else "sampled"),
+        "rank": 0,
     }
+    if rank is not None:
+        group |= {"pool": "sampled", "rank": rank}
+    return group
 
 
-def test_pairs_take_failures_and_edge_rows_first_then_frequent_values(scoring):
+def test_pairs_take_failures_and_edge_rows_first_then_the_weighted_draw(scoring):
     groups = (
         [_group(f"f{n}", failed=True) for n in range(8)]
         + [_group(f"e{n}", edge=True) for n in range(8)]
-        + [_group(f"v{n}", count=n + 1) for n in range(30)]
+        + [_group(f"v{n}", count=n + 1, rank=29 - n) for n in range(30)]
     )
     pairs = evidence.select_pairs(groups, scoring, seed="42:m-001")
     kinds = [p.kind for p in pairs]
     assert len(pairs) == 20
     assert kinds.count("failure") == 5 and kinds.count("edge") == 5
-    assert kinds.count("frequent") == 10
+    assert [p.input[0] for p in pairs if p.kind == "frequent"] == [
+        f"v{n}" for n in range(29, 19, -1)
+    ]
     assert pairs == evidence.select_pairs(groups, scoring, seed="42:m-001")  # seeded
-    assert pairs != evidence.select_pairs(groups, scoring, seed="7:m-001")
+    assert pairs != evidence.select_pairs(groups, scoring, seed="7:m-001")  # edges differ
+
+
+def test_the_pair_total_holds_whatever_the_quotas(scoring):
+    tight = scoring.model_copy(
+        update={"l5_pairs_per_mapping": 4, "l5_max_failure_pairs": 3, "l5_max_edge_pairs": 1}
+    )
+    groups = [_group(f"f{n}", failed=True) for n in range(8)] + [
+        _group(f"e{n}", edge=True) for n in range(8)
+    ]
+    pairs = evidence.select_pairs(groups, tight, seed="s")
+    assert len(pairs) == 4
+
+
+def test_a_pair_budget_the_quotas_overflow_is_refused(config_path):
+    from pydantic import ValidationError
+
+    scoring = load_config(config_path, env_file=None).config.scoring
+    data = scoring.model_dump() | {"l5_pairs_per_mapping": 6}
+    with pytest.raises(ValidationError, match="must not exceed l5_pairs_per_mapping"):
+        type(scoring).model_validate(data)
 
 
 def test_pairs_merge_a_value_seen_in_the_design_sample_and_as_an_edge(scoring):
-    groups = [_group("a", count=3), _group("a", count=1, edge=True), _group("b")]
+    groups = [
+        _group("a", count=3, rank=0),
+        _group("a", count=1, edge=True),
+        _group("a", count=1, edge=True, rank=1),  # the same edge group, drawn too
+        _group("b", rank=2),
+    ]
     pairs = evidence.select_pairs(groups, scoring, seed="s")
     assert [(p.input, p.kind, p.count) for p in pairs] == [
         (("a",), "edge", 4),
@@ -348,3 +460,29 @@ def test_the_entitys_own_name_never_counts_as_overlap(scoring):
         spec.mappings[0], entity, entity.columns[2], _measured(("order_id", 40, 1.0)), scoring
     )
     assert kept[0].plausible is False and signal.level == "none"
+
+
+# --- consistency of measurements ------------------------------------------------------------
+
+
+def test_inconsistent_sample_counts_are_refused():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="more failed rows than non-null inputs"):
+        SampleStats(rows=10, non_null_inputs=2, failed=3, non_null_outputs=0, nulls_introduced=2)
+    with pytest.raises(ValidationError, match="exceed the rows"):
+        SampleStats(rows=10, non_null_inputs=8, failed=0, non_null_outputs=8, nulls_introduced=5)
+
+
+def test_an_inconsistent_measurement_leaves_the_execution_signals_not_assessed(scoring):
+    spec = _spec()
+    measured = {
+        "rows": 40, "non_null_inputs": 40, "failed": 0, "non_null_outputs": 40,
+        "nulls_introduced": 0, "facets": {"range": 1.4}, "groups": [], "candidates": [],
+    }  # fmt: skip
+    found = evidence.mapping_evidence(
+        spec, spec.mappings[0], measured=measured, not_run="", candidates_why=None,
+        verification=None, unverified="", pairs=(), scoring=scoring,
+    )  # fmt: skip
+    assert found.sample is None
+    assert "not consistent" in found.signals.transform.detail

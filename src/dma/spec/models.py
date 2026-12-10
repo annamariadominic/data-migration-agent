@@ -20,7 +20,7 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, JsonValue, model_validator
 
 from dma.spec.base import StrictModel
-from dma.spec.evidence import Evidence
+from dma.spec.evidence import Evidence, EvidenceProvenance
 from dma.spec.gold import GoldTable, RejectedGold, UnansweredQuestion, validate_gold
 from dma.spec.names import ColumnRef, ColumnType, MappingId, Name, RuleId, TableOrColumnRef
 from dma.spec.operators import _NUMERIC, OperatorCall, compile_pattern
@@ -292,6 +292,8 @@ class MigrationSpec(StrictModel):
     rules: tuple[QualityRule, ...] = ()
     source_dispositions: tuple[SourceDisposition, ...] = ()
     change_log: tuple[ChangeLogEntry, ...] = ()
+    evidence_provenance: EvidenceProvenance | None = None
+    """What the mappings' evidence was gathered from (agent specs); None otherwise."""
 
     @model_validator(mode="after")
     def _ids_are_unique(self) -> Self:
