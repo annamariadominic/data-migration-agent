@@ -151,7 +151,168 @@ def test_types_count_values_the_column_type_refuses(counts):
     assert types["thing_id"]["contradicted"] == 0
 
 
-def test_a_key_without_hints_is_not_assessed(counts):
+def test_a_column_without_hints_has_no_type_check(counts):
     orphan = counts["entities"]["orphan"]
     assert orphan["primary_key"] == {"complete_rows": 3, "distinct_keys": 3}
     assert [t["column"] for t in orphan["types"]] == ["n"]  # `derived` has no hint
+
+
+def test_a_split_pre_transform_never_fails(counts):
+    assert counts["entities"]["tag"]["row_source"] == {"inputs": 3, "failed": 0}
+    assert "row_source" not in counts["entities"]["item"]  # no pre-transform
+
+
+# --- Keys and types the raw values cannot settle -----------------------------------------------
+
+EDGE_RECORDS = [
+    {"a": "1", "b": "x", "when": 20260101, "emb": '["p", "q"]', "pair": {"x": "1", "y": "2"}},
+    {"a": "2", "b": "y", "when": 20260102, "emb": "[oops", "pair": {"x": "3", "y": "4"}},
+    {"a": "3", "b": "z", "when": 20260103, "emb": None, "pair": {"x": "5", "y": "6"}},
+]
+
+
+def _field(name, type_):
+    return {"name": name, "type": type_, "nullable": True, "metadata": {}}
+
+
+EDGE_SCHEMA = {
+    "type": "struct",
+    "fields": [
+        _field("a", "string"),
+        _field("b", "string"),
+        _field("when", "long"),
+        _field("emb", "string"),
+        _field(
+            "pair",
+            {"type": "struct", "fields": [_field("x", "string"), _field("y", "string")]},
+        ),
+    ],
+}
+
+
+def _root(name, pk, columns, fks=()):
+    return {
+        "name": name,
+        "row_source": {"kind": "root"},
+        "grain": f"one per {name}",
+        "primary_key": pk,
+        "foreign_keys": list(fks),
+        "columns": columns,
+    }
+
+
+EDGE_DESIGN = TargetDesign.model_validate(
+    {
+        "design_version": 1,
+        "entities": [
+            _root(
+                "pair", ["x", "y"], [col("x", "string", ["pair.x"]), col("y", "string", ["pair.y"])]
+            ),
+            _root(
+                "pair_ref",
+                ["a"],
+                [
+                    col("a", "string", ["a"]),
+                    col("ref_y", "string", ["pair.y"]),
+                    col("ref_x", "string", ["pair.x"]),
+                ],
+                # a composite key referenced in the reverse of the parent's key order
+                fks=[
+                    {
+                        "name": "fk_reversed",
+                        "columns": ["ref_y", "ref_x"],
+                        "ref_entity": "pair",
+                        "ref_columns": ["y", "x"],
+                    }
+                ],
+            ),
+            _root("unhinted", ["k"], [col("k", "string", []), col("a", "string", ["a"])]),
+            _root("multi", ["k"], [col("k", "string", ["a", "b"])]),
+            _root("embedded_key", ["k"], [col("k", "string", ["emb"])]),
+            _root(
+                "dated",
+                ["d"],
+                [col("d", "date", ["when"]), col("words", "array<string>", ["b"])],
+                fks=[
+                    {
+                        "name": "fk_dated_unhinted",
+                        "columns": ["d"],
+                        "ref_entity": "unhinted",
+                        "ref_columns": ["k"],
+                    }
+                ],
+            ),
+            {
+                "name": "emb_item",
+                "row_source": {
+                    "kind": "explode",
+                    "path": "emb[]",
+                    "pre_transform": {
+                        "op": "parse_embedded",
+                        "format": "json",
+                        "ddl": "array<string>",
+                    },
+                },
+                "grain": "one per element",
+                "primary_key": ["a", "item"],
+                "columns": [col("a", "string", ["a"]), col("item", "string", ["@elem"])],
+            },
+        ],
+    }
+)
+
+
+@pytest.fixture(scope="module")
+def edge_counts(spark):
+    raws = [json.dumps(r) for r in EDGE_RECORDS]
+    skip = {"emb": "embedded json string: its type is checked at mapping time"}
+    return measure(spark, raws, EDGE_SCHEMA, EDGE_DESIGN, skip)
+
+
+def test_a_key_column_without_hints_is_not_assessed(edge_counts):
+    unhinted = edge_counts["entities"]["unhinted"]
+    assert unhinted["primary_key"] == {"not_assessed": "key column k has no source hint"}
+    (fk,) = edge_counts["entities"]["dated"]["foreign_keys"]
+    assert fk["not_assessed"].startswith("key column d: Spark cannot cast")
+
+
+def test_a_key_with_several_hints_is_not_read_from_the_first(edge_counts):
+    pk = edge_counts["entities"]["multi"]["primary_key"]
+    assert pk == {
+        "not_assessed": "key column k has 2 source hints (a, b); the mapping decides how they "
+        "combine"
+    }
+
+
+def test_a_key_read_from_an_embedded_string_is_not_assessed(edge_counts):
+    pk = edge_counts["entities"]["embedded_key"]["primary_key"]
+    assert pk == {
+        "not_assessed": "key column k is read from emb, embedded json string: its type is "
+        "checked at mapping time"
+    }
+
+
+def test_an_unsupported_cast_is_reported_not_crashed(edge_counts):
+    dated = edge_counts["entities"]["dated"]
+    assert dated["primary_key"] == {
+        "not_assessed": "key column d: Spark cannot cast bigint to date; the mapping must "
+        "convert it"
+    }
+    types = {t["column"]: t for t in dated["types"]}
+    assert types["d"]["not_assessed"] == (
+        "Spark cannot cast bigint to date; the mapping must convert it"
+    )
+    assert types["words"]["not_assessed"] == (
+        "Spark cannot cast string to array<string>; the mapping must convert it"
+    )
+
+
+def test_a_reversed_composite_foreign_key_compares_matching_columns(edge_counts):
+    (fk,) = edge_counts["entities"]["pair_ref"]["foreign_keys"]
+    assert fk == {"name": "fk_reversed", "child_rows": 3, "contained": 3}
+
+
+def test_records_a_pre_transform_cannot_read_are_counted_not_dropped(edge_counts):
+    item = edge_counts["entities"]["emb_item"]
+    assert item["rows"] == 2  # only the readable array gives rows
+    assert item["row_source"] == {"inputs": 2, "failed": 1}  # "[oops" is not silently lost
