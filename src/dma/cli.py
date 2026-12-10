@@ -562,7 +562,7 @@ def _echo_gold(state: DesignState) -> None:
     for table in gold.gold:
         typer.echo(f"    {table.name} [{', '.join(table.serves_questions)}]: {table.summary()}")
     for rejected in gold.rejected_gold:
-        typer.echo(f"    REJECTED {rejected.table.name}: {rejected.table.summary()}")
+        typer.echo(f"    REJECTED {rejected.name}: {rejected.summary()}")
         for finding in rejected.findings:
             typer.echo(f"      - {finding}")
     for question in gold.unanswered_questions:

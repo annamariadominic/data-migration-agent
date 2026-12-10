@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, JsonValue, model_validator
 
 from dma.spec.base import Scalar, StrictModel
 from dma.spec.names import ColumnRef, Name
@@ -97,10 +97,44 @@ def _filter_text(f: GoldFilter) -> str:
 
 
 class RejectedGold(StrictModel):
-    """A gold table dropped after failing validation; it never blocks silver."""
+    """A gold table dropped after failing validation; it never blocks silver.
 
-    table: GoldTable
+    `table` is the table as the spec would hold it, when the proposal converted into one;
+    `proposal` is the proposal as L3 wrote it, when it did not (a malformed table, a filter
+    value that is not JSON, a table past the third). One of the two is always kept, so every
+    rejected proposal stays on record with its findings."""
+
+    table: GoldTable | None = None
+    proposal: dict[str, JsonValue] | None = None
     findings: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _table_or_proposal(self) -> Self:
+        if self.table is None and self.proposal is None:
+            raise ValueError("a rejected gold table keeps its table or its proposal")
+        return self
+
+    @property
+    def name(self) -> str:
+        if self.table is not None:
+            return self.table.name
+        assert self.proposal is not None
+        return str(self.proposal.get("name") or "(unnamed)")
+
+    @property
+    def serves_questions(self) -> tuple[str, ...]:
+        if self.table is not None:
+            return self.table.serves_questions
+        assert self.proposal is not None
+        cited = self.proposal.get("serves_questions")
+        return tuple(str(q) for q in cited) if isinstance(cited, list) else ()
+
+    def summary(self) -> str:
+        """The table's one-line plan, or the proposal's source when it never converted."""
+        if self.table is not None:
+            return self.table.summary()
+        assert self.proposal is not None
+        return f"{self.proposal.get('source', '?')} (did not convert into a gold table)"
 
 
 class UnansweredQuestion(StrictModel):

@@ -268,7 +268,7 @@ def _gold(state: DesignState, migration_id: str) -> None:
         st.error(f"Rejected gold ({len(gold.rejected_gold)}): still invalid after two repairs.")
         st.dataframe(
             [
-                {"table": r.table.name, "plan": r.table.summary(), "finding": f}
+                {"table": r.name, "plan": r.summary(), "finding": f}
                 for r in gold.rejected_gold
                 for f in r.findings
             ],
