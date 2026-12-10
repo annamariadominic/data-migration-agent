@@ -136,3 +136,66 @@ def test_replaying_the_mapping_reproduces_its_evidence(designed_migration):
     first = service.map_design(mid)
     again = service.map_design(mid)
     assert [m.evidence for m in again.mappings] == [m.evidence for m in first.mappings]
+
+
+def test_evidence_records_its_provenance(designed_migration):
+    from dma.agent.verify import PROMPT
+
+    service, mid, _ = designed_migration(ANSWERS)
+    spec = service.map_design(mid)
+    checks = service.design_state(mid).checks
+    provenance = spec.evidence_provenance
+    assert provenance is not None and checks is not None
+    assert provenance.sample_sha256 == checks.provenance.sample_sha256
+    assert provenance.profile_id == checks.provenance.profile_id
+    assert provenance.max_edge_cases == checks.provenance.max_edge_cases
+    assert provenance.scoring_sha256 == service.settings.config.scoring.fingerprint()
+    assert provenance.verification_prompt == PROMPT
+    assert provenance.algorithms["sample_execute"].startswith("mappings/")
+
+
+def test_evidence_redraws_the_sample_with_the_checks_recorded_edge_cap(
+    designed_migration, monkeypatch
+):
+    from dma import profile as profiler
+
+    service, mid, _ = designed_migration(ANSWERS)  # checked with the cap of 50
+    caps = []
+    real = profiler.validation_sample
+
+    def spy(*args, **kwargs):
+        caps.append(args[5])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(profiler, "VALIDATION_EDGE_CASES", 3)
+    monkeypatch.setattr(profiler, "validation_sample", spy)
+    service.map_design(mid)
+    assert caps[-1] == 50  # the recorded cap, not today's
+
+
+def test_a_sample_that_no_longer_matches_the_checks_digest_is_not_measured(
+    designed_migration, monkeypatch
+):
+    service, mid, transport = designed_migration(ANSWERS)
+    monkeypatch.setattr(
+        "dma.service.design_validation.sample_digest", lambda raws: "0" * 64
+    )  # the batch's records changed under the frozen checks
+    spec = service.map_design(mid)
+    signals = spec.mappings[0].evidence.signals  # type: ignore[union-attr]
+    assert signals.transform.state == "not_assessed"
+    assert "is not the one the design's data checks measured" in signals.transform.detail
+    assert signals.verifier.state == "not_assessed" and transport.l5 == []
+
+
+def test_a_hung_sample_execution_is_stopped_at_its_timeout():
+    import os
+    import sys
+    import time
+
+    from dma.service import evidence
+
+    started = time.monotonic()
+    command = [sys.executable, "-c", "import time; time.sleep(60)"]
+    with pytest.raises(evidence.SampleExecuteFailed, match="timed out"):
+        evidence.run_bounded(command, dict(os.environ), timeout=0.5)
+    assert time.monotonic() - started < 10
