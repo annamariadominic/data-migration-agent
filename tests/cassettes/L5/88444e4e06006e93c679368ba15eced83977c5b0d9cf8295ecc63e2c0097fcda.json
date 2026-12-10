@@ -1,0 +1,53 @@
+{
+  "cost_usd": null,
+  "format": 1,
+  "identity": {
+    "input_artifact_ids": [
+      "196ea19bb37d6836",
+      "a2db50650cbb2c14",
+      "design:v001",
+      "sample:75d6203746e34e9ed7ff57be0de6d295b3c94369b9bdfb3506d0592a42bf1b51"
+    ],
+    "model": "gpt-6.2-sol",
+    "output": {
+      "name": "EntityVerdicts",
+      "schema_sha256": "d7d1e22ab31759264871c4056de1d72c82b48b6774caadc7a93dcf07c57c3cfd",
+      "version": 1
+    },
+    "prompt": {
+      "name": "verification",
+      "version": 2
+    },
+    "provider": "openai",
+    "rendered_prompt_sha256": "e71699493dbf291be6949b281597413d1616bfc2cc4aae4622baaf205e3e515e",
+    "settings": {
+      "max_tokens": 8000,
+      "temperature": null
+    }
+  },
+  "input_tokens": 1982,
+  "key": "88444e4e06006e93c679368ba15eced83977c5b0d9cf8295ecc63e2c0097fcda",
+  "latency_ms": 7486.831913993228,
+  "output": {
+    "verdicts": [
+      {
+        "column": "business_id",
+        "explanation": "The root business_id identifies the business for each exploded category row, and the mapping preserves it unchanged, as shown by fx_biz_0020 and fx_biz_0035. The null output reflects a null source value.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "category",
+        "explanation": "The mapping takes a single element from the split categories field and preserves the category name unchanged, as shown by Coffee & Tea, Breakfast & Brunch, and Bars.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      }
+    ]
+  },
+  "output_tokens": 178,
+  "prompt_sha256": "8e742a986360545a9556deb6b0da5a1da3f21d3a5ce8c4968413ca84a2759e76",
+  "recorded_at": "2026-12-10T20:00:05+00:00",
+  "resolved_model": "gpt-6.2-sol"
+}

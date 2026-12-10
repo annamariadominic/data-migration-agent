@@ -10,7 +10,8 @@ Mapping also gathers evidence: the real mapping sample_execute runs on the valid
 and L5 replays from `tests/cassettes/L5/`.
 
 To re-record after a prompt version bump (needs ANTHROPIC_API_KEY and OPENAI_API_KEY in .env;
-L4 and L5 run with the settings in dma.yaml, and L2 replays from its cassette):
+L2 and L4 replay from their cassettes, so only calls with no cassette go live: after a
+verifier change, L5 alone):
 
     uv run pytest -m live_llm tests/test_mapping_cassettes.py
 """
@@ -107,18 +108,20 @@ def test_l4_replays_from_the_fixture_cassette(config_path):
 
 @pytest.mark.live_llm
 def test_record_the_l4_fixture_cassette(config_path):
+    """Records what is not already a cassette: L2 and L4 replay from theirs, so a change to
+    the verifier re-records L5 alone and leaves L4's answers as they were. A new L4 answer
+    (its prompt or inputs changed) is added to the L4 folder."""
     secrets = load_config(REPO_ROOT / "dma.yaml", env_file=REPO_ROOT / ".env").secrets
     if secrets.anthropic_api_key is None or secrets.openai_api_key is None:
         pytest.skip("ANTHROPIC_API_KEY or OPENAI_API_KEY not set")
-    service = _service(config_path, "prefer_cache", secrets, [L2])
-    replayed = {p.stem for p in L2.glob("*.json")}
+    service = _service(config_path, "prefer_cache", secrets, [L2, CASSETTES])
+    replayed = {p.stem for folder in (L2, CASSETTES) for p in folder.glob("*.json")}
     mid = _designed(service)
 
     service.map_design(mid)
 
-    for folder in (CASSETTES, L5):
-        shutil.rmtree(folder, ignore_errors=True)
-        folder.mkdir(parents=True)
+    shutil.rmtree(L5, ignore_errors=True)
+    L5.mkdir(parents=True)
     for key, entry in service.workspace.llm_cache.entries():
         if key not in replayed:
             stage = L5 if entry["identity"]["prompt"]["name"] == "verification" else CASSETTES
