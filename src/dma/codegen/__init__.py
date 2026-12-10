@@ -40,8 +40,9 @@ from dma.spec.operators import REGISTRY, OperatorCall, ParseEmbedded
 from dma.spec.paths import EXPLODED, SpecPath
 from dma.spec.rules import RANGE_BOUNDS, ROW_RULES, TABLE_RULES, build_order, parents
 
-CODE_HASH_EXCLUDES = frozenset({"config.yaml", "parse_schema.json"})
-CONTRACT_SCHEMA = "contract_schema.json"  # the batch contract's Spark schema
+DRIFT_PARSE_SCHEMA = "parse_schema.json"  # a drift run's parse schema (ADR-0019)
+CODE_HASH_EXCLUDES = frozenset({"config.yaml", DRIFT_PARSE_SCHEMA})
+CONTRACT_SCHEMA = "contract_schema.json"  # the Spark schema of the contract the spec is pinned to
 SPARK_PACKAGES = ("pyspark", "delta-spark", "pyyaml")
 
 _TEMPLATES = Path(__file__).parent / "templates"
@@ -394,6 +395,8 @@ class RunConfig:
     landing: str | None  # the batch's landing folder; None makes bronze rebuild it
     sources: tuple[tuple[str, str, str], ...]  # (absolute path, manifest-relative path, sha256)
     run_dir: str
+    blocked_tables: tuple[tuple[str, str], ...] = ()  # (table, why): drift blocks them
+    parse_schema: str = CONTRACT_SCHEMA  # DRIFT_PARSE_SCHEMA on a drift run
 
     @property
     def staging(self) -> str:
@@ -411,7 +414,8 @@ def render_config(config: RunConfig) -> bytes:
         "table_format": config.table_format,
         "landing": config.landing,
         "sources": [{"path": p, "relative": r, "sha256": s} for p, r, s in config.sources],
-        "parse_schema": CONTRACT_SCHEMA,
+        "parse_schema": config.parse_schema,
+        "blocked_tables": dict(config.blocked_tables),
         "run_dir": config.run_dir,
         "staging": config.staging,
     }
