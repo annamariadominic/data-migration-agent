@@ -1,12 +1,16 @@
 """Mappings & Review: L4 maps the checked design into an agent spec, as a job the page polls;
 each spec version lists its mappings with their source paths, operator chain, confidence and
-status, blocked ones with why (T18). Reviewing them comes with the review stage."""
+status, blocked ones with why (T18). The review (T22, ADR-0017) lists the latest version's
+mappings in priority order with status, evidence score, coverage and mandatory-review reasons;
+approve, reject and approve-all-provisional are logged at once and show as pending until "Save
+review" commits them as one spec version; final approval shows its preconditions and is
+refused while any fails. The latest run's ledger summary and quarantine counts sit beside it."""
 
 from __future__ import annotations
 
 import streamlit as st
 
-from dma.service import ServiceError
+from dma.service import ReviewRefused, ServiceError
 from dma.service.agent_spec import execution_blockers
 from dma.spec.models import MigrationSpec
 from dma.ui.common import get_service, pick_migration
@@ -14,8 +18,9 @@ from dma.ui.common import get_service, pick_migration
 service = get_service()
 
 st.title("Mappings & Review")
-if flash := st.session_state.pop("mapping_flash", None):
-    st.success(flash)
+for flash_key in ("mapping_flash", "review_flash"):
+    if flash := st.session_state.pop(flash_key, None):
+        st.success(flash)
 
 migration_id = pick_migration(service, key="migration")
 if migration_id is None:
@@ -167,3 +172,169 @@ version = st.selectbox(
     format_func=lambda v: f"v{v:03d}" + (" (latest)" if v == specs[0].spec_version else ""),
 )
 _show(next(s for s in specs if s.spec_version == version))
+
+
+# --- review (T22) -----------------------------------------------------------------------------
+
+
+def _latest_run(migration_id: str) -> None:
+    runs = service.list_runs(migration_id)
+    if not runs:
+        st.caption("No run yet: the ledger and quarantine counts show after the first run.")
+        return
+    run = runs[0]
+    report = service.get_report(migration_id, run.run_id)
+    st.caption(f"Latest run {run.run_id} (spec v{run.spec_version or 0:03d}, {run.status or '-'})")
+    if report is None:
+        st.caption("It wrote no report.")
+        return
+    ledger = report.ledger
+    if ledger is not None and ledger.status == "written":
+        outcomes = ", ".join(f"{k} {v:,}" for k, v in ledger.outcomes.items())
+        st.caption(f"disposition ledger: {ledger.row_count or 0:,} rows ({outcomes})")
+    elif ledger is not None and ledger.status == "failed":
+        st.error(f"The disposition ledger could not be written: {ledger.reason}")
+    rows = [
+        {
+            "table": name,
+            "quarantined": t.quarantined or 0,
+            "reasons": ", ".join(
+                f"{k} {v:,}" for k, v in (t.quarantine.reasons if t.quarantine else {}).items()
+            ),
+        }
+        for name, t in report.tables.items()
+        if t.layer == "silver"
+    ]
+    if rows:
+        st.dataframe(rows, hide_index=True)
+
+
+def _act(action, *args, **kwargs) -> None:
+    try:
+        entry = action(migration_id, *args, **kwargs)
+    except ReviewRefused as error:
+        st.session_state["review_error"] = str(error)
+    else:
+        st.session_state["review_flash"] = (
+            f"{entry.approval_id}: {entry.action.replace('_', ' ')} "
+            f"{', '.join(entry.mapping_ids)} (pending until Save review)."
+        )
+    st.rerun()
+
+
+st.header("Review")
+try:
+    state = service.review_state(migration_id)
+except ServiceError as error:
+    st.error(str(error))
+    st.stop()
+if error := st.session_state.pop("review_error", None):
+    st.error(error)
+_latest_run(migration_id)
+
+latest, preview = state.spec, state.preview
+if latest.status == "approved":
+    st.success(f"Spec v{latest.spec_version:03d} has final approval: it can run.")
+    st.stop()
+
+by_id = {m.mapping_id: m for m in preview.mappings}
+group_label = {"blocked": "blocked", "mandatory": "mandatory review", "score": "by score"}
+st.caption(
+    f"spec v{latest.spec_version:03d} ({latest.status}), with pending actions applied. Order: "
+    "blocked, then mandatory review by criticality, then (100 - score) x impact."
+)
+
+
+def _queue_row(item) -> dict:
+    m = by_id[item.mapping_id]
+    evidence = m.evidence
+    reasons = sorted(m.mandatory_review, key=lambda r: r.condition)
+    return {
+        "mapping": m.mapping_id,
+        "target": m.target,
+        "status": m.review.status.replace("_", " "),
+        "score": None if evidence is None else evidence.score,
+        "evidence": m.coverage_text,
+        "missing": "" if evidence is None else ", ".join(evidence.missing),
+        "mandatory review": "; ".join(f"({r.condition}) {r.reason}" for r in reasons),
+        "refinement": m.refinement or "",
+        "queue": group_label[item.group],
+    }
+
+
+# LLM text (reasons, refinements) echoes source data: st.dataframe only.
+st.dataframe([_queue_row(item) for item in state.queue], hide_index=True)
+
+with st.container(border=True):
+    st.subheader("Review actions")
+    who = st.text_input("Reviewer", value="user", key="review_who")
+    ids = st.multiselect(
+        "Mappings",
+        [item.mapping_id for item in state.queue],
+        key="review_ids",
+        format_func=lambda i: f"{i} {by_id[i].target}",
+    )
+    note = st.text_input("Note (optional)", key="review_note")
+    left, middle, right = st.columns(3)
+    if left.button("Approve", key="review_approve", disabled=not ids):
+        _act(service.approve_mappings, ids, who=who, note=note or None)
+    if middle.button("Reject", key="review_reject", disabled=not ids):
+        _act(service.reject_mappings, ids, who=who, note=note or None)
+    if right.button("Approve all provisional", key="review_approve_provisional"):
+        _act(service.approve_all_provisional, who=who, note=note or None)
+
+    st.markdown("**Pending actions**")
+    if state.pending:
+        st.dataframe(
+            [
+                {
+                    "approval": e.approval_id,
+                    "action": e.action,
+                    "mappings": ", ".join(e.mapping_ids),
+                    "who": e.who,
+                    "note": e.note or "",
+                }
+                for e in state.pending
+            ],
+            hide_index=True,
+        )
+    else:
+        st.caption("None: every action so far is saved in a spec version.")
+    if st.button("Save review", key="save_review", type="primary", disabled=not state.pending):
+        try:
+            saved = service.save_review(migration_id, who=who)
+        except ReviewRefused as error:
+            st.session_state["review_error"] = str(error)
+        else:
+            ids_saved = ", ".join(saved.change_log[-1].approval_ids)
+            st.session_state["review_flash"] = (
+                f"Saved the review as spec v{saved.spec_version:03d} ({ids_saved})."
+            )
+            st.session_state.pop(spec_key, None)
+        st.rerun()
+
+with st.container(border=True):
+    st.subheader("Final approval")
+    st.caption(
+        "Only an approved spec executes. Refused while a review action is unsaved, a mapping "
+        "needs review, a key or non-nullable column has no executable mapping, or the spec "
+        "fails validation."
+    )
+    findings = state.final_approval_findings
+    if findings:
+        st.warning(f"Final approval is refused ({len(findings)} precondition(s) fail):")
+        st.dataframe([{"precondition": f} for f in findings], hide_index=True)
+    else:
+        st.info("Every precondition holds.")
+    if st.button("Approve spec", key="approve_spec", disabled=bool(findings)):
+        try:
+            approved = service.approve_spec(migration_id, who=who)
+        except ReviewRefused as error:
+            st.session_state["review_error"] = str(error)
+        else:
+            (entry,) = approved.change_log[-1].approval_ids
+            st.session_state["review_flash"] = (
+                f"Spec v{approved.spec_version:03d} approved ({entry}): it can run."
+            )
+            st.session_state.pop(spec_key, None)
+        st.rerun()
