@@ -16,8 +16,8 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, StringConstraints, model_validator
 
 from dma.spec.base import StrictModel
-from dma.spec.models import ExplodeRowSource, MigrationSpec
-from dma.spec.paths import RootPath, from_record_root
+from dma.spec.models import Entity, ExplodeRowSource, MigrationSpec
+from dma.spec.paths import RootPath, SpecPath, from_record_root
 
 MAX_KEY_QUESTIONS = 7
 
@@ -107,31 +107,63 @@ def question_id(number: int) -> str:
     return f"q-{number:03d}"
 
 
+def key_columns(entity: Entity) -> set[str]:
+    """The entity's key columns: its primary key, its dedup keys and its foreign-key
+    columns."""
+    dedup = entity.dedup.keys if entity.dedup is not None and entity.dedup.keys else ()
+    return {
+        *entity.primary_key,
+        *dedup,
+        *(c for fk in entity.foreign_keys for c in fk.columns),
+    }
+
+
+def _lineage(path: SpecPath) -> tuple[str, ...]:
+    """A path's field names from the record root, array markers dropped: `items[].qty` and
+    `items.qty` both read under `items`."""
+    return tuple(seg for seg in path.segments if isinstance(seg, str))
+
+
+def related(a: SpecPath, b: SpecPath) -> bool:
+    """Whether one path is the other or lies under it: a column reading a critical field, a
+    field of it, or a container holding it carries that field's values."""
+    x, y = _lineage(a), _lineage(b)
+    n = min(len(x), len(y))
+    return x[:n] == y[:n]
+
+
 def critical_targets(spec: MigrationSpec, objective: MigrationObjective | None) -> set[str]:
-    """The `entity.column` targets that are critical: every primary- and foreign-key column,
-    always, plus every column mapped from one of the objective's critical fields."""
+    """The `entity.column` targets that are critical: every primary-key, dedup-key and
+    foreign-key column, always, plus every column whose lineage touches one of the
+    objective's critical fields: a mapping source path (from the record root, so an exploded
+    element through its row source and pre-transform) that is the field, lies under it or
+    holds it, or a design source hint of the column that does."""
     targets = {
         f"{entity.name}.{column}"
         for entity in spec.design.entities
-        for column in (
-            *entity.primary_key,
-            *(c for fk in entity.foreign_keys for c in fk.columns),
-        )
+        for column in key_columns(entity)
     }
-    if objective is not None:
-        critical = {f.path for f in objective.critical_fields}
-        explodes = {
-            e.name: e.row_source.path
-            for e in spec.design.entities
-            if isinstance(e.row_source, ExplodeRowSource)
-        }
-        targets |= {
-            m.target
-            for m in spec.mappings
-            if critical.intersection(
-                from_record_root(p, explodes.get(m.target.split(".")[0])) for p in m.source_paths
-            )
-        }
+    if objective is None or not objective.critical_fields:
+        return targets
+    critical = [f.path for f in objective.critical_fields]
+    explodes = {
+        e.name: e.row_source.path
+        for e in spec.design.entities
+        if isinstance(e.row_source, ExplodeRowSource)
+    }
+
+    def touches(paths: Iterable[SpecPath], entity: str) -> bool:
+        return any(
+            related(from_record_root(p, explodes.get(entity)), c) for p in paths for c in critical
+        )
+
+    targets |= {m.target for m in spec.mappings if touches(m.source_paths, m.target.split(".")[0])}
+    targets |= {
+        f"{e.name}.{c.name}"
+        for e in spec.design.entities
+        for c in e.columns
+        if touches(c.source_hints, e.name)
+    }
     return targets
 
 

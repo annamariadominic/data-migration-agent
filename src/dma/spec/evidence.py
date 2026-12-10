@@ -158,6 +158,27 @@ class Evidence(StrictModel):
     def assessed(self) -> tuple[SignalName, ...]:
         return tuple(name for name, s in self.signals.items() if s.state != "not_assessed")
 
+    @property
+    def missing(self) -> tuple[SignalName, ...]:
+        return tuple(name for name, s in self.signals.items() if s.state == "not_assessed")
+
+    @property
+    def score(self) -> int:
+        """The evidence score: the points of the five signals, 0 to 100. An interpretable
+        heuristic, not a probability; a signal not assessed adds nothing."""
+        return sum(s.points for _, s in self.signals.items())
+
+
+class MandatoryReason(StrictModel):
+    """Why a mapping needs explicit review whatever its score (conditions 1 to 7 of the
+    plan's confidence scoring)."""
+
+    condition: int = Field(ge=1, le=7)
+    reason: str
+
+    def __str__(self) -> str:
+        return f"({self.condition}) {self.reason}"
+
 
 EVIDENCE_ALGORITHMS = {
     "sample_execute": "mappings/2",

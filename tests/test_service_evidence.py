@@ -199,3 +199,74 @@ def test_a_hung_sample_execution_is_stopped_at_its_timeout():
     with pytest.raises(evidence.SampleExecuteFailed, match="timed out"):
         evidence.run_bounded(command, dict(os.environ), timeout=0.5)
     assert time.monotonic() - started < 10
+
+
+# --- routing (T21) ------------------------------------------------------------------------
+
+
+def test_mapping_routes_every_mapping_by_its_evidence(designed_migration):
+    service, mid, _ = designed_migration(ANSWERS)
+    spec = service.map_design(mid)
+    by = _by_target(spec)
+    key = by["order.order_id"]
+    assert key.review.status == "needs_review"
+    assert [r.condition for r in key.mandatory_review] == [1]
+    plain = by["order.customer_name"]  # no domain: no signature, no competitor search
+    assert plain.score == 40 + 15 + 10 and plain.coverage == 3  # no competitors either
+    assert plain.review.status == "needs_review" and plain.mandatory_review == ()
+    assert all(m.score is not None for m in spec.mappings if m.review.status != "blocked")
+
+
+def test_a_wrong_mapping_with_a_disagreeing_verifier_is_flagged(designed_migration, monkeypatch):
+    wrong = mapping_answer("order_item")
+    wrong["mappings"][2] = {
+        **wrong["mappings"][2],
+        "source_paths": ["order_id"],
+        "transform": [{"op": "cast", "to": "bigint"}],
+    }
+
+    def measure(raws, edges, schema, spec, requests, scoring):
+        qty = next(m.mapping_id for m in spec.mappings if m.target == "order_item.qty")
+        return mapping_measurements(
+            spec, requests, **{qty: {"failed": 40, "non_null_outputs": 0, "nulls_introduced": 40}}
+        )
+
+    monkeypatch.setattr("dma.service.evidence.run_sample_execute", measure)
+    service, mid, _ = designed_migration(
+        [ANSWERS[0], wrong, ANSWERS[2]], verdicts={"qty": ("disagree", "wrong_source")}
+    )
+    qty = _by_target(service.map_design(mid))["order_item.qty"]
+    assert qty.review.status == "needs_review"
+    assert {r.condition for r in qty.mandatory_review} == {3, 5, 6}
+
+
+def test_strict_mode_sends_every_mapping_to_review(designed_migration, config_path):
+    import re
+
+    text = config_path.read_text()
+    config_path.write_text(re.sub(r"^review_mode:.*$", "review_mode: strict", text, flags=re.M))
+    service, mid, _ = designed_migration(ANSWERS)
+    spec = service.map_design(mid)
+    assert {m.review.reviewer for m in spec.mappings} == {"strict_mode"}
+
+
+def test_assisted_mode_provisionally_accepts_strong_evidence_on_a_plain_column(
+    designed_migration,
+):
+    """customer_name with a pattern facet its outputs all fit: every signal assessed and
+    positive, and nothing mandatory."""
+    from design_helpers import proposal
+
+    answer = proposal()
+    answer["entities"][0]["columns"][1]["domain"] = {
+        "min": None,
+        "max": None,
+        "accepted_values": None,
+        "pattern": "[A-Z].*",
+        "cardinality": None,
+    }
+    service, mid, _ = designed_migration(ANSWERS, design=answer)
+    spec = service.map_design(mid)
+    name = _by_target(spec)["order.customer_name"]
+    assert name.review.status == "provisionally_accepted", name.review.note
+    assert name.score == 100 and name.coverage == 5

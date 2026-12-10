@@ -53,6 +53,10 @@ scoring:
   transform_strong_min: 0.98
   transform_partial_min: 0.90
   lossy_nulls_introduced_max: 0.05
+  impact_key: 3                       # review priority (100 - score) x impact: keys, relationships
+  impact_critical: 2                  #   business-critical fields
+  impact_other: 1                     #   everything else
+  refinement_max_failed_share: 0.1    # suggest null_if / a format only for a small failed subset
   l5_pairs_per_mapping: 20
   l5_max_failure_pairs: 5
   l5_max_edge_pairs: 5

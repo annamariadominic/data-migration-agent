@@ -20,7 +20,7 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, JsonValue, model_validator
 
 from dma.spec.base import StrictModel
-from dma.spec.evidence import Evidence, EvidenceProvenance
+from dma.spec.evidence import SIGNALS, Evidence, EvidenceProvenance, MandatoryReason
 from dma.spec.gold import GoldTable, RejectedGold, UnansweredQuestion, validate_gold
 from dma.spec.names import ColumnRef, ColumnType, MappingId, Name, RuleId, TableOrColumnRef
 from dma.spec.operators import _NUMERIC, OperatorCall, compile_pattern
@@ -231,7 +231,23 @@ class Mapping(StrictModel):
     """Sample-execution and verifier evidence (T20); None until gathered, and for mappings
     that cannot run (blocked or unsupported)."""
     score: int | None = Field(default=None, ge=0, le=100)
+    """The evidence score (T21): the evidence's points; None without evidence."""
+    mandatory_review: tuple[MandatoryReason, ...] = ()
+    """The conditions that force explicit review, whatever the score."""
+    refinement: str | None = None
+    """A suggested change when a confident mapping fails on a small, patterned subset of the
+    data (an empty string, a sentinel, another date format). The score is not lowered."""
     review: Review = Review()
+
+    @property
+    def coverage(self) -> int | None:
+        """Evidence coverage: how many of the five signals were assessed."""
+        return None if self.evidence is None else len(self.evidence.assessed)
+
+    @property
+    def coverage_text(self) -> str:
+        n = self.coverage
+        return "no evidence" if n is None else f"{n} of {len(SIGNALS)} signals assessed"
 
     @model_validator(mode="after")
     def _input_unless_unsupported(self) -> Self:
@@ -292,6 +308,8 @@ class MigrationSpec(StrictModel):
     rules: tuple[QualityRule, ...] = ()
     source_dispositions: tuple[SourceDisposition, ...] = ()
     change_log: tuple[ChangeLogEntry, ...] = ()
+    review_mode: Literal["assisted", "strict"] | None = None
+    """The review mode the mappings were routed under; None for a hand-written spec."""
     evidence_provenance: EvidenceProvenance | None = None
     """What the mappings' evidence was gathered from (agent specs); None otherwise."""
 

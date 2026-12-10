@@ -11,11 +11,11 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 import yaml
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, PositiveInt, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, SecretStr, model_validator
 
 from dma.runtime.io import TableFormat
 
@@ -50,34 +50,47 @@ class Sampling(_Strict):
     top_k: PositiveInt = 5
 
 
-class VerifierPoints(_Strict):
-    agree: int
-    uncertain: int
-    disagree: int
+Share = Annotated[float, Field(ge=0, le=1)]
+Points = Annotated[int, Field(ge=0, le=100)]
 
 
-class SignaturePoints(_Strict):
-    consistent: int
-    partly: int
-    contradicts: int
+class _Levels(_Strict):
+    @model_validator(mode="after")
+    def _best_first(self) -> Self:
+        values = list(self.model_dump().values())
+        if values != sorted(values, reverse=True):
+            raise ValueError(f"{type(self).__name__}: points must not rise as evidence weakens")
+        return self
 
 
-class CompetitorPoints(_Strict):
-    none: int
-    one: int
-    several: int
+class VerifierPoints(_Levels):
+    agree: Points
+    uncertain: Points
+    disagree: Points
 
 
-class ProposerPoints(_Strict):
-    high: int
-    medium: int
-    low: int
+class SignaturePoints(_Levels):
+    consistent: Points
+    partly: Points
+    contradicts: Points
 
 
-class TransformPoints(_Strict):
-    strong: int
-    partial: int
-    poor: int
+class CompetitorPoints(_Levels):
+    none: Points
+    one: Points
+    several: Points
+
+
+class ProposerPoints(_Levels):
+    high: Points
+    medium: Points
+    low: Points
+
+
+class TransformPoints(_Levels):
+    strong: Points
+    partial: Points
+    poor: Points
 
 
 class SignalPoints(_Strict):
@@ -87,28 +100,42 @@ class SignalPoints(_Strict):
     proposer: ProposerPoints
     transform: TransformPoints
 
+    @model_validator(mode="after")
+    def _at_most_100(self) -> Self:
+        best = sum(next(iter(levels.model_dump().values())) for levels in self.__dict__.values())
+        if best > 100:
+            raise ValueError(f"the best level of every signal sums to {best}, above 100")
+        return self
+
 
 class Scoring(_Strict):
     """Starting priors (ADR-0018), to be checked against labelled results."""
 
     points: SignalPoints
-    provisional_accept_min_score: int
-    signature_min_outputs: int
-    signature_consistent_min: float
-    signature_contradicts_below: float
-    competitor_cap: int
+    provisional_accept_min_score: Points
+    signature_min_outputs: PositiveInt
+    signature_consistent_min: Share
+    signature_contradicts_below: Share
+    competitor_cap: PositiveInt
     """Not assessed when more candidates than this are value-consistent."""
-    competitor_search_max: int = 300
+    competitor_search_max: PositiveInt = 300
     """Not assessed when the search space holds more candidates than this to run."""
-    cardinality_low_top_values: int = 50
-    cardinality_low_top_share: float = 0.1
+    cardinality_low_top_values: PositiveInt = 50
+    cardinality_low_top_share: Share = 0.1
     """`low` cardinality: the share of outputs covered by the most frequent values, at most
     `cardinality_low_top_values` of them and at most this share of the outputs."""
-    cardinality_high_distinct_share: float = 0.5
+    cardinality_high_distinct_share: Share = 0.5
     """`high` cardinality: distinct outputs over outputs, scored relative to this share."""
-    transform_strong_min: float
-    transform_partial_min: float
-    lossy_nulls_introduced_max: float
+    transform_strong_min: Share
+    transform_partial_min: Share
+    lossy_nulls_introduced_max: Share
+    impact_key: PositiveInt = 3
+    impact_critical: PositiveInt = 2
+    impact_other: PositiveInt = 1
+    """Review priority, for all three impact fields: (100 - score) x impact; keys and
+    relationships, then business-critical fields, then the rest."""
+    refinement_max_failed_share: Share = 0.1
+    """A refinement is suggested only when at most this share of non-null inputs failed."""
     l5_pairs_per_mapping: int
     l5_max_failure_pairs: int
     l5_max_edge_pairs: int
@@ -117,6 +144,16 @@ class Scoring(_Strict):
         """SHA-256 of the policy's canonical JSON: which scoring a spec's evidence used."""
         canonical = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    @model_validator(mode="after")
+    def _thresholds_in_order(self) -> Self:
+        if self.signature_contradicts_below > self.signature_consistent_min:
+            raise ValueError("signature_contradicts_below must not exceed signature_consistent_min")
+        if self.transform_partial_min > self.transform_strong_min:
+            raise ValueError("transform_partial_min must not exceed transform_strong_min")
+        if not self.impact_key >= self.impact_critical >= self.impact_other:
+            raise ValueError("impact weights must not rise from keys to critical to other columns")
+        return self
 
     @model_validator(mode="after")
     def _pair_budget(self) -> Self:

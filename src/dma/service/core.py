@@ -33,6 +33,7 @@ from dma.service import (
     evidence,
     jobs,
     objectives,
+    routing,
     runs,
 )
 from dma.service.drift import RULES_VERSION, drift_report, parse_schema, spec_sha256
@@ -980,6 +981,13 @@ class Service:
         assert state.checks is not None  # a ready design has been checked
         spec = self._gather_evidence(
             migration_id, record, spec, contract, profile, client, state.checks.provenance
+        )
+        spec = routing.assess(
+            spec,
+            self.get_objective(migration_id, record.objective_ref),
+            self.settings.config.review_mode,
+            self.settings.config.scoring,
+            contract.fields,
         )
         self.workspace.write_spec(migration_id, spec.spec_version, spec.to_json())
         return spec
