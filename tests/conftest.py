@@ -296,8 +296,8 @@ def designed_migration(config_path, monkeypatch):
             )
         return service, transport
 
-    def migration(script, **kwargs):
-        service, transport = build([proposal(), *script], **kwargs)
+    def migration(script, *, design=None, **kwargs):
+        service, transport = build([design or proposal(), *script], **kwargs)
         m = service.create_migration("map")
         service.register_uploads(m.migration_id, [Upload(name="a.jsonl", data=DESIGN_DATA)])
         service.confirm_objective(m.migration_id, DESIGN_DRAFT)
