@@ -19,22 +19,22 @@
       "version": 1
     },
     "provider": "anthropic",
-    "rendered_prompt_sha256": "c7e4b3aa06d44c9cb7b46f62fed82f519cdeacd7bb28c7545ee503710af3d92b",
+    "rendered_prompt_sha256": "7a1c3dff5ffd11984fb76fb7d5004e62fb14fdeea627e0aa042433ed8e69d9d3",
     "settings": {
       "max_tokens": 16000,
       "temperature": null
     }
   },
   "input_tokens": 8501,
-  "key": "7356fb3c0c904cde060638ca68a600da35a38470128ec4f512b1b5997e490e53",
-  "latency_ms": 6479.364666010952,
+  "key": "f912862c940dcf0fbf87edcc8c5211bb9639de768c39648556ec465ce7f83256",
+  "latency_ms": 6517.852063989267,
   "output": {
     "mappings": [
       {
         "alternatives": [],
         "column": "business_id",
         "confidence": "high",
-        "rationale": "The business_id root field is a string that is the same for every category element of a record, so it passes through unchanged.",
+        "rationale": "The business id is read from the record root and is the same for every exploded category element.",
         "source_paths": [
           "business_id"
         ],
@@ -44,7 +44,7 @@
       {
         "alternatives": [
           {
-            "rationale": "This is the unsplit comma-separated string, which would give one row per record rather than one per category.",
+            "rationale": "The raw comma-separated string is the pre-split source, but the row grain needs one element per row, so @elem is used instead.",
             "source_paths": [
               "categories"
             ]
@@ -52,7 +52,7 @@
         ],
         "column": "category",
         "confidence": "medium",
-        "rationale": "Each element of the split categories array is already a trimmed string label, and the profile's &amp; is only prompt escaping of a plain &, so no decoding is needed.",
+        "rationale": "Each element of the split categories array is one category label, already trimmed and non-empty, so it passes through unchanged; no operator can decode HTML entities such as &amp; in general.",
         "source_paths": [
           "@elem"
         ],
@@ -61,8 +61,8 @@
       }
     ]
   },
-  "output_tokens": 614,
+  "output_tokens": 576,
   "prompt_sha256": "cdcd3d4ca33aa77b2c33d1a094da6e065156e20ba7b0210a33d651046b5e8b87",
-  "recorded_at": "2026-12-09T23:17:48+00:00",
+  "recorded_at": "2026-12-10T10:41:32+00:00",
   "resolved_model": "claude-sonnet-5-5"
 }
