@@ -991,7 +991,7 @@ class Service:
         """Every mapping that could run, executed on the validation sample (one Spark
         subprocess, with its competing candidates) and judged by L5 from seeded pairs; the
         spec with each one's evidence. A job that fails leaves the execution signals not
-        assessed, with why, and L5 is not asked without pairs."""
+        assessed, with why, and L5 is never asked about a mapping without pairs."""
         scoring = self.settings.config.scoring
         runnable = [m for m in spec.mappings if agent_spec.proposes_coverage(m)]
         if not runnable:
@@ -1033,6 +1033,9 @@ class Service:
             ]
             by_entity: dict[str, list[ToVerify]] = {}
             for m in runnable:
+                if not pairs[m.mapping_id]:
+                    unverified[m.mapping_id] = "no pairs from sample execution to judge"
+                    continue
                 entity, column = evidence.entity_and_column(spec, m)
                 by_entity.setdefault(entity.name, []).append(
                     ToVerify(

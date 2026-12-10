@@ -82,6 +82,20 @@ def test_a_failed_sample_execution_leaves_execution_signals_not_assessed(
     assert transport.l5 == []  # L5 is not asked without pairs
 
 
+def test_l5_is_not_asked_about_a_mapping_the_sample_gave_no_pairs(designed_migration, monkeypatch):
+    def measure(raws, edges, schema, spec, requests, scoring):
+        return mapping_measurements(spec, requests, **{"m-002": {"error": "boom", "groups": []}})
+
+    monkeypatch.setattr("dma.service.evidence.run_sample_execute", measure)
+    service, mid, transport = designed_migration(ANSWERS)
+    spec = service.map_design(mid)
+    name = next(m for m in spec.mappings if m.mapping_id == "m-002")
+    signal = name.evidence.signals.verifier  # type: ignore[union-attr]
+    assert signal.state == "not_assessed" and "no pairs" in signal.detail
+    prompts = "\n".join(r.prompt for r in transport.l5)
+    assert name.target == "order.customer_name" and "customer_name" not in prompts
+
+
 def test_a_wrong_mapping_shows_in_its_evidence(designed_migration, monkeypatch):
     """qty read from the order id: every value fails the cast, and L5 disagrees."""
     wrong = mapping_answer("order_item")
