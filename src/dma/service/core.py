@@ -13,17 +13,22 @@ from pathlib import Path
 from typing import Any
 
 from dma import profile as profiler
+from dma.agent.design import DesignInvalid as L2DesignInvalid
+from dma.agent.design import design_silver
 from dma.agent.objective import frame_objective
 from dma.config import Settings, load_config
 from dma.llm import PROVIDER_ERRORS, LLMClient, LLMError, Transport, default_transports
-from dma.service import batches, jobs, objectives, runs
+from dma.service import batches, designs, jobs, objectives, runs
 from dma.service.drift import drift_report
 from dma.service.errors import (
     BatchNotFound,
+    DesignFailed,
+    DesignInvalid,
     InvalidBatch,
     InvalidSpec,
     MigrationNotFound,
     ObjectiveFramingFailed,
+    ObjectiveNotFound,
     RunNotFound,
     ServiceError,
     SpecNotFound,
@@ -44,6 +49,7 @@ from dma.service.models import (
     Upload,
 )
 from dma.service.readiness import readiness_findings
+from dma.spec.design import DesignVersion
 from dma.spec.models import MigrationSpec, Source
 from dma.spec.objective import MigrationObjective, ObjectiveDraft
 from dma.workspace import Workspace
@@ -379,6 +385,71 @@ class Service:
         if confirmed and job.finished_at is not None and max(confirmed) >= job.finished_at:
             return None
         return job
+
+    # --- designs ------------------------------------------------------------------------------
+
+    def design_silver(
+        self, migration_id: str, objective_version: int | None = None
+    ) -> DesignVersion:
+        """L2 on a confirmed objective (the latest by default) and the profile of the batch it
+        was framed on (the newest batch for an objective written by hand). The design is
+        frozen as the next design version once it passes the static validator; raises
+        DesignInvalid (`design_invalid`) when it still fails after every repair."""
+        try:
+            objective = self.get_objective(migration_id, objective_version)
+        except ObjectiveNotFound as exc:
+            raise DesignFailed(f"design needs a confirmed objective: {exc}") from None
+        batch_id = (
+            objective.framing.batch_id
+            if objective.framing is not None
+            else self.latest_batch(migration_id).batch_id
+        )
+        contract = self.get_contract(migration_id, batch_id)
+        profile = self.get_profile(migration_id, batch_id)
+        try:
+            result = design_silver(
+                self._llm(migration_id),
+                objective=objective,
+                profile=profile,
+                fields=contract.fields,
+                batch_id=batch_id,
+                profile_id=profile.profile_id,
+                design_version=designs.next_version(self.workspace, migration_id),
+            )
+        except L2DesignInvalid as exc:
+            raise DesignInvalid(str(exc), exc.findings) from exc
+        except (LLMError, *PROVIDER_ERRORS) as exc:
+            raise DesignFailed(f"silver design (L2) failed: {exc}") from exc
+        return designs.freeze(
+            self.workspace,
+            migration_id,
+            result,
+            objective_ref=objective.objective_version,
+            schema_fingerprint=contract.schema_fingerprint,
+        )
+
+    def start_design_silver(self, migration_id: str, objective_version: int | None = None) -> Job:
+        """`design_silver` as a detached job; raises JobRunning while the migration has a job
+        running, and DesignFailed now, not in the job, without a confirmed objective."""
+        try:
+            objective = self.get_objective(migration_id, objective_version)
+        except ObjectiveNotFound as exc:
+            raise DesignFailed(f"design needs a confirmed objective: {exc}") from None
+        # pinned now: an objective confirmed while the job waits must not change its input
+        params = {"migration_id": migration_id, "objective_version": objective.objective_version}
+        return self.start_job(migration_id, "design_silver", params)
+
+    def get_design(self, migration_id: str, version: int | None = None) -> DesignVersion:
+        """A frozen design version; the latest when `version` is None."""
+        self._require(migration_id)
+        return designs.load(self.workspace, migration_id, version)
+
+    def list_designs(self, migration_id: str) -> list[DesignVersion]:
+        self._require(migration_id)
+        return [
+            designs.load(self.workspace, migration_id, v)
+            for v in self.workspace.list_design_versions(migration_id)
+        ]
 
     def _llm(self, migration_id: str) -> LLMClient:
         transports = self._transports

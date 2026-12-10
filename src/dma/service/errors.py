@@ -75,3 +75,21 @@ class JobNotFound(ServiceError):
 
 class JobRunning(ServiceError):
     """The migration already has a job running: one job per migration (ADR-0013)."""
+
+
+class DesignNotFound(ServiceError):
+    pass
+
+
+class DesignFailed(ServiceError):
+    """L2 could not design silver: no confirmed objective, no API key, the provider failed, or
+    a replay_only cache miss."""
+
+
+class DesignInvalid(DesignFailed):
+    """`design_invalid`: L2's answers still failed the static design validator after every
+    repair; nothing was frozen. `findings` are the last answer's."""
+
+    def __init__(self, message: str, findings: tuple[str, ...]) -> None:
+        self.findings = findings
+        super().__init__(message)

@@ -42,6 +42,8 @@ mv .venv .venv.nosync && ln -s .venv.nosync .venv && chflags -R nohidden .venv.n
 | `uv run dma job list MIGRATION` | Lists a migration's jobs, newest first, with their status |
 | `uv run dma job show MIGRATION JOB` | Shows a job's status and its log (`jobs/<job_id>.log`) |
 | `uv run dma objective show MIGRATION [--version N]` | Shows a confirmed objective version |
+| `uv run dma design run MIGRATION [--objective N] [--wait/--detach]` | Designs silver with L2 from a confirmed objective (the latest by default) and the profile of the batch it was framed on. The static design validator checks every answer, with at most two repairs; a passing design is frozen as `designs/v<NNN>.json`, otherwise the job fails as `design_invalid` with the findings. Runs as a job of the migration |
+| `uv run dma design show MIGRATION [--version N]` | Shows a frozen design version: entities, grain, keys, hints, dispositions and the findings L2 repaired |
 | `uv run dma run list MIGRATION` | Lists a migration's runs |
 | `make test` | Unit and Spark tests |
 | `make e2e` | Subprocess tests of runnable packages |
