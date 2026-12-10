@@ -1,0 +1,200 @@
+{
+  "cost_usd": null,
+  "format": 1,
+  "identity": {
+    "input_artifact_ids": [
+      "196ea19bb37d6836",
+      "a2db50650cbb2c14",
+      "design:v001",
+      "sample:75d6203746e34e9ed7ff57be0de6d295b3c94369b9bdfb3506d0592a42bf1b51"
+    ],
+    "model": "gpt-6.2-sol",
+    "output": {
+      "name": "EntityVerdicts",
+      "schema_sha256": "d7d1e22ab31759264871c4056de1d72c82b48b6774caadc7a93dcf07c57c3cfd",
+      "version": 1
+    },
+    "prompt": {
+      "name": "verification",
+      "version": 2
+    },
+    "provider": "openai",
+    "rendered_prompt_sha256": "f18422d8b84670103695bb73eda59e9298c44f424cae828188e19a71d89cd9c0",
+    "settings": {
+      "max_tokens": 8000,
+      "temperature": null
+    }
+  },
+  "input_tokens": 15915,
+  "key": "90e535e4cd40e7b1330b85402fbae2cb03059e84af2a06ccf093e822402d3eb7",
+  "latency_ms": 25841.957636992447,
+  "output": {
+    "verdicts": [
+      {
+        "column": "business_id",
+        "explanation": "The source is the right identifier, but pass-through emits a null ID and produces two rows with `fx_biz_0004`, violating the required non-null, unique key.",
+        "issue": "wrong_transform",
+        "suggestion": "Keep the source path, but quarantine rows with missing or empty IDs and resolve duplicate IDs before loading one row per business.",
+        "verdict": "disagree"
+      },
+      {
+        "column": "name",
+        "explanation": "Business names such as `Copper Bistro` and `Urban Noodle Bar` are preserved as text.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "address",
+        "explanation": "Street addresses such as `3350 Elm Rd` and `987 Park Blvd` pass through unchanged as text.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "city",
+        "explanation": "All five observed city names, including `Tampa` and `Boise`, are preserved as category labels.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "state",
+        "explanation": "All observed values (`ID`, `NV`, `AZ`, `TN`, and `FL`) are already valid two-letter uppercase US state codes.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "postal_code",
+        "explanation": "Values such as `83751` and `33616` remain five-digit strings rather than being converted to numbers.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "latitude",
+        "explanation": "The source is already a double, and sampled values such as `27.295526` and `44.215751` retain their precision and fall within the latitude range.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "longitude",
+        "explanation": "Sampled values such as `-119.165738` and `-82.024769` retain their sign and precision and fall within the longitude range.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "stars",
+        "explanation": "Pass-through preserves valid ratings such as `3.5` and `5.0`, but it also emits `7.5`, which violates the target domain.",
+        "issue": "wrong_transform",
+        "suggestion": "Validate the inclusive 1.0–5.0 range and emit null for out-of-range ratings while flagging them for review.",
+        "verdict": "disagree"
+      },
+      {
+        "column": "is_open",
+        "explanation": "The cast maps both observed encodings as specified: `0` to false and `1` to true.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "categories",
+        "explanation": "Pass-through preserves the raw category text, including single labels such as `Restaurants` and comma-separated lists such as `Bars, Pizza, Nightlife`.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "price_range",
+        "explanation": "The cast converts all four observed numeric strings to integers in the 1–4 domain and preserves missing values as null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "takes_out",
+        "explanation": "The transform converts `True` and `False` to booleans, maps the text `None` to null, and preserves source nulls.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "wifi",
+        "explanation": "The extraction turns `'paid'`, `u'free'`, and `u'no'` into the three allowed labels, while `None` and source nulls become null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "business_parking",
+        "explanation": "The mapping preserves the raw parking strings, including the flag dictionaries. The truncated literal is a source data-quality issue; this raw-text column does not parse or repair it.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "hours_monday",
+        "explanation": "The Monday field preserves open-close strings such as `8:0-17:30` in the requested format and leaves missing hours null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "hours_tuesday",
+        "explanation": "The Tuesday field preserves open-close strings such as `7:0-21:30` and leaves missing hours null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "hours_wednesday",
+        "explanation": "The Wednesday field preserves open-close strings such as `11:0-17:30` and leaves missing hours null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "hours_thursday",
+        "explanation": "The Thursday field preserves open-close strings such as `7:0-22:0` and leaves missing hours null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "hours_friday",
+        "explanation": "The Friday field preserves open-close strings such as `11:0-21:0` and leaves missing hours null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "hours_saturday",
+        "explanation": "The Saturday field preserves open-close strings such as `7:0-17:30` and leaves missing hours null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "hours_sunday",
+        "explanation": "The Sunday field preserves open-close strings such as `11:0-21:30` and leaves missing hours null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "loyalty_tier",
+        "explanation": "The sole populated tier, `gold`, is preserved as text, and the other 48 rows remain null, consistent with a rarely populated field.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      }
+    ]
+  },
+  "output_tokens": 1782,
+  "prompt_sha256": "8e742a986360545a9556deb6b0da5a1da3f21d3a5ce8c4968413ca84a2759e76",
+  "recorded_at": "2026-12-10T20:00:24+00:00",
+  "resolved_model": "gpt-6.2-sol"
+}

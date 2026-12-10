@@ -10,8 +10,8 @@
     ],
     "model": "claude-sonnet-5-5",
     "output": {
-      "name": "UntypedEntityMappings",
-      "schema_sha256": "9e556e37e0c0babaad8432de29fd53d68eb57b074206951c458c8fcbe8fc0102",
+      "name": "EntityMappings",
+      "schema_sha256": "f5fea725cfd1e376fa5b5d5f5e7f5ba886b5d58f2d3ed82b5e6ebacef26b9229",
       "version": 1
     },
     "prompt": {
@@ -19,22 +19,22 @@
       "version": 1
     },
     "provider": "anthropic",
-    "rendered_prompt_sha256": "184657d85de5bbf31333b8219935144c75d004ff1ebd6c164a3461397e191e8d",
+    "rendered_prompt_sha256": "6813fd868a952cc3d36c5bd34cfd4e007de869a120653dbaafa7873ed858a591",
     "settings": {
       "max_tokens": 16000,
       "temperature": null
     }
   },
-  "input_tokens": 6485,
-  "key": "773004a7d2c7638eb84e58ddeb28a6405f7f896054198dddd202893cf6c749ab",
-  "latency_ms": 22791.21242900146,
+  "input_tokens": 9506,
+  "key": "91855a92e6fa2eb6fc3289d97755b8c2eec75d812b89c1a09f8531f7fa0977ef",
+  "latency_ms": 18119.178995024413,
   "output": {
     "mappings": [
       {
         "alternatives": [],
         "column": "business_id",
         "confidence": "high",
-        "rationale": "Direct string identifier from business_id.",
+        "rationale": "Direct string identifier at the root.",
         "source_paths": [
           "business_id"
         ],
@@ -45,7 +45,7 @@
         "alternatives": [],
         "column": "name",
         "confidence": "high",
-        "rationale": "Direct string passthrough.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "name"
         ],
@@ -56,7 +56,7 @@
         "alternatives": [],
         "column": "address",
         "confidence": "high",
-        "rationale": "Direct string passthrough.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "address"
         ],
@@ -67,7 +67,7 @@
         "alternatives": [],
         "column": "city",
         "confidence": "high",
-        "rationale": "Direct string passthrough.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "city"
         ],
@@ -78,7 +78,7 @@
         "alternatives": [],
         "column": "state",
         "confidence": "high",
-        "rationale": "Direct two-letter state code passthrough.",
+        "rationale": "Direct two-letter state string.",
         "source_paths": [
           "state"
         ],
@@ -89,7 +89,7 @@
         "alternatives": [],
         "column": "postal_code",
         "confidence": "high",
-        "rationale": "Source is already a 5-digit string.",
+        "rationale": "Already a string of five digits; kept as text.",
         "source_paths": [
           "postal_code"
         ],
@@ -100,7 +100,7 @@
         "alternatives": [],
         "column": "latitude",
         "confidence": "high",
-        "rationale": "Source is already a double.",
+        "rationale": "Already a double.",
         "source_paths": [
           "latitude"
         ],
@@ -111,7 +111,7 @@
         "alternatives": [],
         "column": "longitude",
         "confidence": "high",
-        "rationale": "Source is already a double.",
+        "rationale": "Already a double.",
         "source_paths": [
           "longitude"
         ],
@@ -122,7 +122,7 @@
         "alternatives": [],
         "column": "stars",
         "confidence": "high",
-        "rationale": "Source is already a double.",
+        "rationale": "Already a double.",
         "source_paths": [
           "stars"
         ],
@@ -130,49 +130,60 @@
         "unsupported": null
       },
       {
-        "alternatives": [],
+        "alternatives": [
+          {
+            "rationale": "A cast to int would work for plain digits but fail on comma-separated values.",
+            "source_paths": [
+              "review_count"
+            ]
+          }
+        ],
         "column": "review_count",
-        "confidence": "low",
-        "rationale": "Source is a string, sometimes with a thousands separator, so cast to bigint; no operator strips commas explicitly, so this relies on the cast tolerating them.",
+        "confidence": "medium",
+        "rationale": "Thousands separators must be removed before the int cast, which the available operators cannot do.",
+        "source_paths": [],
+        "transform": [],
+        "unsupported": "The source is a string with thousands separators such as '1,204'. No operator removes characters or joins regex groups, and a direct cast to int would fail on those values."
+      },
+      {
+        "alternatives": [],
+        "column": "is_open",
+        "confidence": "high",
+        "rationale": "The source is a bigint of 0 or 1, so a cast to boolean gives false or true.",
         "source_paths": [
-          "review_count"
+          "is_open"
         ],
         "transform": [
           {
-            "args_json": "{\"to\": \"bigint\"}",
-            "op": "cast"
+            "op": "cast",
+            "to": "boolean"
           }
         ],
         "unsupported": null
       },
       {
         "alternatives": [],
-        "column": "is_open",
+        "column": "categories",
         "confidence": "high",
-        "rationale": "Source is bigint 0/1, so cast to boolean.",
+        "rationale": "The raw comma-separated string is kept as is.",
         "source_paths": [
-          "is_open"
+          "categories"
         ],
-        "transform": [
-          {
-            "args_json": "{\"to\": \"boolean\"}",
-            "op": "cast"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "price_range",
         "confidence": "high",
-        "rationale": "Digit string cast to int.",
+        "rationale": "The source is a digit string, so it is cast to int.",
         "source_paths": [
           "attributes.`RestaurantsPriceRange2`"
         ],
         "transform": [
           {
-            "args_json": "{\"to\": \"int\"}",
-            "op": "cast"
+            "op": "cast",
+            "to": "int"
           }
         ],
         "unsupported": null
@@ -181,18 +192,25 @@
         "alternatives": [],
         "column": "takes_out",
         "confidence": "high",
-        "rationale": "Convert 'None' to null, then map True/False words to booleans.",
+        "rationale": "The text 'None' is nulled, then 'True' and 'False' are converted to booleans.",
         "source_paths": [
           "attributes.`RestaurantsTakeOut`"
         ],
         "transform": [
           {
-            "args_json": "{\"values\": [\"None\"]}",
-            "op": "null_if"
+            "op": "null_if",
+            "values": [
+              "None"
+            ]
           },
           {
-            "args_json": "{\"true_values\": [\"True\"], \"false_values\": [\"False\"]}",
-            "op": "to_boolean"
+            "false_values": [
+              "False"
+            ],
+            "op": "to_boolean",
+            "true_values": [
+              "True"
+            ]
           }
         ],
         "unsupported": null
@@ -201,107 +219,41 @@
         "alternatives": [],
         "column": "wifi",
         "confidence": "high",
-        "rationale": "Null out 'None', then extract the word inside the quotes to drop the u-prefix and quoting.",
+        "rationale": "The text 'None' is nulled, then the word inside the Python-literal quotes is extracted.",
         "source_paths": [
           "attributes.`WiFi`"
         ],
         "transform": [
           {
-            "args_json": "{\"values\": [\"None\"]}",
-            "op": "null_if"
+            "op": "null_if",
+            "values": [
+              "None"
+            ]
           },
           {
-            "args_json": "{\"pattern\": \"'(free|paid|no)'\", \"group\": 1}",
-            "op": "regex_extract"
+            "group": 1,
+            "op": "regex_extract",
+            "pattern": "'([^']*)'"
           }
         ],
         "unsupported": null
       },
       {
         "alternatives": [],
-        "column": "parking_garage",
+        "column": "business_parking",
         "confidence": "high",
-        "rationale": "Parse the Python-literal dict string and read the garage key.",
+        "rationale": "The raw Python-literal string is kept as is.",
         "source_paths": [
           "attributes.`BusinessParking`"
         ],
-        "transform": [
-          {
-            "args_json": "{\"format\": \"python_literal\", \"ddl\": \"struct<garage:boolean,lot:boolean,street:boolean,validated:boolean>\"}",
-            "op": "parse_embedded"
-          },
-          {
-            "args_json": "{\"path\": [\"garage\"]}",
-            "op": "get_field"
-          }
-        ],
-        "unsupported": null
-      },
-      {
-        "alternatives": [],
-        "column": "parking_lot",
-        "confidence": "high",
-        "rationale": "Parse the Python-literal dict string and read the lot key.",
-        "source_paths": [
-          "attributes.`BusinessParking`"
-        ],
-        "transform": [
-          {
-            "args_json": "{\"format\": \"python_literal\", \"ddl\": \"struct<garage:boolean,lot:boolean,street:boolean,validated:boolean>\"}",
-            "op": "parse_embedded"
-          },
-          {
-            "args_json": "{\"path\": [\"lot\"]}",
-            "op": "get_field"
-          }
-        ],
-        "unsupported": null
-      },
-      {
-        "alternatives": [],
-        "column": "parking_street",
-        "confidence": "high",
-        "rationale": "Parse the Python-literal dict string and read the street key.",
-        "source_paths": [
-          "attributes.`BusinessParking`"
-        ],
-        "transform": [
-          {
-            "args_json": "{\"format\": \"python_literal\", \"ddl\": \"struct<garage:boolean,lot:boolean,street:boolean,validated:boolean>\"}",
-            "op": "parse_embedded"
-          },
-          {
-            "args_json": "{\"path\": [\"street\"]}",
-            "op": "get_field"
-          }
-        ],
-        "unsupported": null
-      },
-      {
-        "alternatives": [],
-        "column": "parking_validated",
-        "confidence": "high",
-        "rationale": "Parse the Python-literal dict string and read the validated key.",
-        "source_paths": [
-          "attributes.`BusinessParking`"
-        ],
-        "transform": [
-          {
-            "args_json": "{\"format\": \"python_literal\", \"ddl\": \"struct<garage:boolean,lot:boolean,street:boolean,validated:boolean>\"}",
-            "op": "parse_embedded"
-          },
-          {
-            "args_json": "{\"path\": [\"validated\"]}",
-            "op": "get_field"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "hours_monday",
         "confidence": "high",
-        "rationale": "Already an open-close string.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "hours.`Monday`"
         ],
@@ -312,7 +264,7 @@
         "alternatives": [],
         "column": "hours_tuesday",
         "confidence": "high",
-        "rationale": "Already an open-close string.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "hours.`Tuesday`"
         ],
@@ -323,7 +275,7 @@
         "alternatives": [],
         "column": "hours_wednesday",
         "confidence": "high",
-        "rationale": "Already an open-close string.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "hours.`Wednesday`"
         ],
@@ -334,7 +286,7 @@
         "alternatives": [],
         "column": "hours_thursday",
         "confidence": "high",
-        "rationale": "Already an open-close string.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "hours.`Thursday`"
         ],
@@ -345,7 +297,7 @@
         "alternatives": [],
         "column": "hours_friday",
         "confidence": "high",
-        "rationale": "Already an open-close string.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "hours.`Friday`"
         ],
@@ -356,7 +308,7 @@
         "alternatives": [],
         "column": "hours_saturday",
         "confidence": "high",
-        "rationale": "Already an open-close string.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "hours.`Saturday`"
         ],
@@ -367,7 +319,7 @@
         "alternatives": [],
         "column": "hours_sunday",
         "confidence": "high",
-        "rationale": "Already an open-close string.",
+        "rationale": "Direct string field.",
         "source_paths": [
           "hours.`Sunday`"
         ],
@@ -378,7 +330,7 @@
         "alternatives": [],
         "column": "loyalty_tier",
         "confidence": "high",
-        "rationale": "Direct string passthrough; rarely populated.",
+        "rationale": "Direct string field, rarely populated.",
         "source_paths": [
           "loyalty_tier"
         ],
@@ -387,8 +339,8 @@
       }
     ]
   },
-  "output_tokens": 3486,
+  "output_tokens": 2812,
   "prompt_sha256": "8650395565a2bd6c0a22d3071fda9bed8b9790127b2ea79a42ffc4afe6e16b59",
-  "recorded_at": "2026-12-10T12:17:06+00:00",
+  "recorded_at": "2026-12-10T14:16:40+00:00",
   "resolved_model": "claude-sonnet-5-5"
 }

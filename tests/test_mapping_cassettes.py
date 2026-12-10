@@ -6,8 +6,12 @@ fail them, so the test proceeds with a recorded reason) and maps the design in `
 mode from `tests/cassettes/L4/`: no API key, no network. Mapping again replays the same calls,
 and the spec is the same byte for byte but for its version.
 
-To re-record after a prompt version bump (needs ANTHROPIC_API_KEY in .env; L4 runs with the
-settings in dma.yaml, and L2 replays from its cassette):
+Mapping also gathers evidence: the real mapping sample_execute runs on the validation sample,
+and L5 replays from `tests/cassettes/L5/`.
+
+To re-record after a prompt version bump (needs ANTHROPIC_API_KEY and OPENAI_API_KEY in .env;
+L2 and L4 replay from their cassettes, so only calls with no cassette go live: after a
+verifier change, L5 alone):
 
     uv run pytest -m live_llm tests/test_mapping_cassettes.py
 """
@@ -28,6 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = REPO_ROOT / "examples" / "fixtures" / "yelp_like_50.jsonl"
 L2 = REPO_ROOT / "tests" / "cassettes" / "L2"
 CASSETTES = REPO_ROOT / "tests" / "cassettes" / "L4"
+L5 = REPO_ROOT / "tests" / "cassettes" / "L5"
 OBJECTIVE = ObjectiveDraft(  # the objective the L2 cassette was recorded for
     statement="Compare ratings and openness of businesses across cities and categories.",
     inferred=False,
@@ -68,7 +73,7 @@ def _designed(service: Service) -> str:
 
 @pytest.mark.spark
 def test_l4_replays_from_the_fixture_cassette(config_path):
-    service = _service(config_path, "replay_only", Secrets(), [L2, CASSETTES])
+    service = _service(config_path, "replay_only", Secrets(), [L2, CASSETTES, L5])
     mid = _designed(service)
 
     spec = service.map_design(mid)
@@ -84,6 +89,17 @@ def test_l4_replays_from_the_fixture_cassette(config_path):
     l4 = [r for r in log if r["stage"] == "L4"]
     assert len(l4) >= len(spec.design.entities)
     assert all(r["source"] == "replayed" and r["cost_usd"] == 0 for r in log)
+    l5 = [r for r in log if r["stage"] == "L5"]
+    assert len(l5) == len(spec.design.entities)
+    runnable = [m for m in spec.mappings if m.review.status != "blocked" and not m.unsupported]
+    for mapping in runnable:
+        evidence = mapping.evidence
+        assert evidence is not None and evidence.sample is not None, mapping.mapping_id
+        assert evidence.sample.rows > 0 and evidence.pairs
+        assert evidence.signals.transform.state != "not_assessed"
+        assert evidence.signals.verifier.state != "not_assessed", evidence.signals.verifier
+    assessed = [m for m in runnable if m.evidence and m.evidence.signals.signature.level]
+    assert assessed  # the fixture has domains L2 declared (stars 1-5, latitude, ...)
 
     again = service.map_design(mid)
     expected = spec.model_copy(update={"spec_version": 2, "parent_version": 1})
@@ -92,18 +108,22 @@ def test_l4_replays_from_the_fixture_cassette(config_path):
 
 @pytest.mark.live_llm
 def test_record_the_l4_fixture_cassette(config_path):
+    """Records what is not already a cassette: L2 and L4 replay from theirs, so a change to
+    the verifier re-records L5 alone and leaves L4's answers as they were. A new L4 answer
+    (its prompt or inputs changed) is added to the L4 folder."""
     secrets = load_config(REPO_ROOT / "dma.yaml", env_file=REPO_ROOT / ".env").secrets
-    if secrets.anthropic_api_key is None:
-        pytest.skip("ANTHROPIC_API_KEY not set")
-    service = _service(config_path, "prefer_cache", secrets, [L2])
-    replayed = {p.stem for p in L2.glob("*.json")}
+    if secrets.anthropic_api_key is None or secrets.openai_api_key is None:
+        pytest.skip("ANTHROPIC_API_KEY or OPENAI_API_KEY not set")
+    service = _service(config_path, "prefer_cache", secrets, [L2, CASSETTES])
+    replayed = {p.stem for folder in (L2, CASSETTES) for p in folder.glob("*.json")}
     mid = _designed(service)
 
     service.map_design(mid)
 
-    shutil.rmtree(CASSETTES, ignore_errors=True)
-    CASSETTES.mkdir(parents=True)
-    for key, _ in service.workspace.llm_cache.entries():
+    shutil.rmtree(L5, ignore_errors=True)
+    L5.mkdir(parents=True)
+    for key, entry in service.workspace.llm_cache.entries():
         if key not in replayed:
-            shutil.copy(service.workspace.llm_cache.path(key), CASSETTES / f"{key}.json")
-    assert any(CASSETTES.glob("*.json"))
+            stage = L5 if entry["identity"]["prompt"]["name"] == "verification" else CASSETTES
+            shutil.copy(service.workspace.llm_cache.path(key), stage / f"{key}.json")
+    assert any(CASSETTES.glob("*.json")) and any(L5.glob("*.json"))

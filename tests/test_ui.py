@@ -1145,15 +1145,16 @@ def test_an_unassessed_design_is_shown_as_unverified(app, designing, monkeypatch
 @pytest.fixture
 def mapping(service, monkeypatch, inline_jobs):
     """A migration whose design (v001) is frozen and checked; L4 answers by entity."""
-    from design_helpers import FIELDS, ByEntityTransport, mapping_answer, proposal
+    from design_helpers import FIELDS, ByEntityTransport, WithVerifier, mapping_answer, proposal
 
     from dma.spec.objective import ObjectiveDraft
 
     def make(mappings=None, checked=True):
         answers = mappings or {e: mapping_answer(e) for e in ("order", "order_item", "order_tag")}
-        transport = ByEntityTransport([proposal()], answers)
+        transport = WithVerifier(ByEntityTransport([proposal()], answers))
         monkeypatch.setattr(
-            "dma.service.core.default_transports", lambda *_: {"anthropic": transport}
+            "dma.service.core.default_transports",
+            lambda *_: {"anthropic": transport, "openai": transport},
         )
         fields = [(f.path, f.type, f.all_null) for f in FIELDS]
         m, _ = _register_with_contract(service, monkeypatch, b'{"order_id": "o1"}\n', fields)

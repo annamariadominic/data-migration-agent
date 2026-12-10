@@ -21,6 +21,8 @@ from dma.agent.design import DesignRerun, design_silver
 from dma.agent.gold import design_gold
 from dma.agent.mapping import map_entity
 from dma.agent.objective import frame_objective
+from dma.agent.verify import PROMPT as VERIFICATION_PROMPT
+from dma.agent.verify import ToVerify, verify_entity
 from dma.config import Settings, load_config
 from dma.llm import PROVIDER_ERRORS, LLMClient, LLMError, Transport, default_transports
 from dma.service import (
@@ -28,6 +30,7 @@ from dma.service import (
     batches,
     design_validation,
     designs,
+    evidence,
     jobs,
     objectives,
     runs,
@@ -73,6 +76,7 @@ from dma.spec.design import (
     GoldDesign,
     ValidationProvenance,
 )
+from dma.spec.evidence import EVIDENCE_ALGORITHMS, EvidenceProvenance
 from dma.spec.models import MigrationSpec, Source, TargetDesign
 from dma.spec.objective import MigrationObjective, ObjectiveDraft
 from dma.workspace import Workspace
@@ -564,16 +568,9 @@ class Service:
         # the design's own profile, seed and sample size: never the current sampling config,
         # which may have changed since the design was frozen
         profile = self._design_profile(migration_id, record)
-        key_paths, value_paths = design_validation.key_and_value_paths(record.design)
         max_edge_cases = profiler.VALIDATION_EDGE_CASES
-        raws, edge_cases = profiler.validation_sample(
-            lambda: self.workspace.iter_parseable_raws(migration_id, batch_id),
-            profile.sample_size,
-            profile.seed,
-            key_paths,
-            value_paths,
-            max_edge_cases,
-        )
+        raws, edges = self._validation_sample(migration_id, record, profile)
+        edge_cases = len(edges)
         thresholds = self.settings.config.design_checks
         measured = design_validation.run_sample_execute(
             raws, contract, record.design, design_validation.not_assessed(profile, contract)
@@ -980,8 +977,169 @@ class Service:
                 "the package generated from the agent spec does not compile:\n"
                 + "\n".join(f"  - {p}" for p in problems)
             )
+        assert state.checks is not None  # a ready design has been checked
+        spec = self._gather_evidence(
+            migration_id, record, spec, contract, profile, client, state.checks.provenance
+        )
         self.workspace.write_spec(migration_id, spec.spec_version, spec.to_json())
         return spec
+
+    def _gather_evidence(
+        self,
+        migration_id: str,
+        record: DesignVersion,
+        spec: MigrationSpec,
+        contract: SourceContract,
+        profile: Profile,
+        client: LLMClient,
+        recorded: ValidationProvenance,
+    ) -> MigrationSpec:
+        """Every mapping that could run, executed on the validation sample (one Spark
+        subprocess, with its competing candidates) and judged by L5 from seeded pairs; the
+        spec with each one's evidence and its provenance. The sample is re-drawn exactly as the
+        design's data checks recorded it (their seed, size and edge-case cap) and must match
+        their digest; one that does not, or a job that fails, leaves the execution signals not
+        assessed, with why, and L5 is never asked about a mapping without pairs."""
+        scoring = self.settings.config.scoring
+        runnable = [m for m in spec.mappings if agent_spec.proposes_coverage(m)]
+        raws, edges = self._validation_sample(migration_id, record, profile, recorded)
+        digest = design_validation.sample_digest(raws)
+        provenance = EvidenceProvenance(
+            profile_id=profile.profile_id,
+            seed=recorded.seed,
+            design_sample_size=recorded.design_sample_size,
+            max_edge_cases=recorded.max_edge_cases,
+            sample_sha256=recorded.sample_sha256,
+            sample_records=len(raws),
+            edge_cases=len(edges),
+            scoring_sha256=scoring.fingerprint(),
+            verification_prompt=VERIFICATION_PROMPT,
+            algorithms=dict(EVIDENCE_ALGORITHMS),
+        )
+        spec = spec.model_copy(update={"evidence_provenance": provenance})
+        if not runnable:
+            return MigrationSpec.from_json(spec.to_json())
+        searched = {
+            m.mapping_id: evidence.candidates(spec, m, contract.fields, scoring) for m in runnable
+        }
+        requests = [
+            {
+                "mapping_id": m.mapping_id,
+                "candidates": searched[m.mapping_id][0],
+                "seed": f"{recorded.seed}:{m.mapping_id}",
+            }
+            for m in runnable
+        ]
+        measured: dict[str, Any] | None
+        not_run = ""
+        if digest != recorded.sample_sha256:
+            measured, not_run = (
+                None,
+                (
+                    f"the validation sample re-drawn now (sha256 {digest[:12]}) is not the one the "
+                    f"design's data checks measured ({recorded.sample_sha256[:12]})"
+                ),
+            )
+        else:
+            try:
+                measured = evidence.run_sample_execute(
+                    raws, edges, contract.spark_schema, spec, requests, scoring
+                )
+            except evidence.SampleExecuteFailed as exc:
+                measured, not_run = None, str(exc)
+        pairs = {
+            m.mapping_id: evidence.select_pairs(
+                (measured or {}).get(m.mapping_id, {}).get("groups", []),
+                scoring,
+                seed=f"{recorded.seed}:{m.mapping_id}",
+            )
+            for m in runnable
+        }
+        verified: dict[str, Any] = {}
+        unverified: dict[str, str] = {}
+        if measured is None:
+            unverified = {
+                m.mapping_id: f"sample execution did not run: {not_run}" for m in runnable
+            }
+        else:
+            inputs = [
+                record.generation.batch_id,
+                profile.profile_id,
+                f"design:v{record.design_version:03d}",
+                f"sample:{digest}",
+            ]
+            by_entity: dict[str, list[ToVerify]] = {}
+            for m in runnable:
+                if not pairs[m.mapping_id]:
+                    unverified[m.mapping_id] = "no pairs from sample execution to judge"
+                    continue
+                entity, column = evidence.entity_and_column(spec, m)
+                by_entity.setdefault(entity.name, []).append(
+                    ToVerify(
+                        m, column, evidence.profile_lines(spec, m, profile), pairs[m.mapping_id]
+                    )
+                )
+            entities = {e.name: e for e in spec.design.entities}
+            results = client.parallel_map(
+                lambda item: verify_entity(
+                    client, entity=entities[item[0]], items=item[1], inputs=inputs
+                ),
+                list(by_entity.items()),
+            )
+            for result in results:
+                verified.update(result.verified)
+                unverified.update(result.missing)
+        mappings = []
+        for m in spec.mappings:
+            if m not in runnable:
+                mappings.append(m)
+                continue
+            found, why = searched[m.mapping_id]
+            gathered = evidence.mapping_evidence(
+                spec,
+                m,
+                measured=None if measured is None else measured.get(m.mapping_id),
+                not_run=not_run or "the job returned nothing for it",
+                candidates_why=why,
+                verification=verified.get(m.mapping_id),
+                unverified=unverified.get(m.mapping_id, ""),
+                pairs=pairs[m.mapping_id],
+                scoring=scoring,
+            )
+            mappings.append(m.model_copy(update={"evidence": gathered}))
+        return MigrationSpec.from_json(
+            spec.model_copy(update={"mappings": tuple(mappings)}).to_json()
+        )
+
+    def _validation_sample(
+        self,
+        migration_id: str,
+        record: DesignVersion,
+        profile: Profile,
+        recorded: ValidationProvenance | None = None,
+    ) -> tuple[list[str], list[int]]:
+        """The design version's validation sample and the positions of its edge cases: drawn
+        with the design's profile seed and size and the current edge-case cap for its data
+        checks, and re-drawn exactly as those checks `recorded` it afterwards."""
+        key_paths, value_paths = design_validation.key_and_value_paths(record.design)
+        edges: list[int] = []
+        size, seed, cap = profile.sample_size, profile.seed, profiler.VALIDATION_EDGE_CASES
+        if recorded is not None:
+            size, seed, cap = (
+                recorded.design_sample_size,
+                recorded.seed,
+                recorded.max_edge_cases,
+            )
+        raws, _ = profiler.validation_sample(
+            lambda: self.workspace.iter_parseable_raws(migration_id, record.generation.batch_id),
+            size,
+            seed,
+            key_paths,
+            value_paths,
+            cap,
+            positions=edges,
+        )
+        return raws, edges
 
     def _pinned_inputs(
         self, migration_id: str, state: DesignState

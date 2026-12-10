@@ -36,6 +36,7 @@ def column(name, hints, type_="string", nullable=True):
         "description": f"the {name}",
         "semantic_role": None,
         "expected_domain": None,
+        "domain": None,
         "source_hints": list(hints),
     }
 
@@ -268,3 +269,85 @@ def objective(*questions, version=1):
         ),
         confirmed_at=datetime(2026, 12, 1, tzinfo=UTC),
     )
+
+
+def mapping_measurements(spec, requests, **changes) -> dict:
+    """What the mapping sample_execute would measure: every mapping runs cleanly on 40 rows
+    with outputs that fit every facet of its column's domain, and every candidate runs with
+    no facet fitting. `changes` replaces parts of a mapping's measurement, by mapping id."""
+    columns = {f"{e.name}.{c.name}": c for e in spec.design.entities for c in e.columns}
+    targets = {m.mapping_id: m.target for m in spec.mappings}
+    out = {}
+    for request in requests:
+        mid = request["mapping_id"]
+        column = columns[targets[mid]]
+        declared = column.domain.facets() if column.domain is not None else ()
+        out[mid] = {
+            "rows": 40,
+            "non_null_inputs": 40,
+            "failed": 0,
+            "non_null_outputs": 40,
+            "nulls_introduced": 0,
+            "facets": {f: 1.0 for f in declared},
+            "groups": [
+                {
+                    "input": [f"v{n}"],
+                    "output": f"v{n}",
+                    "failed": False,
+                    "edge": False,
+                    "count": 40 - n,
+                    "pool": "sampled",
+                    "rank": n,
+                }
+                for n in range(25)
+            ],
+            "candidates": [{**c, "outputs": 40, "facets": {}} for c in request["candidates"]],
+        } | changes.get(mid, {})
+    return out
+
+
+def verdicts_for(prompt: str, verdicts: dict) -> dict:
+    """An L5 answer for every column in the prompt: `verdicts[column]` (a verdict, or a
+    `(verdict, issue)` pair), `agree` for the rest."""
+    import re
+
+    answer = []
+    for column in re.findall(r'<mapping column="([^"]+)">', prompt):
+        verdict = verdicts.get(column, "agree")
+        verdict, issue = verdict if isinstance(verdict, tuple) else (verdict, None)
+        answer.append(
+            {
+                "column": column,
+                "verdict": verdict,
+                "issue": issue or ("none" if verdict == "agree" else "wrong_source"),
+                "suggestion": None,
+                "explanation": "scripted",
+            }
+        )
+    return {"verdicts": answer}
+
+
+class WithVerifier:
+    """A transport that answers L5 itself (`verdicts_for`), and passes every other call to
+    `inner`, whose `requests` stay free of L5 calls; L5 requests go to `l5`."""
+
+    def __init__(self, inner, verdicts=None):
+        self.inner, self.verdicts, self.l5 = inner, dict(verdicts or {}), []
+
+    @property
+    def requests(self):
+        return self.inner.requests
+
+    def parse(self, request):
+        from dma.llm import Completion
+
+        if request.output_model.__name__ != "EntityVerdicts":
+            return self.inner.parse(request)
+        self.l5.append(request)
+        answer = self.verdicts.get("__raise__")
+        if isinstance(answer, BaseException):
+            raise answer
+        output = request.output_model.model_validate(verdicts_for(request.prompt, self.verdicts))
+        return Completion(
+            output=output, resolved_model=request.model, input_tokens=1, output_tokens=1
+        )

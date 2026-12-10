@@ -14,9 +14,10 @@ replay_only` and no API key (ADR-0014, ADR-0016).
 | Folder | Recorded from | Replayed by | Re-record |
 | --- | --- | --- | --- |
 | `tests/cassettes/L1/` | L1 objective framing on `examples/fixtures/yelp_like_50.jsonl`: one framing of a fixed objective text, one three-candidate framing | `tests/test_objective_cassettes.py` (spark tier) | `uv run pytest -m live_llm tests/test_objective_cassettes.py` |
-| `tests/cassettes/L2/` | L2 silver design on the same fixture, for a fixed objective written by hand, with the L2 settings in `dma.yaml` (Anthropic) | `tests/test_design_cassettes.py` (spark tier) | `uv run pytest -m live_llm tests/test_design_cassettes.py` |
+| `tests/cassettes/L2/` | L2 silver design (prompt `design/v3`, with domain facets) on the same fixture, for a fixed objective written by hand, with the L2 settings in `dma.yaml` (Anthropic) | `tests/test_design_cassettes.py` (spark tier) | `uv run pytest -m live_llm tests/test_design_cassettes.py` |
 | `tests/cassettes/L3/` | L3 gold design of the L2 cassette's design on the same fixture, after its data checks were overridden, with the L3 settings in `dma.yaml` (Anthropic) | `tests/test_gold_cassettes.py` (spark tier) | `uv run pytest -m live_llm tests/test_gold_cassettes.py` |
 | `tests/cassettes/L4/` | L4 mapping of the L2 cassette's design on the same fixture, after its data checks were overridden (the fixture plants duplicate keys), with the L4 settings in `dma.yaml` (Anthropic) | `tests/test_mapping_cassettes.py` (spark tier) | `uv run pytest -m live_llm tests/test_mapping_cassettes.py` |
+| `tests/cassettes/L5/` | L5 verification of the L4 cassette's mappings, from the pairs the real mapping sample execution draws on the fixture, with the L5 settings in `dma.yaml` (OpenAI) | `tests/test_mapping_cassettes.py` (spark tier) | `uv run pytest -m live_llm tests/test_mapping_cassettes.py` (L2 and L4 replay from their cassettes; only calls without one go live) |
 
 The L1 cassettes are recorded with OpenAI (`CASSETTE_L1` in that test), not the Anthropic
 model `dma.yaml` configures for L1, because the provider is part of the cache key and the
@@ -90,3 +91,5 @@ skips the half line.
 
 Calls run in parallel append in the order they finish, so the log's line order can differ
 between runs; results returned to the stage are always in input order.
+
+**L5 re-recorded for `verification/v2` (#21 review).** The verifier prompt now carries each mapping's ordered source paths and the table's grain and row source, and its pairs come from the weighted draw over every value group; both change L5's cache identity, so only `tests/cassettes/L5/` was recorded again. L2, L3 and L4 cassettes are unchanged: the recorder replays L2 and L4 from theirs.

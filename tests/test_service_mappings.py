@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from design_helpers import (
     ByEntityTransport,
+    WithVerifier,
     mapping_answer,
     measurements,
     untyped,
@@ -147,8 +148,11 @@ runner = CliRunner()
 def test_cli_mapping_run_and_show(make, config_path, inline_jobs, monkeypatch):
     _, mid, _ = make([])
     # the job's own service runs L4 in parallel: answer by entity, not in call order
-    transport = ByEntityTransport([], {e: mapping_answer(e) for e in ENTITY_NAMES})
-    monkeypatch.setattr("dma.service.core.default_transports", lambda *_: {"anthropic": transport})
+    transport = WithVerifier(ByEntityTransport([], {e: mapping_answer(e) for e in ENTITY_NAMES}))
+    monkeypatch.setattr(
+        "dma.service.core.default_transports",
+        lambda *_: {"anthropic": transport, "openai": transport},
+    )
     result = runner.invoke(app, ["mapping", "run", mid, "--config", str(config_path)])
     assert result.exit_code == 0, result.output
     assert "spec v001 (agent, draft) from design v001: 9 mappings, 0 blocked" in result.output

@@ -1,4 +1,7 @@
-"""The `sample_execute` job in design-validation mode (ADR-0003, ADR-0020).
+"""The `sample_execute` job (ADR-0003): design-validation mode (ADR-0020) and mapping mode
+(T20, ADR-0018).
+
+Mapping mode is at the end of this module (`measure_mappings`). Design-validation mode:
 
 Runs a frozen design's entities on the validation sample with the same row sources the
 generated silver code uses (root rows; `posexplode` of an array, through the registry's
@@ -21,23 +24,32 @@ value the mapping decides (a key column with several hints, or none, or read fro
 that is not assessable).
 
     python -m dma.jobs.sample_execute design --input input.json --out measurements.json
+    python -m dma.jobs.sample_execute mappings --input input.json --out measurements.json
 """
 
 from __future__ import annotations
 
 import json
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pydantic import TypeAdapter
 from pyspark.errors import AnalysisException
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import StructType
 
-from dma.runtime import ops
+from dma.codegen import call_expr, mapping_plan, source_expr
+from dma.runtime import embedded, ops
 from dma.spec.models import Column as Column_
-from dma.spec.models import Entity, ExplodeRowSource, TargetDesign
+from dma.spec.models import Entity, ExpectedDomain, ExplodeRowSource, MigrationSpec, TargetDesign
+from dma.spec.operators import OperatorCall
 from dma.spec.paths import EXPLODED, SpecPath, from_record_root
+
+_OPERATOR: TypeAdapter[OperatorCall] = TypeAdapter(OperatorCall)
 
 
 def _path(path: SpecPath) -> Column:
@@ -71,7 +83,7 @@ def entity_rows(parsed: DataFrame, entity: Entity) -> DataFrame:
     if not isinstance(source, ExplodeRowSource):
         return parsed
     _, array = _array(source)
-    return parsed.select("_parsed", F.posexplode(array).alias("_src_pos", "_elem"))
+    return parsed.select("*", F.posexplode(array).alias("_src_pos", "_elem"))
 
 
 def _row_source_counts(parsed: DataFrame, entity: Entity) -> dict[str, Any] | None:
@@ -253,24 +265,435 @@ def _type_counts(
     return where | {"values": counted["values"], "contradicted": counted["contradicted"]}
 
 
+# --- Mapping mode ----------------------------------------------------------------------------
+
+CANDIDATE_CHUNK = 25
+"""Candidates measured per Spark pass (one select and one aggregate)."""
+POOL_SAMPLED = 200
+POOL_FAILURES = 50
+POOL_EDGE = 50
+"""Value groups returned per mapping, by kind: enough to pick the verifier's pairs from."""
+_NAMESPACE = {"F": F, "ops": ops, "embedded": embedded}
+_TWO_53 = float(2**53)
+
+
+@dataclass(frozen=True)
+class Cardinality:
+    """How the cardinality facet is scored (see `_facet_shares`)."""
+
+    low_top_values: int = 50
+    low_top_share: float = 0.1
+    high_distinct_share: float = 0.5
+
+
+@dataclass(frozen=True)
+class Screening:
+    """When a candidate's `low` cardinality is worth a pass of its own: only when it has
+    `min_outputs` outputs and its other declared facets reach `consistent_min`; otherwise it
+    cannot be value-consistent whatever its cardinality, and the facet is left out."""
+
+    consistent_min: float = 0.98
+    min_outputs: int = 30
+
+
+@dataclass(frozen=True)
+class MappingRequest:
+    mapping_id: str
+    candidates: tuple[dict[str, Any], ...] = ()
+    """Competing sources to execute: `{"source_paths": [str, ...], "transform": [call, ...]}`."""
+    seed: str = "0"
+    """Seeds the frequency-weighted draw of this mapping's value groups."""
+
+
+def _code(expr: str) -> Column:
+    """A generated expression: the same text the generated silver code holds, built by
+    `dma.codegen` from literals only, evaluated against the same runtime modules."""
+    return eval(expr, dict(_NAMESPACE))  # noqa: S307 - code generated from literals, not input
+
+
+def is_fatal(exc: BaseException) -> bool:
+    """Whether a failure ends the whole job rather than one mapping or candidate: the JVM or
+    its gateway is gone, or the process is out of memory. Analysis and task failures of one
+    expression are local."""
+    from py4j.protocol import Py4JNetworkError
+
+    if isinstance(exc, MemoryError | Py4JNetworkError | ConnectionError):
+        return True
+    text = str(exc)
+    return "OutOfMemoryError" in text or "SparkContext was shut down" in text
+
+
+def measure_mappings(
+    spark: SparkSession,
+    raws: list[str],
+    spark_schema: dict,
+    spec: MigrationSpec,
+    requests: Sequence[MappingRequest],
+    *,
+    edge_positions: Sequence[int] = (),
+    cardinality: Cardinality = Cardinality(),
+    screening: Screening = Screening(),
+) -> dict[str, Any]:
+    """Each requested mapping run on `raws` through the step expressions the code generator
+    writes, counted on its entity's rows. The raws at `edge_positions` are edge cases; the
+    rest are the design sample. Per mapping:
+
+    - `rows`; `non_null_inputs`: rows where any source path holds a value; `failed`: rows
+      where a failure check of the generated code fires (a step that should not give null
+      gave null from a non-null input); `non_null_outputs`; `nulls_introduced`: rows with a
+      non-null input and a null output;
+    - `facets`: the share of non-null outputs that fit each facet of the column's domain;
+    - `groups`: (source values, output, failed, edge) with counts: the most frequent failed
+      and edge groups, and a seeded draw of the rest weighted by count over every group
+      (`rank` is the draw order), to choose the verifier's pairs from;
+    - `candidates`: each competing source's exact chain, non-null outputs and facet shares,
+      or `error` when it could not be executed;
+    - `error` instead of all that when the mapping itself could not be executed.
+
+    A mapping or candidate that fails is recorded and the rest go on; only a failure of the
+    job itself (`is_fatal`) ends it. Cached frames are released whatever happens."""
+    schema = StructType.fromJson(spark_schema)
+    edges = set(edge_positions)
+    frame = spark.createDataFrame(
+        [(i, i in edges, r) for i, r in enumerate(raws)], "_i int, _is_edge boolean, _raw string"
+    )
+    parsed = frame.select(
+        "_i", "_is_edge", F.from_json("_raw", schema, {"mode": "PERMISSIVE"}).alias("_parsed")
+    ).cache()
+    entities = {e.name: e for e in spec.design.entities}
+    mappings = {m.mapping_id: m for m in spec.mappings}
+    out: dict[str, Any] = {}
+    rows_by_entity: dict[str, DataFrame] = {}
+    try:
+        for request in requests:
+            mapping = mappings[request.mapping_id]
+            entity_name, column_name = mapping.target.split(".")
+            entity = entities[entity_name]
+            column = next(c for c in entity.columns if c.name == column_name)
+            try:
+                if entity_name not in rows_by_entity:
+                    rows_by_entity[entity_name] = entity_rows(parsed, entity).cache()
+                rows = rows_by_entity[entity_name]
+                result = _measure_mapping(
+                    rows, spec, mapping, column.domain, cardinality, request.seed
+                )
+            except Exception as exc:
+                if is_fatal(exc):
+                    raise
+                out[request.mapping_id] = {"error": _first_line(exc)}
+                continue
+            result["candidates"] = _measure_candidates(
+                rows, request.candidates, column.domain, cardinality, screening
+            )
+            out[request.mapping_id] = result
+    finally:
+        for rows in rows_by_entity.values():
+            rows.unpersist()
+        parsed.unpersist()
+    return out
+
+
+def _uniform(seed: str, *columns: str) -> Column:
+    """A uniform value in (0, 1) per row, fixed by `seed` and the row's values."""
+    hashed = F.pmod(F.xxhash64(F.lit(seed), *[F.col(c) for c in columns]), F.lit(2**53))
+    return (hashed.cast("double") + F.lit(1.0)) / F.lit(_TWO_53 + 2.0)
+
+
+def _measure_mapping(
+    rows: DataFrame,
+    spec: MigrationSpec,
+    mapping: Any,
+    domain: ExpectedDomain | None,
+    cardinality: Cardinality,
+    seed: str,
+) -> dict[str, Any]:
+    plan = mapping_plan(spec, mapping)
+    steps = rows
+    for step in plan.steps:
+        steps = steps.withColumn(step.column, _code(step.expr))
+    inputs = [_code(source_expr(p)) for p in mapping.source_paths]
+    failed = F.lit(False)
+    for check in plan.checks:
+        failed = failed | (_code(check.input).isNotNull() & F.col(check.output).isNull())
+    any_input = F.lit(False)
+    for value in inputs:
+        any_input = any_input | value.isNotNull()
+    result = F.col(plan.result)
+    measured = steps.select(
+        any_input.alias("_in"),
+        F.coalesce(failed, F.lit(False)).alias("_failed"),
+        result.alias("_out"),
+        F.to_json(F.array(*inputs)).alias("_input_json"),
+        F.to_json(F.array(result)).alias("_output_json"),
+        F.col("_is_edge").alias("_edge"),
+    ).cache()
+    try:
+        counted = measured.select(
+            F.count(F.lit(1)).alias("rows"),
+            F.count(F.when(F.col("_in"), 1)).alias("non_null_inputs"),
+            F.count(F.when(F.col("_failed"), 1)).alias("failed"),
+            F.count("_out").alias("non_null_outputs"),
+            F.count(F.when(F.col("_in") & F.col("_out").isNull(), 1)).alias("nulls_introduced"),
+        ).first()
+        assert counted is not None
+        facets = _facet_shares(measured, "_out", domain, cardinality)
+        grouped = measured.groupBy("_input_json", "_output_json", "_failed", "_edge").count()
+        groups = _groups(grouped, seed)
+    finally:
+        measured.unpersist()
+    return {**counted.asDict(), "facets": facets, "groups": groups}
+
+
+def _groups(grouped: DataFrame, seed: str) -> list[dict[str, Any]]:
+    """The most frequent failed and edge groups, then a draw of the groups that did not fail
+    weighted by their counts: each group's key is u ** (1 / count) for a seeded uniform u
+    (Efraimidis-Spirakis), so the first `POOL_SAMPLED` by key are a weighted sample without
+    replacement over every group, rare values included, the same for the same seed."""
+    picks: list[tuple[str, DataFrame]] = [
+        (
+            "failed",
+            grouped.where("_failed")
+            .orderBy(F.desc("count"), "_input_json", "_output_json")
+            .limit(POOL_FAILURES),
+        ),
+        (
+            "edge",
+            grouped.where("_edge AND NOT _failed")
+            .orderBy(F.desc("count"), "_input_json", "_output_json")
+            .limit(POOL_EDGE),
+        ),
+    ]
+    keyed = grouped.where(~F.col("_failed")).withColumn(
+        "_key", F.log(_uniform(seed, "_input_json", "_output_json", "_edge")) / F.col("count")
+    )
+    picks.append(
+        (
+            "sampled",
+            keyed.orderBy(F.desc("_key"), "_input_json", "_output_json").limit(POOL_SAMPLED),
+        )
+    )
+    out: list[dict[str, Any]] = []
+    for kind, frame in picks:
+        for rank, row in enumerate(frame.collect()):
+            out.append(
+                {
+                    "input": json.loads(row["_input_json"]),
+                    "output": json.loads(row["_output_json"])[0],
+                    "failed": bool(row["_failed"]),
+                    "edge": bool(row["_edge"]),
+                    "count": row["count"],
+                    "pool": kind,
+                    "rank": rank,
+                }
+            )
+    return out
+
+
+def candidate_expr(paths: Sequence[SpecPath], calls: Sequence[OperatorCall]) -> str:
+    """A chain over source paths as one expression, as the generated steps compute it: the
+    first path through each call, a multi-input first call taking every path."""
+    from dma.spec.operators import REGISTRY
+
+    expr = source_expr(paths[0])
+    for n, call in enumerate(calls):
+        inputs = [expr]
+        if n == 0 and REGISTRY[call.op].multi_input:
+            inputs += [source_expr(p) for p in paths[1:]]
+        expr = call_expr(call, inputs)
+    return expr
+
+
+def _measure_candidates(
+    rows: DataFrame,
+    candidates: Sequence[dict[str, Any]],
+    domain: ExpectedDomain | None,
+    cardinality: Cardinality,
+    screening: Screening,
+) -> list[dict[str, Any]]:
+    """Every candidate's exact chain, outputs and facet shares; candidates Spark can analyse
+    run `CANDIDATE_CHUNK` at a time in one select and one aggregate. A chunk that fails is
+    retried one candidate at a time, so one bad candidate never hides the others."""
+    results: list[dict[str, Any]] = [
+        {"source_paths": list(c["source_paths"]), "transform": list(c.get("transform", ()))}
+        for c in candidates
+    ]
+    ready: list[tuple[int, Column]] = []
+    for n, candidate in enumerate(candidates):
+        try:
+            paths = [SpecPath.parse(p) for p in candidate["source_paths"]]
+            calls = [_OPERATOR.validate_python(raw) for raw in candidate.get("transform", ())]
+            value = _code(candidate_expr(paths, calls))
+            rows.select(value).schema  # noqa: B018 - analysis only
+        except Exception as exc:
+            if is_fatal(exc):
+                raise
+            results[n]["error"] = _first_line(exc)
+            continue
+        ready.append((n, value))
+    for start in range(0, len(ready), CANDIDATE_CHUNK):
+        chunk = ready[start : start + CANDIDATE_CHUNK]
+        try:
+            measured = _measure_chunk(rows, chunk, domain, cardinality, screening)
+        except Exception as exc:
+            if is_fatal(exc):
+                raise
+            measured = {}
+            for one in chunk:
+                try:
+                    measured |= _measure_chunk(rows, [one], domain, cardinality, screening)
+                except Exception as inner:
+                    if is_fatal(inner):
+                        raise
+                    measured[one[0]] = {"error": _first_line(inner)}
+        for n, found in measured.items():
+            results[n] |= found
+    return results
+
+
+def _measure_chunk(
+    rows: DataFrame,
+    chunk: Sequence[tuple[int, Column]],
+    domain: ExpectedDomain | None,
+    cardinality: Cardinality,
+    screening: Screening,
+) -> dict[int, dict[str, Any]]:
+    executed = rows.select(*[value.alias(f"_c{n}") for n, value in chunk]).cache()
+    try:
+        declared = domain.facets() if domain is not None else ()
+        aggregates = []
+        for n, _ in chunk:
+            aggregates += _facet_counts(f"_c{n}", domain, prefix=f"_c{n}_")
+        counted = executed.select(*aggregates).first()
+        assert counted is not None
+        out: dict[int, dict[str, Any]] = {}
+        for n, _ in chunk:
+            outputs = counted[f"_c{n}_n"]
+            shares = _shares(counted, f"_c{n}_", domain, outputs, cardinality)
+            others = [f for f in declared if f != "cardinality"]
+            if (
+                domain is not None
+                and domain.cardinality == "low"
+                and outputs >= screening.min_outputs
+                and all(shares.get(f, 0.0) >= screening.consistent_min for f in others)
+            ):
+                shares["cardinality"] = _low_cover(executed, f"_c{n}", outputs, cardinality)
+            out[n] = {"outputs": outputs, "facets": shares if outputs else {}}
+        return out
+    finally:
+        executed.unpersist()
+
+
+def _facet_counts(name: str, domain: ExpectedDomain | None, *, prefix: str) -> list[Column]:
+    """Aggregates over column `name`: its non-null values, distinct values and how many fit
+    each declared facet (range, accepted values, pattern by Spark's own Java regex)."""
+    value = F.col(name)
+    present = value.isNotNull()
+    aggregates = [
+        F.count(value).alias(f"{prefix}n"),
+        F.count_distinct(value).alias(f"{prefix}distinct"),
+    ]
+    if domain is None:
+        return aggregates
+    facets = domain.facets()
+    if "range" in facets:
+        inside = present
+        if domain.min is not None:
+            inside = inside & (value >= F.lit(domain.min))
+        if domain.max is not None:
+            inside = inside & (value <= F.lit(domain.max))
+        aggregates.append(F.count(F.when(inside, 1)).alias(f"{prefix}range"))
+    if "accepted_values" in facets:
+        accepted = present & value.cast("string").isin(*(domain.accepted_values or ()))
+        aggregates.append(F.count(F.when(accepted, 1)).alias(f"{prefix}accepted_values"))
+    if "pattern" in facets:
+        matched = present & value.cast("string").rlike(f"^(?:{domain.pattern})$")
+        aggregates.append(F.count(F.when(matched, 1)).alias(f"{prefix}pattern"))
+    return aggregates
+
+
+def _shares(
+    counted: Any, prefix: str, domain: ExpectedDomain | None, n: int, cardinality: Cardinality
+) -> dict[str, float]:
+    if domain is None or not domain.facets() or n == 0:
+        return {}
+    shares: dict[str, float] = {}
+    for facet in ("range", "accepted_values", "pattern"):
+        if facet in domain.facets():
+            shares[facet] = counted[f"{prefix}{facet}"] / n
+    distinct = counted[f"{prefix}distinct"]
+    if domain.cardinality == "unique":
+        shares["cardinality"] = distinct / n
+    elif domain.cardinality == "high":
+        shares["cardinality"] = min(1.0, distinct / n / cardinality.high_distinct_share)
+    return shares
+
+
+def _low_cover(frame: DataFrame, name: str, n: int, cardinality: Cardinality) -> float:
+    """`low` cardinality: the share of the values covered by the K most frequent, K the
+    smaller of `low_top_values` and `low_top_share` of the values (so a small sample is not
+    covered by its own every value)."""
+    value = F.col(name)
+    k = max(1, min(cardinality.low_top_values, math.ceil(n * cardinality.low_top_share)))
+    top = frame.where(value.isNotNull()).groupBy(value).count().orderBy(F.desc("count")).limit(k)
+    covered = top.select(F.sum("count")).first()
+    assert covered is not None
+    return (covered[0] or 0) / n
+
+
+def _facet_shares(
+    frame: DataFrame,
+    name: str,
+    domain: ExpectedDomain | None,
+    cardinality: Cardinality,
+) -> dict[str, float]:
+    """The share of the non-null values in `name` that fit each declared facet; empty when
+    the domain declares none or there are no values. Cardinality: `unique` is distinct values
+    over values; `low` as `_low_cover`; `high` distinct over values relative to
+    `high_distinct_share`, capped at 1."""
+    if domain is None or not domain.facets():
+        return {}
+    counted = frame.select(*_facet_counts(name, domain, prefix="_f_")).first()
+    assert counted is not None
+    n = counted["_f_n"]
+    shares = _shares(counted, "_f_", domain, n, cardinality)
+    if n and domain.cardinality == "low":
+        shares["cardinality"] = _low_cover(frame, name, n, cardinality)
+    return shares
+
+
 def main(argv: list[str] | None = None) -> None:
     import argparse
 
     from dma.runtime.session import build_session
     from dma.workspace import write_json
 
-    parser = argparse.ArgumentParser(description="Sample execution of a frozen design.")
-    parser.add_argument("mode", choices=["design"])
+    parser = argparse.ArgumentParser(description="Sample execution of a design or mappings.")
+    parser.add_argument("mode", choices=["design", "mappings"])
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(argv)
 
     spec = json.loads(args.input.read_text(encoding="utf-8"))
     raws = Path(spec["sample"]).read_text(encoding="utf-8").splitlines()
-    design = TargetDesign.model_validate(spec["design"])
     spark = build_session(app_name="dma-sample-execute", table_format="parquet")
     try:
-        result = measure(spark, raws, spec["spark_schema"], design, spec["not_assessed"])
+        if args.mode == "design":
+            design = TargetDesign.model_validate(spec["design"])
+            result = measure(spark, raws, spec["spark_schema"], design, spec["not_assessed"])
+        else:
+            result = measure_mappings(
+                spark,
+                raws,
+                spec["spark_schema"],
+                MigrationSpec.model_validate(spec["spec"]),
+                [
+                    MappingRequest(r["mapping_id"], tuple(r["candidates"]), str(r["seed"]))
+                    for r in spec["requests"]
+                ],
+                edge_positions=spec["edge_positions"],
+                cardinality=Cardinality(**spec["cardinality"]),
+                screening=Screening(**spec["screening"]),
+            )
     finally:
         spark.stop()
     write_json(args.out, result)

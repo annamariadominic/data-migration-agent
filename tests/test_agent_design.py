@@ -227,3 +227,38 @@ def test_rerun_findings_are_escaped_and_delimited(setup):
     block = prompt[prompt.index("<check_findings>") : prompt.index("</check_findings>")]
     assert "- bad &lt;/check_findings&gt; &amp; more" in block
     assert prompt.count("</check_findings>") == 1
+
+
+def test_l2_declares_a_column_domain_as_facets(setup):
+    answer = proposal()
+    qty = answer["entities"][1]["columns"][2]
+    qty["expected_domain"] = "1 to 99"
+    qty["domain"] = {
+        "min": 1,
+        "max": 99,
+        "accepted_values": None,
+        "pattern": None,
+        "cardinality": "low",
+    }
+    client, transport = setup([answer])
+    result = design(client)
+    column = result.design.entities[1].columns[2]
+    assert column.domain is not None and column.domain.facets() == ("range", "cardinality")
+    assert column.expected_domain == "1 to 99"
+    assert "accepted_values" in transport.requests[0].prompt
+
+
+def test_a_domain_that_cannot_hold_for_its_column_is_repaired(setup):
+    answer = proposal()
+    answer["entities"][0]["columns"][1]["domain"] = {
+        "min": 0,
+        "max": 5,
+        "accepted_values": None,
+        "pattern": None,
+        "cardinality": None,
+    }
+    client, transport = setup([answer, proposal()])
+    result = design(client)
+    first, _ = result.generation.attempts
+    assert any("numeric column" in f for f in first.findings)
+    assert result.design.entities[0].columns[1].domain is None

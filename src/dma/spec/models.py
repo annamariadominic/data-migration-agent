@@ -12,6 +12,7 @@ trailing newline, so a spec read back and written again is byte-identical.
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from collections.abc import Iterable
 from typing import Annotated, Literal, Self
@@ -19,9 +20,10 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, JsonValue, model_validator
 
 from dma.spec.base import StrictModel
+from dma.spec.evidence import Evidence, EvidenceProvenance
 from dma.spec.gold import GoldTable, RejectedGold, UnansweredQuestion, validate_gold
 from dma.spec.names import ColumnRef, ColumnType, MappingId, Name, RuleId, TableOrColumnRef
-from dma.spec.operators import OperatorCall
+from dma.spec.operators import _NUMERIC, OperatorCall, compile_pattern
 from dma.spec.paths import RootPath, SpecPath
 
 MODEL_VERSION: Literal[1] = 1
@@ -72,6 +74,48 @@ class ForeignKey(StrictModel):
         return self
 
 
+MAX_ACCEPTED_VALUES = 50
+
+
+class ExpectedDomain(StrictModel):
+    """The values a column should hold, as facets the value signature checks on sample
+    outputs (ADR-0018). Every facet is optional; a domain with none declares nothing.
+
+    - `min` / `max`: a numeric range, inclusive, for numeric columns;
+    - `accepted_values`: at most 50 values, compared with the output written as a string;
+    - `pattern`: a (Java) regular expression the whole value matches, for string columns;
+    - `cardinality`: `unique` (every value distinct), `low` (a few values cover nearly every
+      row) or `high` (most values distinct)."""
+
+    min: float | None = None
+    max: float | None = None
+    accepted_values: tuple[str, ...] | None = Field(default=None, max_length=MAX_ACCEPTED_VALUES)
+    pattern: str | None = None
+    cardinality: Literal["unique", "low", "high"] | None = None
+
+    @model_validator(mode="after")
+    def _facets_are_sound(self) -> Self:
+        if self.min is not None and self.max is not None and self.min > self.max:
+            raise ValueError(f"domain min {self.min} is above its max {self.max}")
+        if self.pattern is not None:
+            try:
+                compile_pattern(self.pattern)
+            except re.error as exc:
+                raise ValueError(f"domain pattern {self.pattern!r} does not parse: {exc}") from None
+        return self
+
+    def facets(self) -> tuple[str, ...]:
+        """The declared facets, in a fixed order: range, accepted_values, pattern,
+        cardinality."""
+        declared = {
+            "range": self.min is not None or self.max is not None,
+            "accepted_values": bool(self.accepted_values),
+            "pattern": self.pattern is not None,
+            "cardinality": self.cardinality is not None,
+        }
+        return tuple(name for name, on in declared.items() if on)
+
+
 class Column(StrictModel):
     name: Name
     type: ColumnType
@@ -79,7 +123,25 @@ class Column(StrictModel):
     description: str = ""
     semantic_role: str | None = None
     expected_domain: str | None = None
+    """The domain in words, for people and prompts."""
+    domain: ExpectedDomain | None = None
+    """The domain as facets the value signature can check; None declares none."""
     source_hints: tuple[SpecPath, ...] = ()
+
+    @model_validator(mode="after")
+    def _domain_fits_the_type(self) -> Self:
+        domain = self.domain
+        if domain is None:
+            return self
+        if "range" in domain.facets() and not _NUMERIC.fullmatch(self.type):
+            raise ValueError(
+                f"column {self.name} ({self.type}): a domain range (min/max) needs a numeric column"
+            )
+        if domain.pattern is not None and self.type != "string":
+            raise ValueError(
+                f"column {self.name} ({self.type}): a domain pattern needs a string column"
+            )
+        return self
 
 
 class Entity(StrictModel):
@@ -165,8 +227,9 @@ class Mapping(StrictModel):
     rationale: str | None = None
     alternatives: tuple[Alternative, ...] = ()
     proposer_confidence: Literal["high", "medium", "low"] | None = None
-    evidence: dict[str, JsonValue] | None = None
-    """Sample-execution and verifier evidence; its shape is settled in T14 and T20."""
+    evidence: Evidence | None = None
+    """Sample-execution and verifier evidence (T20); None until gathered, and for mappings
+    that cannot run (blocked or unsupported)."""
     score: int | None = Field(default=None, ge=0, le=100)
     review: Review = Review()
 
@@ -229,6 +292,8 @@ class MigrationSpec(StrictModel):
     rules: tuple[QualityRule, ...] = ()
     source_dispositions: tuple[SourceDisposition, ...] = ()
     change_log: tuple[ChangeLogEntry, ...] = ()
+    evidence_provenance: EvidenceProvenance | None = None
+    """What the mappings' evidence was gathered from (agent specs); None otherwise."""
 
     @model_validator(mode="after")
     def _ids_are_unique(self) -> Self:

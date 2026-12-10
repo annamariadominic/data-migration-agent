@@ -170,7 +170,7 @@ class EntityPlan:
         return any(e.startswith("embedded.") for e in exprs)
 
 
-def _source_expr(path: SpecPath) -> str:
+def source_expr(path: SpecPath) -> str:
     """`F.col("_parsed")[key][key]...`: indexed by segment, never a dotted string (ADR-0007).
     An `@elem` path starts at the exploded element instead."""
     if path.segments[0] is EXPLODED:
@@ -178,7 +178,7 @@ def _source_expr(path: SpecPath) -> str:
     return 'F.col("_parsed")' + "".join(f"[{literal(seg)}]" for seg in path.segments)
 
 
-def _call(call: OperatorCall, inputs: list[str]) -> str:
+def call_expr(call: OperatorCall, inputs: list[str]) -> str:
     """`ops.<op>(<inputs>, <arg>=<literal>, ...)`: the call's arguments as literals."""
     args = call.model_dump(exclude={"op"})
     return (
@@ -194,17 +194,17 @@ def _checked(call: OperatorCall, input_expr: str) -> str:
     return input_expr
 
 
-def _mapping_plan(spec: MigrationSpec, mapping: Mapping) -> MappingPlan:
+def mapping_plan(spec: MigrationSpec, mapping: Mapping) -> MappingPlan:
     prefix = f"_{mapping.mapping_id}_s"
-    steps = [Step(f"{prefix}0", _source_expr(mapping.source_paths[0]))]
+    steps = [Step(f"{prefix}0", source_expr(mapping.source_paths[0]))]
     checks = []
     diagnostics = []
     for n, call in enumerate(mapping.transform, start=1):
         entry = REGISTRY[call.op]
         inputs = [f"F.col({literal(steps[-1].column)})"]
         if entry.multi_input:
-            inputs += [_source_expr(p) for p in mapping.source_paths[1:]]
-        steps.append(Step(f"{prefix}{n}", _call(call, inputs)))
+            inputs += [source_expr(p) for p in mapping.source_paths[1:]]
+        steps.append(Step(f"{prefix}{n}", call_expr(call, inputs)))
         if not entry.produces_null_on_purpose(call):
             reason = f"transform_failed:{mapping.mapping_id}:{call.op}"
             column = mapping.target.split(".")[1]
@@ -229,14 +229,14 @@ def _explode_plan(entity: Entity) -> ExplodePlan | None:
     source = entity.row_source
     if not isinstance(source, ExplodeRowSource):
         return None
-    array = _source_expr(SpecPath(source.path.segments[:-1]))
+    array = source_expr(SpecPath(source.path.segments[:-1]))
     if source.pre_transform is None:
         return ExplodePlan(array, None, None)
     if REGISTRY[source.pre_transform.op].produces_null_on_purpose(source.pre_transform):
-        return ExplodePlan(_call(source.pre_transform, [array]), None, None)
+        return ExplodePlan(call_expr(source.pre_transform, [array]), None, None)
     reason = f"transform_failed:row_source:{source.pre_transform.op}"
     return ExplodePlan(
-        _call(source.pre_transform, [array]), _checked(source.pre_transform, array), reason
+        call_expr(source.pre_transform, [array]), _checked(source.pre_transform, array), reason
     )
 
 
@@ -246,7 +246,7 @@ def _entity_plan(spec: MigrationSpec, entity: Entity) -> EntityPlan:
     if not (entity.name.isidentifier() and entity.name.isascii()):
         raise ValueError(f"entity name {entity.name!r} is not a Python identifier")
     mine = [m for m in executable_mappings(spec) if m.target.split(".")[0] == entity.name]
-    plans = {m.target.split(".")[1]: _mapping_plan(spec, m) for m in mine}
+    plans = {m.target.split(".")[1]: mapping_plan(spec, m) for m in mine}
     columns = tuple(
         OutputColumn(c.name, c.type, plans[c.name].result if c.name in plans else None)
         for c in entity.columns

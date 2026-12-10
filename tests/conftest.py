@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from design_helpers import measurements
+from design_helpers import mapping_measurements, measurements
 
 from dma.spec.objective import ObjectiveDraft
 
@@ -40,6 +40,10 @@ def _no_spark_subprocess_outside_the_spark_tier(request, monkeypatch):
     monkeypatch.setattr(
         "dma.service.design_validation.run_sample_execute",
         lambda raws, contract, design, skip: measurements(design),
+    )
+    monkeypatch.setattr(
+        "dma.service.evidence.run_sample_execute",
+        lambda raws, edges, schema, spec, requests, scoring: mapping_measurements(spec, requests),
     )
 
 
@@ -257,7 +261,7 @@ DESIGN_DRAFT = ObjectiveDraft(
 def designed_migration(config_path, monkeypatch):
     """A migration with one upload, a confirmed objective and an L2 design (checked unless
     `checked=False`); `script` answers the LLM calls after L2. `.build` makes the service."""
-    from design_helpers import FIELDS, proposal
+    from design_helpers import FIELDS, WithVerifier, proposal
 
     from dma.config import Settings, load_config
     from dma.llm import ScriptedTransport
@@ -276,8 +280,8 @@ def designed_migration(config_path, monkeypatch):
 
     monkeypatch.setattr("dma.service.batches.run_infer_schema", infer)
 
-    def build(script, *, mode="prefer_cache", counts=None, checked=True):
-        transport = ScriptedTransport(script)
+    def build(script, *, mode="prefer_cache", counts=None, checked=True, verdicts=None):
+        transport = WithVerifier(ScriptedTransport(script), verdicts)
         transports = {"anthropic": transport, "openai": transport}
         loaded = load_config(config_path, env_file=None)
         # one L4 call at a time, so the scripted answers meet the entities in order
