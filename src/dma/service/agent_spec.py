@@ -35,6 +35,7 @@ from dma.spec.models import (
     SourceDisposition,
     TargetDesign,
 )
+from dma.spec.objective import key_columns
 from dma.spec.paths import Segment, SpecPath, from_record_root
 
 _CONTAINERS = ("struct", "array")
@@ -127,7 +128,11 @@ def proposes_coverage(mapping: Mapping) -> bool:
     """Whether a mapping counts as reading its source paths: a supported mapping that spec
     validity did not block and review did not reject. This is proposed coverage, what the
     draft would read once approved; what a run actually read is measured by the run itself."""
-    return mapping.unsupported is None and mapping.review.status not in ("blocked", "rejected")
+    return (
+        mapping.unsupported is None
+        and mapping.invalid is None
+        and mapping.review.status not in ("blocked", "rejected")
+    )
 
 
 REJECTED_IN_REVIEW = "rejected_in_review"
@@ -247,13 +252,13 @@ def package_findings(spec: MigrationSpec, contract_schema: dict) -> list[str]:
 
 
 def execution_blockers(spec: MigrationSpec) -> list[str]:
-    """The key and non-nullable columns with no mapping that could run (blocked, rejected,
-    unsupported or missing): their tables cannot be built from this draft as it stands. A
-    nullable column in the same position is filled with nulls and is not a blocker."""
+    """The key (primary, dedup or foreign) and non-nullable columns with no mapping that could
+    run (blocked, rejected, unsupported or missing): their tables cannot be built from this
+    draft as it stands. Any other nullable column is filled with nulls and is not a blocker."""
     by_target = {m.target: m for m in spec.mappings}
     blockers = []
     for entity in spec.design.entities:
-        keys = set(entity.primary_key)
+        keys = key_columns(entity)
         for column in entity.columns:
             if column.nullable and column.name not in keys:
                 continue
@@ -263,8 +268,10 @@ def execution_blockers(spec: MigrationSpec) -> list[str]:
                 continue
             if mapping is None:
                 why = "no mapping"
-            elif mapping.review.status in ("blocked", "rejected"):
-                why = f"{mapping.mapping_id} is {mapping.review.status}"
+            elif mapping.invalid is not None:
+                why = f"{mapping.mapping_id} is blocked by spec validity"
+            elif mapping.review.status == "rejected":
+                why = f"{mapping.mapping_id} is rejected"
             else:
                 why = f"{mapping.mapping_id} is unsupported"
             role = "a key column" if column.name in keys else "a non-nullable column"

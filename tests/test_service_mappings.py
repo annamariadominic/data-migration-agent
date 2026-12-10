@@ -204,7 +204,7 @@ def test_a_compiling_draft_names_its_execution_blockers(make):
         "order.meta_flag",
     }
     assert execution_blockers(spec) == [
-        "order.order_id: a key column with m-001 is blocked, so order cannot run"
+        "order.order_id: a key column with m-001 is blocked by spec validity, so order cannot run"
     ]
 
 

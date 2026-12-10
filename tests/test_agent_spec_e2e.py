@@ -34,13 +34,21 @@ def test_an_approved_agent_spec_generates_and_publishes(config_path):
 
     blocked = [m.mapping_id for m in draft.mappings if m.review.status == "blocked"]
     approvable = [m.mapping_id for m in draft.mappings if m.mapping_id not in blocked]
-    service.approve_mappings(mid, approvable, who="e2e")
+    service.approve_mappings(
+        mid, approvable, who="e2e", expected=service.review_state(mid).revision
+    )
     if blocked:
-        service.reject_mappings(mid, blocked, who="e2e", note="blocked by validity")
-    saved = service.save_review(mid, who="e2e")
+        service.reject_mappings(
+            mid,
+            blocked,
+            who="e2e",
+            note="blocked by validity",
+            expected=service.review_state(mid).revision,
+        )
+    saved = service.save_review(mid, who="e2e", expected=service.review_state(mid).revision)
     assert saved.status == "in_review" and saved.parent_version == draft.spec_version
 
-    approved = service.approve_spec(mid, who="e2e")
+    approved = service.approve_spec(mid, who="e2e", expected=service.review_state(mid).revision)
     assert approved.status == "approved" and approved.origin == "agent"
     assert service.get_spec(mid) == approved
 

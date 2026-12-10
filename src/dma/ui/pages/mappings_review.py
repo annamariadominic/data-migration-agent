@@ -13,7 +13,7 @@ from typing import TypeVar
 
 import streamlit as st
 
-from dma.service import ReviewRefused, ServiceError
+from dma.service import ServiceError, review
 from dma.service.agent_spec import execution_blockers
 from dma.spec.models import MigrationSpec
 from dma.spec.review import ApprovalEntry
@@ -150,7 +150,7 @@ def _show(spec: MigrationSpec) -> None:
                         "source": ", ".join(str(p) for p in m.source_paths) or "-",
                         "transform": "-" if m.unsupported else _chain(spec, m.mapping_id),
                         "confidence": m.proposer_confidence or "",
-                        "status": m.review.status.replace("_", " "),
+                        "status": review.status_text(m).replace("_", " "),
                         "rationale": m.unsupported or m.rationale or "",
                     }
                     for m in mine
@@ -177,6 +177,11 @@ version = st.selectbox(
     key=spec_key,
     format_func=lambda v: f"v{v:03d}" + (" (latest)" if v == specs[0].spec_version else ""),
 )
+if version != specs[0].spec_version:
+    st.info(
+        f"Inspecting v{version:03d}, read-only. The review below acts on the latest version, "
+        f"v{specs[0].spec_version:03d}."
+    )
 _show(next(s for s in specs if s.spec_version == version))
 
 
@@ -219,7 +224,7 @@ def _submit(call: Callable[[], T], flash: Callable[[T], str]) -> None:
     """Run a review call; flash what it did, or show why the service refused it."""
     try:
         result = call()
-    except ReviewRefused as error:
+    except ServiceError as error:  # refused, stale, or a conflicting writer
         st.session_state["review_error"] = str(error)
     else:
         st.session_state["review_flash"] = flash(result)
@@ -257,12 +262,22 @@ if error := st.session_state.pop("review_error", None):
 _latest_run(migration_id)
 
 latest, preview = state.spec, state.preview
+# The revision the reviewer saw is the one the previous render showed: a click reruns the
+# page, which reads the state afresh, so acting on that would accept whatever changed since.
+seen_key = f"review_seen:{migration_id}"
+seen: str = st.session_state.get(seen_key, state.revision)
+scope = f"{migration_id}:v{latest.spec_version}"  # widget state never leaks across them
 if latest.status == "approved":
     st.success(f"Spec v{latest.spec_version:03d} has final approval: it can run.")
     st.stop()
 
 by_id = {m.mapping_id: m for m in preview.mappings}
-group_label = {"blocked": "blocked", "mandatory": "mandatory review", "score": "by score"}
+group_label = {
+    "blocked": "blocked",
+    "mandatory": "mandatory review",
+    "score": "by score",
+    "decided": "decided",
+}
 st.caption(
     f"spec v{latest.spec_version:03d} ({latest.status}), with pending actions applied. Order: "
     "blocked, then mandatory review by criticality, then (100 - score) x impact."
@@ -276,7 +291,7 @@ def _queue_row(item) -> dict:
     return {
         "mapping": m.mapping_id,
         "target": m.target,
-        "status": m.review.status.replace("_", " "),
+        "status": review.status_text(m).replace("_", " "),
         "score": None if evidence is None else evidence.score,
         "evidence": m.coverage_text,
         "missing": "" if evidence is None else ", ".join(evidence.missing),
@@ -289,26 +304,46 @@ def _queue_row(item) -> dict:
 # LLM text (reasons, refinements) echoes source data: st.dataframe only.
 st.dataframe([_queue_row(item) for item in state.queue], hide_index=True)
 
+with st.expander("Inspect a mapping's evidence (read-only)"):
+    inspected = st.selectbox(
+        "Mapping",
+        [item.mapping_id for item in state.queue],
+        key=f"review_inspect:{scope}",
+        format_func=lambda i: f"{i} {by_id[i].target}",
+    )
+    if inspected is not None:
+        st.text("\n".join(review.evidence_lines(by_id[inspected])))
+
 with st.container(border=True):
     st.subheader("Review actions")
     who = st.text_input("Reviewer", value="user", key="review_who")
     ids = st.multiselect(
         "Mappings",
         [item.mapping_id for item in state.queue],
-        key="review_ids",
+        key=f"review_ids:{scope}",
         format_func=lambda i: f"{i} {by_id[i].target}",
     )
-    note = st.text_input("Note (optional)", key="review_note")
+    note = st.text_input("Note (optional)", key=f"review_note:{scope}")
     left, middle, right = st.columns(3)
     if left.button("Approve", key="review_approve", disabled=not ids):
         _submit(
-            lambda: service.approve_mappings(reviewed, ids, who=who, note=note or None), _logged
+            lambda: service.approve_mappings(
+                reviewed, ids, who=who, note=note or None, expected=seen
+            ),
+            _logged,
         )
     if middle.button("Reject", key="review_reject", disabled=not ids):
-        _submit(lambda: service.reject_mappings(reviewed, ids, who=who, note=note or None), _logged)
+        _submit(
+            lambda: service.reject_mappings(
+                reviewed, ids, who=who, note=note or None, expected=seen
+            ),
+            _logged,
+        )
     if right.button("Approve all provisional", key="review_approve_provisional"):
         _submit(
-            lambda: service.approve_all_provisional(reviewed, who=who, note=note or None),
+            lambda: service.approve_all_provisional(
+                reviewed, who=who, note=note or None, expected=seen
+            ),
             _logged,
         )
 
@@ -330,7 +365,7 @@ with st.container(border=True):
     else:
         st.caption("None: every action so far is saved in a spec version.")
     if st.button("Save review", key="save_review", type="primary", disabled=not state.pending):
-        _submit(lambda: service.save_review(reviewed, who=who), _saved)
+        _submit(lambda: service.save_review(reviewed, who=who, expected=seen), _saved)
 
 with st.container(border=True):
     st.subheader("Final approval")
@@ -346,4 +381,6 @@ with st.container(border=True):
     else:
         st.info("Every precondition holds.")
     if st.button("Approve spec", key="approve_spec", disabled=bool(findings)):
-        _submit(lambda: service.approve_spec(reviewed, who=who), _approved)
+        _submit(lambda: service.approve_spec(reviewed, who=who, expected=seen), _approved)
+
+st.session_state[seen_key] = state.revision  # what this render showed

@@ -2,6 +2,7 @@
 
 from dma.service.core import Service, open_service
 from dma.service.errors import (
+    ApprovalsLogDamaged,
     BatchFilesChanged,
     BatchIncomplete,
     BatchNotFound,
@@ -25,6 +26,7 @@ from dma.service.errors import (
     ReviewRefused,
     RunNotFound,
     ServiceError,
+    SpecConflict,
     SpecNotFound,
     SpecNotReady,
 )
@@ -57,6 +59,7 @@ from dma.service.models import (
 )
 
 __all__ = [
+    "ApprovalsLogDamaged",
     "Batch",
     "BatchFile",
     "BatchFilesChanged",
@@ -89,6 +92,7 @@ __all__ = [
     "ObjectiveFramingFailed",
     "ObjectiveNotFound",
     "ReviewRefused",
+    "SpecConflict",
     "RunNotFound",
     "LedgerReport",
     "QuarantineReport",

@@ -20,7 +20,11 @@ def mapped(designed_migration, config_path):
     spec = service.map_design(mid)
 
     def cli(*args: str):
-        return runner.invoke(app, ["review", *args, "--config", str(config_path)])
+        """`dma review ARGS`; an action passes the revision the reviewer last saw."""
+        extra = []
+        if args[0] in ("approve", "reject", "approve-provisional", "commit", "approve-spec"):
+            extra = ["--revision", service.review_state(mid).revision]
+        return runner.invoke(app, ["review", *args, *extra, "--config", str(config_path)])
 
     return service, mid, spec, cli
 
@@ -32,7 +36,8 @@ def test_show_lists_the_queue_with_score_coverage_and_reasons(mapped):
     assert f"spec v001 (agent, draft): {len(spec.mappings)} mappings" in result.output
     first = next(m for m in spec.mappings if m.target == "order.order_id")
     assert f"{first.mapping_id}  order.order_id  needs_review" in result.output
-    assert "(1) order.order_id is a key or relationship column" in result.output
+    assert "(1) order.order_id is a key, dedup-key or relationship column" in result.output
+    assert "revision 1.0" in result.output
     assert "signals assessed" in result.output
     assert "pending: none" in result.output
     assert "final approval refused:" in result.output
@@ -74,3 +79,23 @@ def test_approve_provisional_with_none_left(mapped):
     _, mid, _, cli = mapped
     result = cli("approve-provisional", mid)
     assert result.exit_code == 1 and "no provisionally accepted" in result.output
+
+
+def test_an_action_on_a_revision_the_review_left_behind_is_refused(mapped, config_path):
+    _, mid, spec, cli = mapped
+    name = spec.mappings[0].mapping_id
+    assert cli("reject", mid, name).exit_code == 0  # now 1.1
+    stale = runner.invoke(
+        app, ["review", "commit", mid, "--revision", "1.0", "--config", str(config_path)]
+    )
+    assert stale.exit_code == 1 and "stale review" in stale.output
+
+
+def test_evidence_and_earlier_versions_are_shown_read_only(mapped):
+    _, mid, spec, cli = mapped
+    name = next(m.mapping_id for m in spec.mappings if m.target == "order.customer_name")
+    shown = cli("evidence", mid, name)
+    assert shown.exit_code == 0, shown.output
+    assert "verifier:" in shown.output and "a heuristic, not a probability" in shown.output
+    old = cli("show", mid, "--version", "1")
+    assert old.exit_code == 0 and "read-only" in old.output

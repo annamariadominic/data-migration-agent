@@ -666,28 +666,53 @@ def _echo_spec(spec: MigrationSpec) -> None:
 MappingIds = Annotated[list[str], typer.Argument(metavar="MAPPING...", help="Mapping ids.")]
 WhoOption = Annotated[str, typer.Option(help="Who decides.")]
 NoteOption = Annotated[str | None, typer.Option(help="Why, optionally.")]
+RevisionOption = Annotated[
+    str,
+    typer.Option(
+        "--revision",
+        help="The review revision you decided on, as `dma review show` prints it; refused "
+        "if the review moved on since.",
+    ),
+]
 
 
 @review_app.command("show")
 def review_show(
     migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    version: Annotated[
+        int | None,
+        typer.Option(help="Inspect an earlier spec version, read-only (default: the review)."),
+    ] = None,
     config: ConfigOption = Path("dma.yaml"),
 ) -> None:
-    """Show the latest spec's mappings in review-priority order, the pending review actions
-    and whether final approval would be refused."""
+    """Show the latest spec's mappings in review-priority order, the pending review actions,
+    the revision to decide on and whether final approval would be refused. With --version,
+    an earlier spec version as it was saved, for inspection only."""
+    from dma.service import review
+
     with _service(config) as service:
+        if version is not None:
+            spec = service.get_spec(migration_id, version)
+            typer.echo(
+                f"spec v{spec.spec_version:03d} ({spec.origin}, {spec.status}), read-only: "
+                "review actions apply to the latest version"
+            )
+            for m in spec.mappings:
+                typer.echo(f"  {m.mapping_id}  {m.target}  {review.status_text(m)}")
+            return
         state = service.review_state(migration_id)
         spec, preview = state.spec, state.preview
         by_id = {m.mapping_id: m for m in preview.mappings}
         typer.echo(
             f"spec v{spec.spec_version:03d} ({spec.origin}, {spec.status}): "
-            f"{_plural(len(spec.mappings), 'mapping')}"
+            f"{_plural(len(spec.mappings), 'mapping')}; revision {state.revision}"
         )
         for item in state.queue:
             m = by_id[item.mapping_id]
             score = "-" if m.evidence is None else str(m.evidence.score)
             typer.echo(
-                f"  {m.mapping_id}  {m.target}  {m.review.status}  score {score}, {m.coverage_text}"
+                f"  {m.mapping_id}  {m.target}  {review.status_text(m)}  score {score}, "
+                f"{m.coverage_text}"
             )
             for r in m.mandatory_review:
                 typer.echo(f"      {r}")
@@ -704,6 +729,29 @@ def review_show(
             typer.echo("final approval: ready")
 
 
+@review_app.command("evidence")
+def review_evidence(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    mapping_id: Annotated[str, typer.Argument(metavar="MAPPING")],
+    version: Annotated[int | None, typer.Option(help="Spec version (default: the latest).")] = None,
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Inspect a mapping's evidence, read-only: the five signals, the sample counts, the
+    pairs L5 judged and the competing candidates that ran."""
+    from dma.service import review
+
+    with _service(config) as service:
+        spec = service.get_spec(migration_id, version)
+        m = next((x for x in spec.mappings if x.mapping_id == mapping_id), None)
+        if m is None:
+            typer.echo(
+                f"error: spec v{spec.spec_version:03d} has no mapping {mapping_id}", err=True
+            )
+            raise typer.Exit(1)
+        for line in review.evidence_lines(m):
+            typer.echo(line)
+
+
 def _echo_action(entry: ApprovalEntry) -> None:
     typer.echo(
         f"{entry.approval_id}: {entry.action} {', '.join(entry.mapping_ids)} "
@@ -715,49 +763,63 @@ def _echo_action(entry: ApprovalEntry) -> None:
 def review_approve(
     migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
     mapping_ids: MappingIds,
+    revision: RevisionOption,
     who: WhoOption = "user",
     note: NoteOption = None,
     config: ConfigOption = Path("dma.yaml"),
 ) -> None:
     """Approve mappings of the latest spec version; recorded at once, saved by `commit`."""
     with _service(config) as service:
-        _echo_action(service.approve_mappings(migration_id, mapping_ids, who=who, note=note))
+        _echo_action(
+            service.approve_mappings(
+                migration_id, mapping_ids, who=who, note=note, expected=revision
+            )
+        )
 
 
 @review_app.command("reject")
 def review_reject(
     migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
     mapping_ids: MappingIds,
+    revision: RevisionOption,
     who: WhoOption = "user",
     note: NoteOption = None,
     config: ConfigOption = Path("dma.yaml"),
 ) -> None:
     """Reject mappings: once saved, they never run and their columns are null."""
     with _service(config) as service:
-        _echo_action(service.reject_mappings(migration_id, mapping_ids, who=who, note=note))
+        _echo_action(
+            service.reject_mappings(
+                migration_id, mapping_ids, who=who, note=note, expected=revision
+            )
+        )
 
 
 @review_app.command("approve-provisional")
 def review_approve_provisional(
     migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    revision: RevisionOption,
     who: WhoOption = "user",
     note: NoteOption = None,
     config: ConfigOption = Path("dma.yaml"),
 ) -> None:
     """Approve every provisionally accepted mapping."""
     with _service(config) as service:
-        _echo_action(service.approve_all_provisional(migration_id, who=who, note=note))
+        _echo_action(
+            service.approve_all_provisional(migration_id, who=who, note=note, expected=revision)
+        )
 
 
 @review_app.command("commit")
 def review_commit(
     migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    revision: RevisionOption,
     who: WhoOption = "user",
     config: ConfigOption = Path("dma.yaml"),
 ) -> None:
     """Save review: commit the pending actions as one new spec version."""
     with _service(config) as service:
-        saved = service.save_review(migration_id, who=who)
+        saved = service.save_review(migration_id, who=who, expected=revision)
         ids = saved.change_log[-1].approval_ids
         typer.echo(f"spec v{saved.spec_version:03d} ({saved.status}) saved with {', '.join(ids)}")
 
@@ -765,13 +827,14 @@ def review_commit(
 @review_app.command("approve-spec")
 def review_approve_spec(
     migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    revision: RevisionOption,
     who: WhoOption = "user",
     note: NoteOption = None,
     config: ConfigOption = Path("dma.yaml"),
 ) -> None:
     """Final approval of the latest spec version: only an approved spec executes."""
     with _service(config) as service:
-        approved = service.approve_spec(migration_id, who=who, note=note)
+        approved = service.approve_spec(migration_id, who=who, note=note, expected=revision)
         (entry,) = approved.change_log[-1].approval_ids
         typer.echo(f"spec v{approved.spec_version:03d} approved ({entry})")
 

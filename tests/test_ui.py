@@ -1242,7 +1242,7 @@ def test_the_mappings_page_says_a_draft_with_blockers_is_not_ready_to_run(app, m
     assert not app.exception
     assert "Not ready to run: 1 required column(s)" in app.warning[0].value
     assert list(app.dataframe[1].value["blocker"]) == [
-        "order.order_id: a key column with m-001 is blocked, so order cannot run"
+        "order.order_id: a key column with m-001 is blocked by spec validity, so order cannot run"
     ]
 
 
@@ -1288,10 +1288,10 @@ def test_review_actions_save_and_final_approval_from_the_page(app, service, revi
     rest = [m.mapping_id for m in spec.mappings if m.mapping_id != name]
     app.switch_page("pages/mappings_review.py").run()
 
-    app.multiselect(key="review_ids").set_value([name]).run()
-    app.text_input(key="review_note").input("wrong field").run()
+    app.multiselect(key=f"review_ids:{mid}:v1").set_value([name]).run()
+    app.text_input(key=f"review_note:{mid}:v1").input("wrong field").run()
     app.button(key="review_reject").click().run()
-    app.multiselect(key="review_ids").set_value(rest).run()
+    app.multiselect(key=f"review_ids:{mid}:v1").set_value(rest).run()
     app.button(key="review_approve").click().run()
     assert not app.exception
     (pending,) = [d.value for d in app.dataframe if "approval" in d.value.columns]
@@ -1317,6 +1317,38 @@ def test_a_refused_review_action_is_shown(app, reviewing):
     app.button(key="review_approve_provisional").click().run()
     assert not app.exception
     assert "no provisionally accepted mapping" in app.error[0].value
+
+
+def test_a_stale_page_cannot_save_actions_it_did_not_show(app, service, reviewing):
+    mid, spec = reviewing
+    name = next(m.mapping_id for m in spec.mappings if m.target == "order.customer_name")
+    app.switch_page("pages/mappings_review.py").run()
+    app.multiselect(key=f"review_ids:{mid}:v1").set_value([name]).run()
+    app.button(key="review_reject").click().run()  # the page now shows revision 1.1
+    service.approve_mappings(mid, [name], who="ben", expected="1.1")  # another reviewer
+    app.button(key="save_review").click().run()  # still showing 1.1
+    assert not app.exception
+    assert "stale review" in app.error[0].value
+    assert service.get_spec(mid).spec_version == 1
+
+
+def test_selections_do_not_carry_over_to_a_new_spec_version(app, service, reviewing):
+    mid, spec = reviewing
+    name = next(m.mapping_id for m in spec.mappings if m.target == "order.customer_name")
+    app.switch_page("pages/mappings_review.py").run()
+    app.multiselect(key=f"review_ids:{mid}:v1").set_value([name]).run()
+    app.button(key="review_reject").click().run()
+    app.button(key="save_review").click().run()
+    assert app.multiselect(key=f"review_ids:{mid}:v2").value == []
+
+
+def test_evidence_can_be_inspected_read_only(app, reviewing):
+    mid, spec = reviewing
+    app.switch_page("pages/mappings_review.py").run()
+    first = spec.mappings[0].mapping_id
+    app.selectbox(key=f"review_inspect:{mid}:v1").set_value(first).run()
+    assert not app.exception
+    assert any("verifier:" in t.value for t in app.text)
 
 
 def test_the_review_shows_the_ledger_and_quarantine_of_the_latest_run(app, service, reviewing):
