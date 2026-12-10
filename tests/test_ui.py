@@ -728,7 +728,7 @@ def designing(service, monkeypatch, inline_jobs):
             "dma.service.core.default_transports", lambda *_: {"anthropic": transport}
         )
         fields = [(f.path, f.type, f.all_null) for f in FIELDS]
-        m, batch = _register_with_contract(service, monkeypatch, b'{"order_id": "o1"}\n', fields)
+        m, _ = _register_with_contract(service, monkeypatch, b'{"order_id": "o1"}\n', fields)
         if confirm:
             draft = ObjectiveDraft(statement="Orders", inferred=False, key_questions=("How many?",))
             service.confirm_objective(m.migration_id, draft)
