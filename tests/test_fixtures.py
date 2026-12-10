@@ -164,3 +164,59 @@ def test_a_small_yelp_like_batch_still_plants_every_case():
 
     _, sidecar = module.yelp_like(size=17)
     assert {c["case"] for c in sidecar["cases"]} >= REQUIRED_CASES
+
+
+DRIFT_GENERATOR = REPO_ROOT / "scripts" / "make_drift_batches.py"
+
+
+@pytest.mark.unit
+def test_regenerating_the_drift_batches_is_byte_identical_to_the_committed_files(tmp_path):
+    fixture = tmp_path / "yelp_like_50.jsonl"
+    fixture.write_bytes((FIXTURES / "yelp_like_50.jsonl").read_bytes())
+    proc = subprocess.run(
+        [sys.executable, str(DRIFT_GENERATOR), "--input", str(fixture), "--out", str(tmp_path)],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    committed = sorted(p.name for p in (FIXTURES / "drift").iterdir())
+    batches = [n for n in committed if n.endswith(".jsonl")]
+    assert len(batches) == 5 and "yelp_like_50.drift.yaml" in committed
+    for name in batches:  # the sidecar is written only for the committed fixture itself
+        assert (tmp_path / name).read_bytes() == (FIXTURES / "drift" / name).read_bytes(), name
+    assert not (tmp_path / "yelp_like_50.drift.yaml").exists()
+
+
+@pytest.mark.unit
+def test_each_drift_batch_changes_only_what_its_scenario_says():
+    source = [
+        _record_or_line(line) for line in (FIXTURES / "yelp_like_50.jsonl").read_text().splitlines()
+    ]
+    sidecar = yaml.safe_load((FIXTURES / "drift" / "yelp_like_50.drift.yaml").read_text())
+    changed = {
+        "added_field": {"attributes"},
+        "renamed_stars": {"stars", "rating_value"},
+        "renamed_categories": {"categories", "category_list"},
+        "review_count_as_string": {"review_count"},
+        "widened_is_open": {"is_open"},
+    }
+    assert [s["id"] for s in sidecar["scenarios"]] == list(changed)
+    for scenario in sidecar["scenarios"]:
+        lines = (FIXTURES / "drift" / scenario["file"]).read_text().splitlines()
+        assert len(lines) == len(source), scenario["id"]
+        for before, line in zip(source, lines, strict=True):
+            after = _record_or_line(line)
+            if not isinstance(before, dict):  # a malformed line stays as it was
+                assert after == before
+                continue
+            assert isinstance(after, dict)
+            keys = (set(before) | set(after)) - changed[scenario["id"]]
+            assert {k: before.get(k) for k in keys} == {k: after.get(k) for k in keys}
+
+
+def _record_or_line(line: str):
+    try:
+        return json.loads(line)
+    except json.JSONDecodeError:
+        return line
