@@ -15,7 +15,7 @@
     },
     "prompt": {
       "name": "design",
-      "version": 1
+      "version": 2
     },
     "provider": "anthropic",
     "rendered_prompt_sha256": "54efdf229916aa2e1f7d12b319071fe57f0dd1c8b321ff9f44f76cbf50851c57",
@@ -25,8 +25,8 @@
     }
   },
   "input_tokens": 6653,
-  "key": "72db845fc884c370eb3caf6fb815c40fa9bc15e320e43f835ff5e755415d8c35",
-  "latency_ms": 18875.752805004595,
+  "key": "71b9dd6bfdedb7d26239080b4e6c2c5c1e6a0f4cdaef1e355a875d66e17ba404",
+  "latency_ms": 19253.739261999726,
   "output": {
     "entities": [
       {
@@ -65,7 +65,7 @@
             "type": "string"
           },
           {
-            "description": "City where the business is located; key dimension for rating and price comparisons.",
+            "description": "City where the business is located; used to compare ratings and price ranges.",
             "expected_domain": null,
             "name": "city",
             "nullable": true,
@@ -76,8 +76,8 @@
             "type": "string"
           },
           {
-            "description": "Two-letter US state code.",
-            "expected_domain": "2-letter state code",
+            "description": "Two-letter state code.",
+            "expected_domain": "2-letter US state code",
             "name": "state",
             "nullable": true,
             "semantic_role": "code",
@@ -87,7 +87,7 @@
             "type": "string"
           },
           {
-            "description": "Postal (ZIP) code kept as text.",
+            "description": "Postal (ZIP) code.",
             "expected_domain": "5 digits",
             "name": "postal_code",
             "nullable": true,
@@ -98,7 +98,7 @@
             "type": "string"
           },
           {
-            "description": "Latitude in decimal degrees.",
+            "description": "Latitude of the business.",
             "expected_domain": "-90 to 90",
             "name": "latitude",
             "nullable": true,
@@ -109,7 +109,7 @@
             "type": "double"
           },
           {
-            "description": "Longitude in decimal degrees.",
+            "description": "Longitude of the business.",
             "expected_domain": "-180 to 180",
             "name": "longitude",
             "nullable": true,
@@ -121,7 +121,7 @@
           },
           {
             "description": "Average star rating.",
-            "expected_domain": "1.0 to 5.0 in steps of 0.5",
+            "expected_domain": "1.0 to 5.0",
             "name": "stars",
             "nullable": true,
             "semantic_role": "measure",
@@ -131,8 +131,8 @@
             "type": "double"
           },
           {
-            "description": "Number of reviews; source text with thousands separators converted to a number.",
-            "expected_domain": ">= 0",
+            "description": "Number of reviews; source text with thousands separators is converted to a number.",
+            "expected_domain": "non-negative integer",
             "name": "review_count",
             "nullable": true,
             "semantic_role": "measure",
@@ -164,7 +164,7 @@
             "type": "int"
           },
           {
-            "description": "Whether the business offers takeout; 'None' treated as null.",
+            "description": "Whether the business offers takeout; 'None' means unknown.",
             "expected_domain": "true/false",
             "name": "takes_out",
             "nullable": true,
@@ -175,7 +175,7 @@
             "type": "boolean"
           },
           {
-            "description": "WiFi availability, cleaned of quote and u prefix.",
+            "description": "WiFi availability with quoting and u-prefix removed.",
             "expected_domain": "free, paid, no",
             "name": "wifi",
             "nullable": true,
@@ -230,22 +230,11 @@
             "type": "boolean"
           },
           {
-            "description": "Loyalty tier; rarely populated.",
-            "expected_domain": null,
-            "name": "loyalty_tier",
-            "nullable": true,
-            "semantic_role": "category",
-            "source_hints": [
-              "loyalty_tier"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "Monday opening hours as open-close times.",
+            "description": "Monday opening hours as open-close.",
             "expected_domain": "H:M-H:M",
             "name": "hours_monday",
             "nullable": true,
-            "semantic_role": "text",
+            "semantic_role": null,
             "source_hints": [
               "hours.`Monday`"
             ],
@@ -256,7 +245,7 @@
             "expected_domain": "H:M-H:M",
             "name": "hours_tuesday",
             "nullable": true,
-            "semantic_role": "text",
+            "semantic_role": null,
             "source_hints": [
               "hours.`Tuesday`"
             ],
@@ -267,7 +256,7 @@
             "expected_domain": "H:M-H:M",
             "name": "hours_wednesday",
             "nullable": true,
-            "semantic_role": "text",
+            "semantic_role": null,
             "source_hints": [
               "hours.`Wednesday`"
             ],
@@ -278,7 +267,7 @@
             "expected_domain": "H:M-H:M",
             "name": "hours_thursday",
             "nullable": true,
-            "semantic_role": "text",
+            "semantic_role": null,
             "source_hints": [
               "hours.`Thursday`"
             ],
@@ -289,7 +278,7 @@
             "expected_domain": "H:M-H:M",
             "name": "hours_friday",
             "nullable": true,
-            "semantic_role": "text",
+            "semantic_role": null,
             "source_hints": [
               "hours.`Friday`"
             ],
@@ -300,7 +289,7 @@
             "expected_domain": "H:M-H:M",
             "name": "hours_saturday",
             "nullable": true,
-            "semantic_role": "text",
+            "semantic_role": null,
             "source_hints": [
               "hours.`Saturday`"
             ],
@@ -311,15 +300,26 @@
             "expected_domain": "H:M-H:M",
             "name": "hours_sunday",
             "nullable": true,
-            "semantic_role": "text",
+            "semantic_role": null,
             "source_hints": [
               "hours.`Sunday`"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Loyalty tier, rarely populated.",
+            "expected_domain": "gold",
+            "name": "loyalty_tier",
+            "nullable": true,
+            "semantic_role": "category",
+            "source_hints": [
+              "loyalty_tier"
             ],
             "type": "string"
           }
         ],
         "dedup": true,
-        "description": "One row per business with location, rating, review volume, open status, price range, selected attributes and weekly opening hours.",
+        "description": "Business listings with location, rating, openness, price range, amenities and opening hours.",
         "explode_path": null,
         "foreign_keys": [],
         "grain": "One row per business, identified by business_id.",
@@ -344,7 +344,7 @@
             "type": "string"
           },
           {
-            "description": "Category label (HTML entities decoded).",
+            "description": "Category label with HTML entities decoded.",
             "expected_domain": null,
             "name": "category",
             "nullable": false,
@@ -356,7 +356,7 @@
           }
         ],
         "dedup": true,
-        "description": "Business-to-category assignments from the comma-separated categories list.",
+        "description": "Categories assigned to each business, one per comma-separated entry.",
         "explode_path": "categories[]",
         "foreign_keys": [
           {
@@ -384,8 +384,8 @@
     ],
     "source_dispositions": []
   },
-  "output_tokens": 3018,
-  "prompt_sha256": "009bf11e26671727141dffb3757bb3623fbb28c40d78d5dc2c4b83e213237f99",
-  "recorded_at": "2026-12-09T22:00:05+00:00",
+  "output_tokens": 3125,
+  "prompt_sha256": "dc060782ec28b0323ff8468812036dd6acbbfd0fc07a0a7d024acd6bbd2045b4",
+  "recorded_at": "2026-12-10T10:04:24+00:00",
   "resolved_model": "claude-sonnet-5-5"
 }

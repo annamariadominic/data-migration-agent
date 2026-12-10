@@ -16,7 +16,6 @@ from __future__ import annotations
 import html
 import json
 import re
-from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -41,10 +40,10 @@ from dma.spec.models import (
 )
 from dma.spec.names import _NAME
 from dma.spec.objective import MigrationObjective
-from dma.spec.paths import SpecPath
+from dma.spec.paths import SpecPath, from_record_root
 
 MAX_REPAIRS = 2
-PROMPT = "design/v1"
+PROMPT = "design/v2"
 PRE_TRANSFORM_OPS = ("parse_embedded", "split_to_array")
 """Registry operators that can make an explode's array out of a string."""
 COLUMN_TYPES = (
@@ -171,7 +170,11 @@ def design_silver(
     findings: list[str] = []
     previous: str | None = None
     for attempt in range(MAX_REPAIRS + 1):
-        variables = base | {"attempt": attempt, "findings": findings, "previous": previous}
+        variables = base | {
+            "attempt": attempt,
+            "findings": [_escaped(f) for f in findings],  # they quote the model's own names
+            "previous": previous,
+        }
         try:
             result = client.call("L2", PROMPT, variables, DesignProposal, inputs)
         except LLMOutputInvalid as exc:
@@ -214,7 +217,7 @@ def check_proposal(
         return None, dispositions, findings
     findings = design_findings(design, dispositions, fields)
     if rerun is not None:
-        findings += _scope_findings(design, rerun)
+        findings += _scope_findings(design, dispositions, rerun)
     return (None if findings else design), dispositions, findings
 
 
@@ -318,14 +321,18 @@ def _entity(
         except ValidationError as exc:
             findings.append(f"{cwhere}: {_messages(exc)}")
     foreign_keys = []
-    names = Counter[str]()
+    taken: set[str] = set()
     for fk in proposed.foreign_keys:
-        names[fk.ref_entity] += 1
-        suffix = "" if names[fk.ref_entity] == 1 else f"_{names[fk.ref_entity]}"
+        name = base = f"fk_{proposed.name}_{fk.ref_entity}"
+        n = 1
+        while name in taken:  # `customer_2` and a second `customer` must not meet
+            n += 1
+            name = f"{base}_{n}"
+        taken.add(name)
         try:
             foreign_keys.append(
                 ForeignKey(
-                    name=f"fk_{proposed.name}_{fk.ref_entity}{suffix}",
+                    name=name,
                     columns=tuple(fk.columns),
                     ref_entity=fk.ref_entity,
                     ref_columns=tuple(fk.ref_columns),
@@ -383,18 +390,53 @@ def resolve_path(text: str, known: dict[str, SpecPath]) -> tuple[SpecPath, str |
         return SpecPath(("?",)), f"{exc}; write paths as the profile shows them"
 
 
-def _scope_findings(design: TargetDesign, rerun: DesignRerun) -> list[str]:
+def _scope_findings(
+    design: TargetDesign, dispositions: Sequence[SourceDisposition], rerun: DesignRerun
+) -> list[str]:
     """A scoped re-run may change only the affected entities: the others must come back as
-    they were."""
+    they were, no entity may be added, and a disposition may change only on a path one of the
+    affected entities reads, before or after."""
     before = {e.name: e for e in rerun.design.entities}
     after = {e.name: e for e in design.entities}
+    allowed = ", ".join(rerun.entities)
     findings = []
     for name, entity in sorted(before.items()):
         if name in rerun.entities:
             continue
         if after.get(name) != entity:
             findings.append(f"entity {name} is not affected by the findings; return it unchanged")
+    for name in sorted(set(after) - set(before)):
+        findings.append(f"entity {name} is new, but only {allowed} may change; drop it")
+    read = _paths_read(
+        [e for e in (*rerun.design.entities, *design.entities) if e.name in rerun.entities]
+    )
+    old = {d.path.segments: d for d in rerun.dispositions}
+    new = {d.path.segments: d for d in dispositions}
+    for segments in sorted(set(old) | set(new), key=lambda p: str(SpecPath(p))):
+        if old.get(segments) == new.get(segments):
+            continue
+        if any(r[: len(segments)] == segments or segments[: len(r)] == r for r in read):
+            continue
+        findings.append(
+            f"the disposition of {SpecPath(segments)} changed, but no entity allowed to change "
+            "reads it; return it as it was"
+        )
     return findings
+
+
+def _paths_read(entities: Sequence[Entity]) -> set[tuple]:
+    """The record-root paths the entities read: their hints and their explodes' arrays."""
+    read: set[tuple] = set()
+    for entity in entities:
+        explode = (
+            entity.row_source.path if isinstance(entity.row_source, ExplodeRowSource) else None
+        )
+        if explode is not None:
+            read.add(explode.segments[:-1])
+        for column in entity.columns:
+            for hint in column.source_hints:
+                read.add(from_record_root(hint, explode).segments)
+    return read
 
 
 def _messages(exc: ValidationError) -> str:
