@@ -191,16 +191,23 @@ class Workspace:
         write_new(self.migration_dir(migration_id) / DESIGNS_DIR / f"v{version:03d}.json", text)
 
     def read_design_file(self, migration_id: str, version: int, kind: str) -> str | None:
-        """A design version's `checks` or `decision` file; None when it is not written."""
+        """A design version's `checks`, `decision` or `claim` file; None when it is not
+        written."""
         path = self._design_file(migration_id, version, kind)
         return path.read_text(encoding="utf-8") if path.is_file() else None
 
     def write_design_file(self, migration_id: str, version: int, kind: str, text: str) -> None:
-        """Write a design version's `checks` or `decision` once (FileExistsError after)."""
+        """Write a design version's `checks`, `decision` or `claim` once (FileExistsError
+        after)."""
         write_new(self._design_file(migration_id, version, kind), text)
 
+    def remove_design_claim(self, migration_id: str, version: int) -> None:
+        """Remove a design version's `claim`: the only design file that is ever removed, since
+        it marks a decision in progress, not a decision."""
+        self._design_file(migration_id, version, "claim").unlink(missing_ok=True)
+
     def _design_file(self, migration_id: str, version: int, kind: str) -> Path:
-        if kind not in ("checks", "decision"):
+        if kind not in ("checks", "decision", "claim"):
             raise ValueError(f"unknown design file {kind!r}")
         return self.migration_dir(migration_id) / DESIGNS_DIR / f"v{version:03d}.{kind}.json"
 

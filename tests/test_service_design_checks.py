@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
+import threading
 
 import pytest
 from design_helpers import FIELDS, measurements, proposal
@@ -526,3 +529,139 @@ def test_the_checks_refuse_to_run_without_the_designs_profile(make):
     with pytest.raises(dv.SampleExecuteFailed, match="cannot be reproduced"):
         service.check_design(mid)
     assert seen == []
+
+
+# --- Concurrent decisions ----------------------------------------------------------------------
+
+
+def _during_rerun(transport, act):
+    """Run `act` while the re-run's L2 call is in flight (the second L2 request)."""
+    parse = transport.parse
+
+    def interleaved(request):
+        if len(transport.requests) == 1:
+            act()
+        return parse(request)
+
+    transport.parse = interleaved
+
+
+@pytest.mark.parametrize("action", ["override", "abandon", "rerun"])
+def test_no_decision_lands_while_a_rerun_is_in_flight(make, action):
+    service, mid, transport, _ = make([proposal(), proposal()], counts=failing_first)
+    service.design_silver(mid)
+    service.check_design(mid)
+    refused = []
+
+    def decide():
+        with pytest.raises(DesignDecisionRefused, match="a rerun by anna is in progress") as err:
+            if action == "override":
+                service.override_design(mid, 1, reason="ship it", who="bo")
+            elif action == "abandon":
+                service.abandon_design(mid, 1, who="bo")
+            else:
+                service.rerun_design(mid, 1, who="bo")
+        refused.append(err.value)
+
+    _during_rerun(transport, decide)
+    new = service.rerun_design(mid, 1, who="anna")
+    assert len(refused) == 1
+    state = service.design_state(mid, 1)
+    assert state.decision.action == "rerun" and state.decision.who == "anna"
+    assert state.decision.rerun_design_version == new.design_version == 2
+    assert [d.design_version for d in service.list_designs(mid)] == [1, 2]  # one successor
+    assert service.workspace.read_design_file(mid, 1, "claim") is None
+
+
+def test_a_rerun_job_is_refused_while_a_decision_is_in_progress(make):
+    service, mid, transport, _ = make([proposal(), proposal()], counts=failing_first)
+    service.design_silver(mid)
+    service.check_design(mid)
+    refused = []
+
+    def start_job():
+        with pytest.raises(DesignDecisionRefused, match="in progress"):
+            service.start_rerun_design(mid, 1)
+        refused.append(True)
+
+    _during_rerun(transport, start_job)
+    service.rerun_design(mid, 1, who="anna")
+    assert refused == [True]
+
+
+def test_racing_decisions_record_exactly_one(make):
+    service, mid, _, _ = make([proposal(), proposal()], counts=failing_first)
+    service.design_silver(mid)
+    service.check_design(mid)
+    start = threading.Barrier(6)
+    outcomes: list[str] = []
+
+    def attempt(name, decide):
+        start.wait()
+        try:
+            decide()
+        except DesignDecisionRefused:
+            outcomes.append("refused")
+        else:
+            outcomes.append(name)
+
+    attempts = [
+        ("rerun", lambda: service.rerun_design(mid, 1, who="a")),
+        ("override", lambda: service.override_design(mid, 1, reason="r", who="b")),
+        ("abandon", lambda: service.abandon_design(mid, 1, who="c")),
+        ("override", lambda: service.override_design(mid, 1, reason="r", who="d")),
+        ("abandon", lambda: service.abandon_design(mid, 1, who="e")),
+        ("rerun", lambda: service.rerun_design(mid, 1, who="f")),
+    ]
+    threads = [threading.Thread(target=attempt, args=a) for a in attempts]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    winners = [o for o in outcomes if o != "refused"]
+    assert len(outcomes) == 6 and len(winners) == 1
+    decision = service.design_state(mid, 1).decision
+    assert decision is not None and decision.action == winners[0]
+    versions = [d.design_version for d in service.list_designs(mid)]
+    assert versions == ([1, 2] if winners[0] == "rerun" else [1])
+    assert service.workspace.read_design_file(mid, 1, "claim") is None
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def test_a_claim_left_by_a_dead_process_is_cleared(make):
+    service, mid, _, _ = make([proposal()], counts=failing_first)
+    service.design_silver(mid)
+    service.check_design(mid)
+    stale = {"pid": _dead_pid(), "token": "x", "action": "rerun", "who": "gone"}
+    service.workspace.write_design_file(mid, 1, "claim", json.dumps(stale))
+    service.override_design(mid, 1, reason="ship it", who="anna")
+    assert service.design_state(mid, 1).decision.action == "override"
+    assert service.workspace.read_design_file(mid, 1, "claim") is None
+
+
+def test_a_successor_frozen_by_a_dead_rerun_is_recorded_not_designed_again(make):
+    service, mid, transport, _ = make([proposal(), proposal()], counts=failing_first)
+    service.design_silver(mid)
+    service.check_design(mid)
+
+    def die(*_args, **_kwargs):
+        raise KeyboardInterrupt  # the process stops after freezing v002, before deciding
+
+    original = service._decide
+    service._decide = die  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        service.rerun_design(mid, 1, who="anna")
+    service._decide = original  # type: ignore[method-assign]
+    # as if the process had died holding the claim
+    stale = {"pid": _dead_pid(), "token": "x", "action": "rerun", "who": "anna"}
+    service.workspace.write_design_file(mid, 1, "claim", json.dumps(stale))
+    with pytest.raises(DesignDecisionRefused, match="already has a decision: rerun by recovered"):
+        service.rerun_design(mid, 1, who="anna")
+    assert service.design_state(mid, 1).decision.rerun_design_version == 2
+    assert [d.design_version for d in service.list_designs(mid)] == [1, 2]
+    assert len(transport.requests) == 2

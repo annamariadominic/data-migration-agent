@@ -5,6 +5,8 @@ Functions are synchronous, take ids and return models from `dma.service.models`.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import secrets
 from collections.abc import Mapping, Sequence
@@ -440,8 +442,17 @@ class Service:
         twice if it breaks a static rule) given the findings, changing only the affected
         entities. The result is frozen as the next design version and checked in turn; the
         `rerun` decision is recorded on the old version once the new one exists."""
-        state = self.design_state(migration_id, version)
-        self._refuse_unless_awaiting(state)
+        state, token = self._claim_decision(migration_id, version, "rerun", who)
+        try:
+            new = self._rerun(migration_id, state, who)
+        finally:
+            self._release_decision(migration_id, version, token)
+        self.check_design(migration_id, new.design_version)
+        return new
+
+    def _rerun(self, migration_id: str, state: DesignState, who: str) -> DesignVersion:
+        """The scoped L2 call, the next design version and the `rerun` decision, while this
+        process holds the version's decision claim."""
         assert state.checks is not None
         record = state.record
         objective = self.get_objective(migration_id, record.objective_ref)
@@ -490,7 +501,6 @@ class Service:
             ),
             migration_id,
         )
-        self.check_design(migration_id, new.design_version)
         return new
 
     def check_design(self, migration_id: str, version: int | None = None) -> DesignCheckReport:
@@ -587,38 +597,43 @@ class Service:
         self, migration_id: str, version: int, *, reason: str | None = None, who: str = "user"
     ) -> DesignDecision:
         """Abandon a design whose data checks failed: L3 and L4 never run on it."""
-        state = self.design_state(migration_id, version)
-        self._refuse_unless_awaiting(state)
-        return self._decide(
-            DesignDecision(
-                design_version=version,
-                action="abandon",
-                reason=(reason or "").strip() or None,
-                who=who,
-                decided_at=datetime.now(UTC),
-            ),
-            migration_id,
-        )
+        _, token = self._claim_decision(migration_id, version, "abandon", who)
+        try:
+            return self._decide(
+                DesignDecision(
+                    design_version=version,
+                    action="abandon",
+                    reason=(reason or "").strip() or None,
+                    who=who,
+                    decided_at=datetime.now(UTC),
+                ),
+                migration_id,
+            )
+        finally:
+            self._release_decision(migration_id, version, token)
 
     def override_design(
         self, migration_id: str, version: int, *, reason: str, who: str = "user"
     ) -> DesignDecision:
         """Proceed past failed data checks with a recorded reason: the spec carries
         `validation: overridden` with the reason and who, and the run report shows it."""
-        state = self.design_state(migration_id, version)
-        self._refuse_unless_awaiting(state)
+        self._refuse_unless_awaiting(self.design_state(migration_id, version))
         if not reason.strip():
             raise DesignDecisionRefused("proceeding past failed data checks needs a reason")
-        return self._decide(
-            DesignDecision(
-                design_version=version,
-                action="override",
-                reason=reason.strip(),
-                who=who,
-                decided_at=datetime.now(UTC),
-            ),
-            migration_id,
-        )
+        _, token = self._claim_decision(migration_id, version, "override", who)
+        try:
+            return self._decide(
+                DesignDecision(
+                    design_version=version,
+                    action="override",
+                    reason=reason.strip(),
+                    who=who,
+                    decided_at=datetime.now(UTC),
+                ),
+                migration_id,
+            )
+        finally:
+            self._release_decision(migration_id, version, token)
 
     def start_check_design(self, migration_id: str, version: int | None = None) -> Job:
         """`check_design` as a detached job."""
@@ -630,6 +645,7 @@ class Service:
         """`rerun_design` as a detached job; refused now, not in the job, when the version
         is not waiting for a decision."""
         self._refuse_unless_awaiting(self.design_state(migration_id, version))
+        self._refuse_while_claimed(version, self._read_claim(migration_id, version))
         params = {"migration_id": migration_id, "version": version, "who": who}
         return self.start_job(migration_id, "rerun_design", params)
 
@@ -643,6 +659,80 @@ class Service:
             )
         if state.checks.status != "failed":
             raise DesignDecisionRefused(f"{version} passed its data checks; nothing to decide")
+
+    def _claim_decision(
+        self, migration_id: str, version: int, action: str, who: str
+    ) -> tuple[DesignState, str]:
+        """Take the version's decision claim (`designs/v<NNN>.claim.json`) for one re-run,
+        abandon or override; DesignDecisionRefused when it is not waiting for a decision or
+        another decision is in progress.
+
+        Checked and taken under the migration's lock guard, so two decisions never both see
+        the version as undecided: an override cannot land while a re-run's L2 call is in
+        flight, and two re-runs never freeze two successors. A claim whose process died is
+        stale: it is cleared, and a successor that process already froze is recorded as the
+        `rerun` decision instead of being designed again."""
+        with self.workspace.lock_guard(migration_id):
+            state = self.design_state(migration_id, version)
+            held = self._read_claim(migration_id, version)
+            if held is not None:
+                self._refuse_while_claimed(version, held)
+                self.workspace.remove_design_claim(migration_id, version)
+                self._recover_rerun(migration_id, state)
+                state = self.design_state(migration_id, version)
+            self._refuse_unless_awaiting(state)
+            token = secrets.token_hex(8)
+            claim = {"pid": os.getpid(), "token": token, "action": action, "who": who}
+            self.workspace.write_design_file(migration_id, version, "claim", json.dumps(claim))
+        return state, token
+
+    @staticmethod
+    def _refuse_while_claimed(version: int, held: dict | None) -> None:
+        pid = held.get("pid") if held is not None else None
+        if held is not None and isinstance(pid, int) and jobs.pid_alive(pid):
+            raise DesignDecisionRefused(
+                f"design v{version:03d}: a {held.get('action')} by {held.get('who')} "
+                "is in progress; wait for it and reload"
+            )
+
+    def _read_claim(self, migration_id: str, version: int) -> dict | None:
+        text = self.workspace.read_design_file(migration_id, version, "claim")
+        if text is None:
+            return None
+        try:
+            held = json.loads(text)
+        except ValueError:
+            return {}
+        return held if isinstance(held, dict) else {}
+
+    def _release_decision(self, migration_id: str, version: int, token: str) -> None:
+        with self.workspace.lock_guard(migration_id):
+            held = self._read_claim(migration_id, version)
+            if held is not None and held.get("token") == token:
+                self.workspace.remove_design_claim(migration_id, version)
+
+    def _recover_rerun(self, migration_id: str, state: DesignState) -> None:
+        """After a stale claim: a design version that already revises this one means the
+        re-run froze its successor but died before recording the decision. Record it now."""
+        if state.decision is not None:
+            return
+        version = state.record.design_version
+        for successor in self.workspace.list_design_versions(migration_id):
+            if successor <= version:
+                continue
+            record = designs.load(self.workspace, migration_id, successor)
+            if record.revises == version:
+                self._decide(
+                    DesignDecision(
+                        design_version=version,
+                        action="rerun",
+                        who="recovered",
+                        decided_at=datetime.now(UTC),
+                        rerun_design_version=successor,
+                    ),
+                    migration_id,
+                )
+                return
 
     def _decide(self, decision: DesignDecision, migration_id: str) -> DesignDecision:
         try:
