@@ -5,10 +5,13 @@ byte.
 - Mapping ids (`m-001`, ...) follow entity, then column order; rule ids (`r-001`, ...) too.
 - Rules are generated from the design: `not_null` (quarantine) on every key and
   non-nullable column, and `unique` (fail) on a one-column primary key.
-- Source dispositions: the design's, less any path a mapping reads, plus `unmapped` for
-  every source leaf no mapping reads and no disposition covers.
+- Source dispositions: one per source leaf that no runnable-candidate mapping reads (see
+  `spec_dispositions`); blocked and unsupported mappings never count as reading a path.
 - The generated package is checked to compile with every mapping that is not blocked
-  treated as accepted; that preview is never stored and nothing runs from it.
+  treated as accepted; that preview is never stored and nothing runs from it. Compiling is
+  not being ready to run: `execution_blockers` names the required columns no mapping can
+  fill yet. A draft with blockers is still a valid draft; review must clear them before it
+  can be approved.
 """
 
 from __future__ import annotations
@@ -111,35 +114,67 @@ def generated_rules(design: TargetDesign) -> tuple[QualityRule, ...]:
     return tuple(rules)
 
 
+def proposes_coverage(mapping: Mapping) -> bool:
+    """Whether a mapping counts as reading its source paths: a supported mapping that spec
+    validity did not block. This is proposed coverage, what the draft would read once
+    approved; what a run actually read is measured by the run itself."""
+    return mapping.unsupported is None and mapping.review.status != "blocked"
+
+
 def spec_dispositions(
     design: TargetDesign,
     mappings: Sequence[Mapping],
     dispositions: Sequence[SourceDisposition],
     fields: Sequence[ContractPath],
 ) -> tuple[SourceDisposition, ...]:
-    """Every source leaf is read by a mapping or covered by a disposition, with a reason."""
+    """Every source leaf is read or covered by exactly one disposition, with a reason.
+
+    A leaf is read when a mapping that `proposes_coverage` reads it or a path above it, or
+    when it is the string a pre-transform turns into an exploded entity's rows. Blocked and
+    unsupported mappings read nothing. The design's dispositions are kept where nothing reads
+    under them; one on a path that is read, or under one, is dropped; one on a container
+    some of whose leaves are read is replaced by a disposition per leaf still unread, with the
+    same status and reason. Every leaf left over is `unmapped`."""
     kinds: dict[tuple[Segment, ...], str] = {}
     for f in fields:
         try:
             kinds[SpecPath.parse(f.path).segments] = f.type
         except ValueError:
             continue
+    leaves = [segments for segments, kind in kinds.items() if kind not in _CONTAINERS]
     entities = {e.name: e for e in design.entities}
-    exact: set[tuple[Segment, ...]] = set()
-    below: set[tuple[Segment, ...]] = set()
+    read: set[tuple[Segment, ...]] = set()
+    blocked: set[tuple[Segment, ...]] = set()
     for entity in design.entities:
         source = entity.row_source
         if isinstance(source, ExplodeRowSource) and source.pre_transform is not None:
-            exact.add(source.path.segments[:-1])  # the string the array is made from
+            read.add(source.path.segments[:-1])  # the string the array is made from
     for mapping in mappings:
         entity = entities[mapping.target.split(".")[0]]
         source = entity.row_source
         explode = source.path if isinstance(source, ExplodeRowSource) else None
+        into = read if proposes_coverage(mapping) else blocked
         for path in mapping.source_paths:
-            root = from_record_root(path, explode).segments
-            (below if kinds.get(root) in _CONTAINERS else exact).add(root)
-    kept = [d for d in dispositions if d.path.segments not in exact]
-    covered = below | {d.path.segments for d in kept}
+            into.add(from_record_root(path, explode).segments)
+
+    def is_read(segments: tuple[Segment, ...]) -> bool:
+        return any(segments[: len(r)] == r for r in read)
+
+    kept: list[SourceDisposition] = []
+    for d in dispositions:
+        path = d.path.segments
+        if is_read(path):
+            continue
+        under = [leaf for leaf in leaves if leaf[: len(path)] == path and leaf != path]
+        if not any(is_read(leaf) for leaf in under):
+            kept.append(d)
+            continue
+        kept += [
+            SourceDisposition(path=SpecPath(leaf), status=d.status, reason=d.reason)
+            for leaf in under
+            if not is_read(leaf)
+        ]
+    covered = {d.path.segments for d in kept}
     hinted = {
         from_record_root(
             h, e.row_source.path if isinstance(e.row_source, ExplodeRowSource) else None
