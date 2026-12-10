@@ -1104,7 +1104,7 @@ def test_l4_maps_the_design_and_lists_each_mapping(app, service, mapping):
     app.switch_page("pages/mappings_review.py").run()
     app.button(key="map_design").click().run()
     assert not app.exception
-    assert "Saved spec v001: 9 mappings, 0 blocked." in _texts(app)
+    assert "Saved spec v001: 9 mappings, 0 blocked, 0 execution blocker(s)." in _texts(app)
     order = app.dataframe[0].value
     assert list(order["mapping"]) == ["m-001", "m-002", "m-003", "m-004"]
     assert list(order["transform"])[2] == "parse_timestamp"
@@ -1138,3 +1138,19 @@ def test_a_failed_mapping_job_is_shown(app, mapping):
     assert not app.exception
     assert "The last mapping attempt failed" in app.error[0].value
     assert "mapping (L4) failed: no key" in app.code[0].value
+
+
+def test_the_mappings_page_says_a_draft_with_blockers_is_not_ready_to_run(app, mapping):
+    from design_helpers import mapping_answer
+
+    bad = mapping_answer("order")
+    bad["mappings"][0]["source_paths"] = ["order_number"]  # the key column
+    answers = {"order": bad} | {e: mapping_answer(e) for e in ("order_item", "order_tag")}
+    mapping(answers)
+    app.switch_page("pages/mappings_review.py").run()
+    app.button(key="map_design").click().run()
+    assert not app.exception
+    assert "Not ready to run: 1 required column(s)" in app.warning[0].value
+    assert list(app.dataframe[1].value["blocker"]) == [
+        "order.order_id: a key column with m-001 is blocked, so order cannot run"
+    ]

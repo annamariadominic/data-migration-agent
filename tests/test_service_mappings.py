@@ -184,7 +184,12 @@ def test_l4_runs_as_a_job(make, inline_jobs):
     service, mid, _ = make(ANSWERS)
     job = service.start_map_design(mid)
     assert job.kind == "map_design" and job.status == "succeeded"
-    assert job.result == {"spec_version": 1, "mappings": 9, "blocked": 0}
+    assert job.result == {
+        "spec_version": 1,
+        "mappings": 9,
+        "blocked": 0,
+        "execution_blockers": 0,
+    }
 
 
 runner = CliRunner()
@@ -207,3 +212,31 @@ def test_cli_mapping_run_refuses_an_unready_design(make, config_path, inline_job
     _, mid, _ = make([], checked=False)
     result = runner.invoke(app, ["mapping", "run", mid, "--config", str(config_path)])
     assert result.exit_code == 1 and "has not been checked" in result.output
+
+
+def test_a_compiling_draft_names_its_execution_blockers(make):
+    from dma.service.agent_spec import execution_blockers
+
+    bad = mapping_answer("order")
+    bad["mappings"][0]["source_paths"] = ["order_number"]  # order_id: the key
+    bad["mappings"][3]["transform"] = [{"op": "trim"}]  # meta_flag: nullable
+    service, mid, _ = make([bad, bad, bad, *ANSWERS[1:]])
+    spec = service.map_design(mid)  # compiles, so it is saved as a draft
+    assert {m.target for m in spec.mappings if m.review.status == "blocked"} == {
+        "order.order_id",
+        "order.meta_flag",
+    }
+    assert execution_blockers(spec) == [
+        "order.order_id: a key column with m-001 is blocked, so order cannot run"
+    ]
+
+
+def test_the_cli_says_a_draft_with_blockers_is_not_ready_to_run(make, config_path):
+    bad = mapping_answer("order")
+    bad["mappings"][0]["source_paths"] = ["order_number"]
+    service, mid, _ = make([bad, bad, bad, *ANSWERS[1:]])
+    service.map_design(mid)
+    result = CliRunner().invoke(app, ["mapping", "show", mid, "--config", str(config_path)])
+    assert result.exit_code == 0, result.output
+    assert "not ready to run: 1 execution blocker" in result.output
+    assert "order.order_id: a key column with m-001 is blocked" in result.output

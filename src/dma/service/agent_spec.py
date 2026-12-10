@@ -184,16 +184,15 @@ def spec_dispositions(
         for h in c.source_hints
     }
     added = []
-    for segments, kind in kinds.items():
-        if kind in _CONTAINERS or segments in exact:
+    for segments in leaves:
+        if is_read(segments) or any(segments[: len(p)] == p for p in covered):
             continue
-        if any(segments[: len(p)] == p for p in covered):
-            continue
-        reason = (
-            f"design v{design.design_version:03d} hints at it, but no mapping reads it"
-            if segments in hinted
-            else "no mapping reads it"
-        )
+        if any(segments[: len(b)] == b for b in blocked):
+            reason = "only a blocked or unsupported mapping reads it"
+        elif segments in hinted:
+            reason = f"design v{design.design_version:03d} hints at it, but no mapping reads it"
+        else:
+            reason = "no mapping reads it"
         added.append(SourceDisposition(path=SpecPath(segments), status="unmapped", reason=reason))
     return tuple(kept) + tuple(added)
 
@@ -217,3 +216,32 @@ def package_findings(spec: MigrationSpec, contract_schema: dict) -> list[str]:
         except SyntaxError as exc:
             findings.append(f"{name}:{exc.lineno}: {exc.msg}")
     return findings
+
+
+def execution_blockers(spec: MigrationSpec) -> list[str]:
+    """The key and non-nullable columns with no mapping that could run (blocked, unsupported
+    or missing): their tables cannot be built from this draft as it stands. A nullable column
+    in the same position is filled with nulls and is not a blocker."""
+    by_target = {m.target: m for m in spec.mappings}
+    blockers = []
+    for entity in spec.design.entities:
+        keys = set(entity.primary_key)
+        for column in entity.columns:
+            if column.nullable and column.name not in keys:
+                continue
+            target = f"{entity.name}.{column.name}"
+            mapping = by_target.get(target)
+            if mapping is not None and proposes_coverage(mapping):
+                continue
+            why = (
+                "no mapping"
+                if mapping is None
+                else (
+                    f"{mapping.mapping_id} is blocked"
+                    if mapping.review.status == "blocked"
+                    else f"{mapping.mapping_id} is unsupported"
+                )
+            )
+            role = "a key column" if column.name in keys else "a non-nullable column"
+            blockers.append(f"{target}: {role} with {why}, so {entity.name} cannot run")
+    return blockers

@@ -78,9 +78,16 @@ def _rerun_design(service: Service, params: dict[str, Any]) -> Any:
 
 
 def _map_design(service: Service, params: dict[str, Any]) -> Any:
+    from dma.service import agent_spec
+
     spec = service.map_design(params["migration_id"], params.get("design_version"))
     blocked = sum(m.review.status == "blocked" for m in spec.mappings)
-    return {"spec_version": spec.spec_version, "mappings": len(spec.mappings), "blocked": blocked}
+    return {
+        "spec_version": spec.spec_version,
+        "mappings": len(spec.mappings),
+        "blocked": blocked,
+        "execution_blockers": len(agent_spec.execution_blockers(spec)),
+    }
 
 
 KINDS: dict[JobKind, Kind] = {

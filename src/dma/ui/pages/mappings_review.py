@@ -7,6 +7,7 @@ from __future__ import annotations
 import streamlit as st
 
 from dma.service import ServiceError
+from dma.service.agent_spec import execution_blockers
 from dma.spec.models import MigrationSpec
 from dma.ui.common import get_service, pick_migration
 
@@ -72,7 +73,8 @@ with st.container(border=True):
             r = job.result
             st.session_state["mapping_flash"] = (
                 f"Saved spec v{r['spec_version']:03d}: {r['mappings']} mappings, "
-                f"{r['blocked']} blocked."
+                f"{r['blocked']} blocked, {r.get('execution_blockers', 0)} execution "
+                "blocker(s)."
             )
             st.session_state[spec_key] = r["spec_version"]
         else:
@@ -118,6 +120,14 @@ def _show(spec: MigrationSpec) -> None:
             [{"mapping": m.mapping_id, "target": m.target, "why": m.review.note} for m in blocked],
             hide_index=True,
         )
+    blockers = execution_blockers(spec)
+    if blockers:
+        st.warning(
+            f"Not ready to run: {len(blockers)} required column(s) have no mapping that could "
+            "run. The generated package compiles, but these tables cannot be built until "
+            "review fixes them."
+        )
+        st.dataframe([{"blocker": b} for b in blockers], hide_index=True)
     for entity in spec.design.entities:
         mine = [m for m in spec.mappings if m.target.split(".")[0] == entity.name]
         with st.expander(f"{entity.name}: {len(mine)} mappings", expanded=True):

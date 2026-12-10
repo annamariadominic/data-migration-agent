@@ -574,6 +574,8 @@ def mapping_show(
 
 
 def _echo_spec(spec: MigrationSpec) -> None:
+    from dma.service.agent_spec import execution_blockers
+
     blocked = [m for m in spec.mappings if m.review.status == "blocked"]
     typer.echo(
         f"spec v{spec.spec_version:03d} ({spec.origin}, {spec.status}) from design "
@@ -594,6 +596,14 @@ def _echo_spec(spec: MigrationSpec) -> None:
         if m.review.status == "blocked":
             typer.echo(f"      BLOCKED {m.review.note}")
     typer.echo(f"  rules: {_plural(len(spec.rules), 'rule')} generated from the design")
+    blockers = execution_blockers(spec)
+    if blockers:
+        typer.echo(
+            f"  not ready to run: {_plural(len(blockers), 'execution blocker')} "
+            "(the package compiles, but these tables cannot be built until review fixes them)"
+        )
+        for b in blockers:
+            typer.echo(f"    {b}")
     typer.echo("  source dispositions:")
     for d in spec.source_dispositions:
         typer.echo(f"    {d.path}: {d.status} ({d.reason})")
