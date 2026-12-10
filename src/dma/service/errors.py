@@ -95,6 +95,11 @@ class DesignInvalid(DesignFailed):
         super().__init__(message)
 
 
+class GoldDesignFailed(ServiceError):
+    """L3 could not design gold: no API key, the provider failed or a replay_only cache miss.
+    Gold tables that fail the gold validator are rejected, not a failure."""
+
+
 class MappingFailed(ServiceError):
     """L4 could not map the design: no API key, the provider failed, a replay_only cache miss,
     or the package generated from the spec does not compile."""

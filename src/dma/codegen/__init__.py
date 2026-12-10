@@ -315,27 +315,27 @@ class GoldTablePlan:
     filters: tuple[GoldFilterPlan, ...]
     group_by: tuple[tuple[str, str], ...]  # (silver column, output column)
     measures: tuple[GoldMeasurePlan, ...]
-
-
-def _column(ref: str) -> str:
-    """`entity.column` to `column`: at P0-thin every reference is to the source entity."""
-    return ref.split(".")[1]
+    join_to: str | None  # the dimension entity of the one many-to-one join
+    join_on: tuple[tuple[str, str], ...]  # (source column, dimension column)
 
 
 def _gold_plan(table: GoldTable) -> GoldTablePlan:
     note = f"{table.name}  from {table.source}"
+    if table.join is not None:
+        note += f" join {table.join.to} ({table.join.relationship_ref})"
+    if table.serves_questions:
+        note += f" [{', '.join(table.serves_questions)}]"
     if table.description:
         note += f": {table.description}"
     return GoldTablePlan(
         table.name,
         table.source,
         comment(note),
-        tuple(GoldFilterPlan(_column(f.column), f.op, f.value) for f in table.filters),
-        tuple((_column(g.column), g.output) for g in table.group_by),
-        tuple(
-            GoldMeasurePlan(m.name, m.agg, _column(m.column) if m.column else None)
-            for m in table.measures
-        ),
+        tuple(GoldFilterPlan(f.column, f.op, f.value) for f in table.filters),
+        tuple((g.column, g.output) for g in table.group_by),
+        tuple(GoldMeasurePlan(m.name, m.agg, m.column) for m in table.measures),
+        table.join.to if table.join else None,
+        table.join.on if table.join else (),
     )
 
 

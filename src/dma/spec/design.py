@@ -15,6 +15,7 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 
 from dma.spec.base import StrictModel
+from dma.spec.gold import GoldTable, RejectedGold, UnansweredQuestion
 from dma.spec.models import SourceDisposition, TargetDesign
 
 
@@ -187,4 +188,53 @@ class DesignDecision(StrictModel):
 
     def to_json(self) -> str:
         data = self.model_dump(mode="json")
+        return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+# --- Gold design (L3, contract F, ADR-0020) ---------------------------------------------------
+
+
+class GoldGeneration(StrictModel):
+    """How L3 produced a gold design: its calls in order, each with the validator's findings
+    for the tables of that answer."""
+
+    stage: Literal["L3"] = "L3"
+    prompt: str  # name/vN
+    attempts: tuple[DesignAttempt, ...] = Field(min_length=1)
+
+
+class GoldDesign(StrictModel):
+    """`designs/v<NNN>.gold.json`: L3's gold tables for a ready design version, written once.
+
+    `gold` holds the tables that passed the gold validator; a table still failing it after two
+    repairs is in `rejected_gold` with its findings, and silver goes on without it. Every
+    confirmed question no gold table cites is in `unanswered_questions`."""
+
+    model_version: Literal[1] = 1
+    design_version: int = Field(ge=1)
+    objective_ref: int = Field(ge=1)
+    gold: tuple[GoldTable, ...] = ()
+    rejected_gold: tuple[RejectedGold, ...] = ()
+    unanswered_questions: tuple[UnansweredQuestion, ...] = ()
+    join_basis: dict[str, str] = {}
+    """The entities a join could reach, each with why its key is unique: measured unique on
+    the validation sample, or unique only after its dedup policy keeps one row per key. The
+    generated join row-count rule still guards every run."""
+    generation: GoldGeneration
+    created_at: datetime
+
+    @model_validator(mode="after")
+    def _kept_names_are_unique(self) -> Self:
+        names = [t.name for t in self.gold]
+        repeated = sorted({n for n in names if names.count(n) > 1})
+        if repeated:
+            raise ValueError(f"gold table names repeat: {', '.join(repeated)}")
+        return self
+
+    @classmethod
+    def from_json(cls, text: str | bytes) -> GoldDesign:
+        return cls.model_validate_json(text)
+
+    def to_json(self) -> str:
+        data = self.model_dump(mode="json", by_alias=True)
         return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"

@@ -423,6 +423,23 @@ def design_override(
         typer.echo(f"design v{version:03d}: proceeding past failed data checks ({decision.reason})")
 
 
+@design_app.command("gold")
+def design_gold(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    version: Annotated[int | None, typer.Option(help="Version (default: the latest).")] = None,
+    wait: Annotated[
+        bool, typer.Option("--wait/--detach", help="Wait for the job, or leave it running.")
+    ] = True,
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Design gold for a version whose data checks passed or were overridden (L3): one to
+    three tables answering the confirmed questions. A table still invalid after two repairs is
+    rejected; silver goes on without it. A version is designed once and keeps its gold."""
+    with _service(config) as service:
+        job = service.start_design_gold(migration_id, version)
+        _echo_design_job(service, migration_id, job, wait, config)
+
+
 def _echo_design_job(
     service: Service, migration_id: str, job: Job, wait: bool, config: Path
 ) -> None:
@@ -529,6 +546,27 @@ def _echo_checks(state: DesignState, migration_id: str, config: Path) -> None:
         for command in ("rerun", "abandon", 'override --reason "..."'):
             verb, *rest = command.split(" ", 1)
             typer.echo(f"    dma design {verb} {where}{' ' + rest[0] if rest else ''}")
+    _echo_gold(state)
+
+
+def _echo_gold(state: DesignState) -> None:
+    gold = state.gold
+    if gold is None:
+        if state.ready:
+            typer.echo("  gold: not designed yet (dma design gold)")
+        return
+    typer.echo(
+        f"  gold ({gold.generation.stage}, {_plural(len(gold.generation.attempts) - 1, 'repair')}):"
+        f" {_plural(len(gold.gold), 'table')}, {len(gold.rejected_gold)} rejected"
+    )
+    for table in gold.gold:
+        typer.echo(f"    {table.name} [{', '.join(table.serves_questions)}]: {table.summary()}")
+    for rejected in gold.rejected_gold:
+        typer.echo(f"    REJECTED {rejected.name}: {rejected.summary()}")
+        for finding in rejected.findings:
+            typer.echo(f"      - {finding}")
+    for question in gold.unanswered_questions:
+        typer.echo(f"    unanswered {question.question_id}: {question.reason}")
 
 
 @mapping_app.command("run")
@@ -604,6 +642,13 @@ def _echo_spec(spec: MigrationSpec) -> None:
         )
         for b in blockers:
             typer.echo(f"    {b}")
+    design = spec.design
+    typer.echo(
+        f"  gold: {_plural(len(design.gold), 'table')}, {len(design.rejected_gold)} rejected, "
+        f"{len(design.unanswered_questions)} unanswered"
+    )
+    for table in design.gold:
+        typer.echo(f"    {table.name} [{', '.join(table.serves_questions)}]: {table.summary()}")
     typer.echo("  source dispositions:")
     for d in spec.source_dispositions:
         typer.echo(f"    {d.path}: {d.status} ({d.reason})")

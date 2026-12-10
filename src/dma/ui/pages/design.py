@@ -1,7 +1,8 @@
 """Design: L2 designs silver from the confirmed objective as a job the page polls; each frozen
 design version shows its entities, grain, keys, dispositions, its static validation and its
 data checks on the sample. When a data check fails, L3 and L4 wait for the user: re-run the
-design with the findings, abandon it, or proceed with a recorded reason (ADR-0020)."""
+design with the findings, abandon it, or proceed with a recorded reason (ADR-0020). On a ready
+version L3 designs gold, shown with its rejected tables and the questions left unanswered."""
 
 from __future__ import annotations
 
@@ -11,8 +12,9 @@ from functools import partial
 import streamlit as st
 
 from dma.service import DesignState, Job, ServiceError
-from dma.spec.design import DesignCheck, DesignVersion
+from dma.spec.design import DesignCheck, DesignVersion, GoldDesign
 from dma.spec.models import Entity, ExplodeRowSource
+from dma.spec.objective import KeyQuestion
 from dma.ui.common import get_service, pick_migration
 
 service = get_service()
@@ -31,7 +33,7 @@ try:
 except ServiceError:
     objective = None
 designs = list(reversed(service.list_designs(migration_id)))  # newest first
-DESIGN_JOBS = ("design_silver", "check_design", "rerun_design")
+DESIGN_JOBS = ("design_silver", "check_design", "rerun_design", "design_gold")
 job_key = f"design_job:{migration_id}"
 version_key = f"design_version:{migration_id}"
 
@@ -76,6 +78,7 @@ def _show(state: DesignState, migration_id: str) -> None:
         with st.expander(f"Findings L2 repaired (answer {n})"):
             st.dataframe([{"finding": f} for f in attempt.findings], hide_index=True)
     _data_checks(state, migration_id)
+    _gold(state, migration_id)
 
     design = record.design
     st.subheader("Entities")
@@ -236,6 +239,72 @@ def _data_checks(state: DesignState, migration_id: str) -> None:
             )
 
 
+def _gold(state: DesignState, migration_id: str) -> None:
+    """L3's gold tables for a ready version, or the button that designs them."""
+    st.subheader("Gold (L3)")
+    gold = state.gold
+    if gold is None:
+        if not state.ready:
+            st.caption("L3 waits until this version's data checks pass or are overridden.")
+            return
+        st.caption(
+            "One to three gold tables answering the confirmed questions; a table still invalid "
+            "after two repairs is rejected and silver goes on without it."
+        )
+        if st.button("Design gold", key="design_gold", type="primary"):
+            _start(partial(service.start_design_gold, migration_id, state.record.design_version))
+        return
+    _badge(gold.generation.attempts[-1].source)
+    repairs = len(gold.generation.attempts) - 1
+    st.caption(
+        f"{gold.generation.prompt} · {repairs} repair(s) · created "
+        f"{gold.created_at:%Y-%m-%d %H:%M} UTC"
+    )
+    if gold.gold:
+        st.dataframe(_gold_rows(gold), hide_index=True)
+    else:
+        st.warning("No gold table passed the gold validator.")
+    if gold.rejected_gold:
+        st.error(f"Rejected gold ({len(gold.rejected_gold)}): still invalid after two repairs.")
+        st.dataframe(
+            [
+                {"table": r.name, "plan": r.summary(), "finding": f}
+                for r in gold.rejected_gold
+                for f in r.findings
+            ],
+            hide_index=True,
+        )
+    if gold.unanswered_questions:
+        st.warning(f"Unanswered questions ({len(gold.unanswered_questions)}):")
+        texts = {q.question_id: q.text for q in _objective_questions(gold, migration_id)}
+        st.dataframe(
+            [
+                {"question": q.question_id, "text": texts.get(q.question_id, ""), "why": q.reason}
+                for q in gold.unanswered_questions
+            ],
+            hide_index=True,
+        )
+
+
+def _gold_rows(gold: GoldDesign) -> list[dict]:
+    return [
+        {
+            "table": t.name,
+            "answers": ", ".join(t.serves_questions),
+            "plan": t.summary(),
+            "description": t.description,
+        }
+        for t in gold.gold
+    ]
+
+
+def _objective_questions(gold: GoldDesign, migration_id: str) -> tuple[KeyQuestion, ...]:
+    try:
+        return service.get_objective(migration_id, gold.objective_ref).key_questions
+    except ServiceError:
+        return ()
+
+
 def _decide(decide: Callable[[], object], flash: str) -> None:
     try:
         decide()
@@ -277,23 +346,30 @@ with st.container(border=True):
                 "design_silver": "Designing silver (L2), then checking it against the data",
                 "check_design": "Checking the design against the data",
                 "rerun_design": "Re-running the design (L2), then checking it",
+                "design_gold": "Designing gold (L3)",
             }[job.kind]
             st.info(f"{doing} as job {job.job_id}: {job.status}...")
             return
         st.session_state.pop(job_key, None)
         if job.status == "succeeded":
             version = job.result["design_version"]
-            froze = "Checked" if job.kind == "check_design" else "Froze"
-            outcome = job.result["checks"]
-            coverage = job.result.get("coverage", "complete")
-            if outcome == "passed" and coverage == "none":
-                outcome = "not assessed (none could be measured; unverified)"
-                st.session_state["design_flash_unverified"] = True
-            elif coverage == "partial":
-                outcome += " (some checks not assessed)"
-            st.session_state["design_flash"] = (
-                f"{froze} design v{version:03d}: data checks {outcome}."
-            )
+            if job.kind == "design_gold":
+                st.session_state["design_flash"] = (
+                    f"Designed gold for v{version:03d}: {job.result['gold']} table(s), "
+                    f"{job.result['rejected']} rejected, {job.result['unanswered']} unanswered."
+                )
+            else:
+                froze = "Checked" if job.kind == "check_design" else "Froze"
+                outcome = job.result["checks"]
+                coverage = job.result.get("coverage", "complete")
+                if outcome == "passed" and coverage == "none":
+                    outcome = "not assessed (none could be measured; unverified)"
+                    st.session_state["design_flash_unverified"] = True
+                elif coverage == "partial":
+                    outcome += " (some checks not assessed)"
+                st.session_state["design_flash"] = (
+                    f"{froze} design v{version:03d}: data checks {outcome}."
+                )
             st.session_state[version_key] = version  # show the new design, not the last pick
         st.rerun()
 

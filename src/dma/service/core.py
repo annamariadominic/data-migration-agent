@@ -17,6 +17,7 @@ from typing import Any
 from dma import profile as profiler
 from dma.agent.design import DesignInvalid as L2DesignInvalid
 from dma.agent.design import DesignRerun, design_silver
+from dma.agent.gold import design_gold
 from dma.agent.mapping import map_entity
 from dma.agent.objective import frame_objective
 from dma.config import Settings, load_config
@@ -36,6 +37,7 @@ from dma.service.errors import (
     DesignDecisionRefused,
     DesignFailed,
     DesignInvalid,
+    GoldDesignFailed,
     InvalidBatch,
     InvalidSpec,
     MappingFailed,
@@ -67,6 +69,7 @@ from dma.spec.design import (
     DesignCheckReport,
     DesignDecision,
     DesignVersion,
+    GoldDesign,
     ValidationProvenance,
 )
 from dma.spec.models import MigrationSpec, Source, TargetDesign
@@ -593,6 +596,7 @@ class Service:
             decision=decision,
             validation=design_validation.validation(checks, decision),
             blocked=tuple(design_validation.ready_findings(record, checks, decision)),
+            gold=design_validation.load_gold(self.workspace, migration_id, v),
         )
 
     def require_ready_design(self, migration_id: str, version: int | None = None) -> DesignState:
@@ -835,14 +839,72 @@ class Service:
         self._require(migration_id)
         return jobs.run(self, migration_id, job_id)
 
+    # --- gold design (L3) -----------------------------------------------------------------------
+
+    def design_gold(self, migration_id: str, design_version: int | None = None) -> GoldDesign:
+        """L3 on a design version L3 and L4 may run on (the latest by default): one to three
+        gold tables for the confirmed questions, written once as `designs/v<NNN>.gold.json`.
+        Tables that fail the gold validator after two repairs are rejected; silver goes on
+        without them. A version with gold returns it. Raises DesignNotReady like `map_design`."""
+        state = self.require_ready_design(migration_id, design_version)
+        record = state.record
+        if state.gold is not None:
+            return state.gold
+        objective = self.get_objective(migration_id, record.objective_ref)
+        assert state.checks is not None  # a ready design has been checked
+        basis = design_validation.join_basis(record.design, state.checks)
+        inputs = [
+            record.generation.batch_id,
+            f"design:v{record.design_version:03d}",
+            f"objective:v{record.objective_ref:03d}",
+        ]
+        try:
+            result = design_gold(
+                self._llm(migration_id),
+                objective=objective,
+                entities=record.design.entities,
+                unique_on_sample=set(basis),
+                inputs=inputs,
+            )
+        except (LLMError, *PROVIDER_ERRORS) as exc:
+            raise GoldDesignFailed(f"gold design (L3) failed: {exc}") from exc
+        gold = GoldDesign(
+            design_version=record.design_version,
+            objective_ref=record.objective_ref,
+            gold=result.gold,
+            rejected_gold=result.rejected,
+            unanswered_questions=result.unanswered,
+            join_basis=basis,
+            generation=result.generation,
+            created_at=datetime.now(UTC),
+        )
+        try:
+            self.workspace.write_design_file(
+                migration_id, record.design_version, "gold", gold.to_json()
+            )
+        except FileExistsError:  # designed meanwhile: the first one stands
+            stored = design_validation.load_gold(
+                self.workspace, migration_id, record.design_version
+            )
+            assert stored is not None
+            return stored
+        return gold
+
+    def start_design_gold(self, migration_id: str, design_version: int | None = None) -> Job:
+        """`design_gold` as a detached job; DesignNotReady now, not in the job."""
+        state = self.require_ready_design(migration_id, design_version)
+        params = {"migration_id": migration_id, "design_version": state.record.design_version}
+        return self.start_job(migration_id, "design_gold", params)
+
     # --- mappings (L4) --------------------------------------------------------------------------
 
     def map_design(self, migration_id: str, design_version: int | None = None) -> MigrationSpec:
         """L4 on a design version L3 and L4 may run on (the latest by default): one call per
         entity, in parallel, results in entity order. The mappings, rules generated from the
         design and the source dispositions are saved as the next spec version, a draft whose
-        design carries the data-check validation. Raises DesignNotReady for a design whose
-        checks have not run, failed with no decision, or that was abandoned or re-designed."""
+        design carries the data-check validation and L3's gold, when it has run. Raises
+        DesignNotReady for a design whose checks have not run, failed with no decision, or that
+        was abandoned or re-designed."""
         state = self.require_ready_design(migration_id, design_version)
         record = state.record
         batch_id = record.generation.batch_id
@@ -876,7 +938,7 @@ class Service:
             ),
             objective_ref=record.objective_ref,
             design=TargetDesign.model_validate(
-                {**record.design.model_dump(), "validation": state.validation}
+                {**record.design.model_dump(), **_design_update(state)}
             ),
             results=results,
             dispositions=record.source_dispositions,
@@ -1051,3 +1113,15 @@ def open_service(
     transports: Mapping[str, Transport] | None = None,
 ) -> Service:
     return Service(load_config(config_path, env_file=env_file), transports=transports)
+
+
+def _design_update(state: DesignState) -> dict:
+    """What a spec's design adds to the frozen one: the data-check validation and the gold."""
+    update: dict = {"validation": state.validation}
+    if state.gold is not None:
+        update |= {
+            "gold": state.gold.gold,
+            "rejected_gold": state.gold.rejected_gold,
+            "unanswered_questions": state.gold.unanswered_questions,
+        }
+    return update

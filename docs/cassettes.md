@@ -15,6 +15,7 @@ replay_only` and no API key (ADR-0014, ADR-0016).
 | --- | --- | --- | --- |
 | `tests/cassettes/L1/` | L1 objective framing on `examples/fixtures/yelp_like_50.jsonl`: one framing of a fixed objective text, one three-candidate framing | `tests/test_objective_cassettes.py` (spark tier) | `uv run pytest -m live_llm tests/test_objective_cassettes.py` |
 | `tests/cassettes/L2/` | L2 silver design on the same fixture, for a fixed objective written by hand, with the L2 settings in `dma.yaml` (Anthropic) | `tests/test_design_cassettes.py` (spark tier) | `uv run pytest -m live_llm tests/test_design_cassettes.py` |
+| `tests/cassettes/L3/` | L3 gold design of the L2 cassette's design on the same fixture, after its data checks were overridden, with the L3 settings in `dma.yaml` (Anthropic) | `tests/test_gold_cassettes.py` (spark tier) | `uv run pytest -m live_llm tests/test_gold_cassettes.py` |
 | `tests/cassettes/L4/` | L4 mapping of the L2 cassette's design on the same fixture, after its data checks were overridden (the fixture plants duplicate keys), with the L4 settings in `dma.yaml` (Anthropic) | `tests/test_mapping_cassettes.py` (spark tier) | `uv run pytest -m live_llm tests/test_mapping_cassettes.py` |
 
 The L1 cassettes are recorded with OpenAI (`CASSETTE_L1` in that test), not the Anthropic

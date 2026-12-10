@@ -217,3 +217,54 @@ class ByEntityTransport:
         return Completion(
             output=output, resolved_model=request.model, input_tokens=1, output_tokens=1
         )
+
+
+def gold_table(**changes) -> dict:
+    """A valid L3 table over the frozen design: order items joined to their order."""
+    table = {
+        "name": "items_by_customer",
+        "description": "Items per customer, for open-flagged orders.",
+        "serves_questions": ["q-001"],
+        "source": "order_item",
+        "join": {
+            "to": "order",
+            "on": [{"source_column": "order_id", "dimension_column": "order_id"}],
+        },
+        "filters": [
+            {"column": "order.meta_flag", "op": "eq", "value_json": "true"},
+            {"column": "order_item.qty", "op": "is_not_null", "value_json": "null"},
+        ],
+        "group_by": [{"column": "order.customer_name", "as_": "customer"}],
+        "measures": [
+            {"name": "items", "agg": "count", "column": None},
+            {"name": "skus", "agg": "count_distinct", "column": "order_item.sku"},
+            {"name": "quantity", "agg": "sum", "column": "order_item.qty"},
+            {"name": "last_order", "agg": "max", "column": "order.placed_at"},
+        ],
+    }
+    return table | changes
+
+
+def gold_answer(*tables, unanswered=()) -> dict:
+    return {
+        "tables": list(tables) if tables else [gold_table()],
+        "unanswered_questions": [{"question_id": q, "reason": reason} for q, reason in unanswered],
+    }
+
+
+def objective(*questions, version=1):
+    """A confirmed objective whose key questions are q-001, q-002, ... in order."""
+    from datetime import UTC, datetime
+
+    from dma.spec.objective import KeyQuestion, MigrationObjective
+
+    texts = questions or ("Items per customer?", "Revenue by month?")
+    return MigrationObjective(
+        objective_version=version,
+        statement="Track orders and items",
+        inferred=False,
+        key_questions=tuple(
+            KeyQuestion(question_id=f"q-{n:03d}", text=t) for n, t in enumerate(texts, 1)
+        ),
+        confirmed_at=datetime(2026, 12, 1, tzinfo=UTC),
+    )

@@ -3,6 +3,8 @@ source dispositions, assembled deterministically so a replay gives the same spec
 byte.
 
 - Mapping ids (`m-001`, ...) follow entity, then column order; rule ids (`r-001`, ...) too.
+- Gold is reconciled with the mappings (`reconcile_gold`): a table that reads a column no
+  runnable mapping fills moves to `rejected_gold`, and its questions become unanswered.
 - Rules are generated from the design: `not_null` (quarantine) on every key and
   non-nullable column, and `unique` (fail) on a one-column primary key.
 - Source dispositions: one per source leaf that no runnable-candidate mapping reads (see
@@ -21,6 +23,8 @@ from collections.abc import Sequence
 from dma.agent.mapping import EntityResult
 from dma.codegen import generate_package
 from dma.spec.contract import ContractPath
+from dma.spec.gold import RejectedGold, UnansweredQuestion
+from dma.spec.gold_checks import dependency_findings
 from dma.spec.models import (
     ExplodeRowSource,
     Mapping,
@@ -51,6 +55,7 @@ def build_spec(
     `model_copy` (which skips validation) are checked here, so nothing is saved that would not
     load."""
     mappings = _mappings(design, results)
+    design = reconcile_gold(design, mappings)
     spec = MigrationSpec(
         spec_version=spec_version,
         parent_version=parent_version,
@@ -251,3 +256,43 @@ def execution_blockers(spec: MigrationSpec) -> list[str]:
             role = "a key column" if column.name in keys else "a non-nullable column"
             blockers.append(f"{target}: {role} with {why}, so {entity.name} cannot run")
     return blockers
+
+
+def reconcile_gold(design: TargetDesign, mappings: Sequence[Mapping]) -> TargetDesign:
+    """The design with each gold table that reads a column no runnable mapping fills moved to
+    `rejected_gold` (a blocked, unsupported or missing mapping leaves the column all null, so
+    the table would answer from nulls), and every confirmed question it alone served listed
+    as unanswered with why. Silver is untouched: only gold that depends on it goes."""
+    filled = {m.target for m in mappings if proposes_coverage(m)}
+    kept, moved = [], []
+    for table in design.gold:
+        problems = dependency_findings(table, filled)
+        if problems:
+            findings = tuple(f"gold table {table.name} after L4: {p}" for p in problems)
+            moved.append(RejectedGold(table=table, findings=findings))
+        else:
+            kept.append(table)
+    if not moved:
+        return design
+    served = {q for t in kept for q in t.serves_questions}
+    listed = {u.question_id for u in design.unanswered_questions}
+    unanswered = list(design.unanswered_questions)
+    for r in moved:
+        for q in r.serves_questions:
+            if q in served or q in listed:
+                continue
+            listed.add(q)
+            unanswered.append(
+                UnansweredQuestion(
+                    question_id=q,
+                    reason=f"its gold table {r.name} reads silver columns L4 could not map",
+                )
+            )
+    return TargetDesign.model_validate(
+        {
+            **design.model_dump(),
+            "gold": kept,
+            "rejected_gold": (*design.rejected_gold, *moved),
+            "unanswered_questions": sorted(unanswered, key=lambda u: u.question_id),
+        }
+    )

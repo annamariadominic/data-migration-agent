@@ -1154,3 +1154,62 @@ def test_the_mappings_page_says_a_draft_with_blockers_is_not_ready_to_run(app, m
     assert list(app.dataframe[1].value["blocker"]) == [
         "order.order_id: a key column with m-001 is blocked, so order cannot run"
     ]
+
+
+# --- Gold design (issue #20) ------------------------------------------------------------------
+
+
+def _frames_with(app, column):
+    return [d.value for d in app.dataframe if column in d.value.columns]
+
+
+def test_l3_designs_gold_from_the_design_page(app, designing):
+    from design_helpers import gold_answer, proposal
+
+    designing([proposal(), gold_answer()])
+    app.switch_page("pages/design.py").run()
+    app.button(key="design").click().run()
+    app.button(key="design_gold").click().run()
+
+    assert not app.exception
+    assert "Designed gold for v001: 1 table(s), 0 rejected, 0 unanswered." in _texts(app)
+    (tables,) = _frames_with(app, "plan")
+    assert list(tables["table"]) == ["items_by_customer"]
+    assert list(tables["answers"]) == ["q-001"]
+    assert tables["plan"][0].startswith("order_item join order; where order.meta_flag eq True")
+    assert not any(b.key == "design_gold" for b in app.button)  # designed once
+
+
+def test_rejected_gold_and_unanswered_questions_are_shown(app, designing):
+    from design_helpers import gold_answer, gold_table, proposal
+
+    bad = gold_table(measures=[{"name": "s", "agg": "sum", "column": "order.customer_name"}])
+    designing([proposal(), *[gold_answer(bad)] * 3])
+    app.switch_page("pages/design.py").run()
+    app.button(key="design").click().run()
+    app.button(key="design_gold").click().run()
+
+    assert not app.exception
+    warnings = [w.value for w in app.warning]
+    assert "No gold table passed the gold validator." in warnings
+    assert "Unanswered questions (1):" in warnings
+    assert any("Rejected gold (1)" in e.value for e in app.error)
+    (rejected,) = _frames_with(app, "finding")[-1:]
+    assert list(rejected["table"]) == ["items_by_customer"]
+    assert "sum needs a numeric column" in rejected["finding"][0]
+    (unanswered,) = _frames_with(app, "why")
+    assert list(unanswered["question"]) == ["q-001"]
+    assert list(unanswered["text"]) == ["How many?"]
+    assert list(unanswered["why"]) == ["its gold table items_by_customer was rejected"]
+
+
+@pytest.mark.usefixtures("failing_checks")
+def test_l3_waits_for_a_decision_on_failed_checks(app, designing):
+    from design_helpers import proposal
+
+    designing([proposal()])
+    app.switch_page("pages/design.py").run()
+    app.button(key="design").click().run()
+    assert not app.exception
+    assert "L3 waits until this version's data checks pass or are overridden." in _texts(app)
+    assert not any(b.key == "design_gold" for b in app.button)

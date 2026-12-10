@@ -1,5 +1,9 @@
+import json
+
 import pytest
 from design_helpers import measurements
+
+from dma.spec.objective import ObjectiveDraft
 
 
 def _stub_infer_schema(landing, out, batch_id):
@@ -236,3 +240,67 @@ def run_job_inline(settings, migration_id, job_id):
 def inline_jobs(monkeypatch):
     """Jobs run to the end inside `start_job`, as if the runner were instant."""
     monkeypatch.setattr("dma.service.jobs.spawn_runner", run_job_inline)
+
+
+# --- a designed migration, for L3 and L4 service tests ------------------------------------
+
+DESIGN_DATA = (
+    b'{"order_id": "o1", "customer": {"name": "A", "tier": null}, "placed_at": "2026-01-01",'
+    b' "tags": "x,y", "items": [{"sku": "s1", "qty": 2}], "Meta": "{}"}\n'
+)
+DESIGN_DRAFT = ObjectiveDraft(
+    statement="Track orders", inferred=False, key_questions=("How many items per customer?",)
+)
+
+
+@pytest.fixture
+def designed_migration(config_path, monkeypatch):
+    """A migration with one upload, a confirmed objective and an L2 design (checked unless
+    `checked=False`); `script` answers the LLM calls after L2. `.build` makes the service."""
+    from design_helpers import FIELDS, proposal
+
+    from dma.config import Settings, load_config
+    from dma.llm import ScriptedTransport
+    from dma.service import Service, Upload
+
+    def infer(landing, out, batch_id):
+        contract = {
+            "batch_id": batch_id,
+            "spark_schema": {"type": "struct", "fields": []},
+            "fields": [{"path": f.path, "type": f.type, "all_null": f.all_null} for f in FIELDS],
+            "schema_fingerprint": "f" * 16,
+            "parseable_records": 1,
+            "parse_error_records": 0,
+        }
+        out.write_text(json.dumps(contract))
+
+    monkeypatch.setattr("dma.service.batches.run_infer_schema", infer)
+
+    def build(script, *, mode="prefer_cache", counts=None, checked=True):
+        transport = ScriptedTransport(script)
+        transports = {"anthropic": transport, "openai": transport}
+        loaded = load_config(config_path, env_file=None)
+        # one L4 call at a time, so the scripted answers meet the entities in order
+        config = loaded.config.model_copy(update={"cache_mode": mode, "max_parallel_calls": 1})
+        settings = Settings(config=config, secrets=loaded.secrets)
+        service = Service(settings, transports=transports)
+        monkeypatch.setattr("dma.service.core.default_transports", lambda *_: transports)
+        if counts is not None:
+            monkeypatch.setattr(
+                "dma.service.design_validation.run_sample_execute",
+                lambda raws, contract, design, skip: counts(design),
+            )
+        return service, transport
+
+    def migration(script, **kwargs):
+        service, transport = build([proposal(), *script], **kwargs)
+        m = service.create_migration("map")
+        service.register_uploads(m.migration_id, [Upload(name="a.jsonl", data=DESIGN_DATA)])
+        service.confirm_objective(m.migration_id, DESIGN_DRAFT)
+        service.design_silver(m.migration_id)
+        if kwargs.get("checked", True):
+            service.check_design(m.migration_id)
+        return service, m.migration_id, transport
+
+    migration.build = build
+    return migration
