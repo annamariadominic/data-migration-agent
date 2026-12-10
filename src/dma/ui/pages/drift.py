@@ -143,7 +143,12 @@ if report.warnings:
         alt="Changes a run would continue past",
     )
 
+st.divider()
 st.subheader("Runs of this batch")
+st.caption(
+    "History: each run kept the drift report it ran with. The assessment above is today's,"
+    " against the current approved spec, and may differ from what a past run used."
+)
 batch_runs = [r for r in service.list_runs(migration_id) if r.batch_id == batch_id]
 if not batch_runs:
     st.caption(
@@ -156,6 +161,29 @@ st.markdown(
     f"Latest run `{run.run_id}`: **{(run.status or 'unknown').replace('_', ' ')}**"
     f" · exit code {run.exit_code} · spec v{run.spec_version} · code `{run.code_hash}`"
 )
+used = service.get_run_drift_report(migration_id, run.run_id)
+if used is None:
+    st.caption(
+        "This run kept no drift report (it ran before runs kept one, or its copy does not"
+        " match the hash its run record holds), so what it was assessed against is unknown."
+    )
+else:
+    same = (used.spec_sha256, used.verdict, used.blocked_tables) == (
+        report.spec_sha256,
+        report.verdict,
+        report.blocked_tables,
+    )
+    st.caption(
+        f"Ran with drift report: {used.verdict.replace('_', ' ')} against spec"
+        f" v{used.spec_version} (report sha256 `{(run.drift_report_sha256 or '')[:16]}`),"
+        f" {len(used.blocked_tables)} blocked table(s)."
+    )
+    if not same:
+        st.warning(
+            "The current assessment differs from the one this run used: rerun the batch to"
+            " apply it.",
+            title="Assessment changed since this run",
+        )
 run_report = service.get_report(migration_id, run.run_id)
 if run_report is None:
     st.caption("This run has no readable report.")

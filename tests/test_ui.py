@@ -752,6 +752,41 @@ def test_drift_shows_the_batch_runs_partially_published_tables(app, service):
     assert not app.exception
 
 
+@pytest.mark.usefixtures("flat_contracts")
+def test_drift_tells_a_runs_kept_report_from_the_current_assessment(app, service):
+    import hashlib
+
+    m = service.create_migration("drift")
+    first = service.register_uploads(
+        m.migration_id, [Upload(name="a.jsonl", data=_jsonl(BUSINESS))]
+    )
+    service.use_dev_spec(m.migration_id, first.batch_id)
+    second = service.register_uploads(
+        m.migration_id, [Upload(name="b.jsonl", data=_jsonl({**BUSINESS, "extra": 1}))]
+    )
+    _fabricate_run(service, m.migration_id, {})
+    run_dir = service.workspace.migration_dir(m.migration_id) / "runs" / RUN_ID
+    current = service.get_drift_report(m.migration_id, second.batch_id)
+    # the run used an older assessment: another verdict and a blocked table
+    used = current.model_copy(
+        update={"verdict": "requires_remap", "blocked_tables": {"business_category": "old"}}
+    )
+    kept = (json.dumps(used.model_dump(mode="json"), indent=2, sort_keys=True) + "\n").encode()
+    (run_dir / "drift_report.json").write_bytes(kept)
+    record = json.loads((run_dir / "run.json").read_text())
+    record |= {"batch_id": second.batch_id}
+    record |= {"drift_report_sha256": hashlib.sha256(kept).hexdigest()}
+    (run_dir / "run.json").write_text(json.dumps(record))
+
+    app.switch_page("pages/drift.py").run()
+
+    assert not app.exception
+    assert "Ran with drift report: requires remap" in _texts(app)
+    warnings = {w.value for w in app.warning}
+    assert any("differs from the one this run used" in w for w in warnings)
+    assert "History: each run kept the drift report it ran with" in _texts(app)
+
+
 # --- Design (issue #16) -----------------------------------------------------------------------
 
 
