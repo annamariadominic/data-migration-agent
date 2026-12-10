@@ -75,6 +75,26 @@ class GoldTable(StrictModel):
     """The grain; empty gives one row."""
     measures: tuple[GoldMeasure, ...] = Field(min_length=1)
 
+    def summary(self) -> str:
+        """One line: what it reads, keeps, groups by and computes."""
+        reads = self.source + (f" join {self.join.to}" if self.join else "")
+        parts = [reads]
+        if self.filters:
+            parts.append("where " + " and ".join(_filter_text(f) for f in self.filters))
+        if self.group_by:
+            parts.append("by " + ", ".join(g.column for g in self.group_by))
+        measures = (f"{m.name}={m.agg}({m.column or '*'})" for m in self.measures)
+        parts.append(", ".join(measures))
+        return "; ".join(parts)
+
+
+def _filter_text(f: GoldFilter) -> str:
+    if f.value is None:
+        return f"{f.column} {f.op}"
+    if isinstance(f.value, tuple):
+        return f"{f.column} in ({', '.join(repr(v) for v in f.value)})"
+    return f"{f.column} {f.op} {f.value!r}"
+
 
 class RejectedGold(StrictModel):
     """A gold table dropped after failing validation; it never blocks silver."""
@@ -92,8 +112,8 @@ class UnansweredQuestion(StrictModel):
 
 GoldTier = Literal["P0-thin", "P0-core"]
 
-GOLD_FEATURE_TIER: GoldTier = "P0-thin"
-"""The gold vocabulary the code generator implements today; raise it when T19 lands."""
+GOLD_FEATURE_TIER: GoldTier = "P0-core"
+"""The gold vocabulary the code generator implements: P0-core since T19 (#20)."""
 
 _COMPARISONS = frozenset({"eq", "ne", "lt", "le", "gt", "ge"})
 _P0_THIN_AGGREGATIONS = frozenset({"count", "sum", "avg"})
