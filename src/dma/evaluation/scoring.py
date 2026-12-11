@@ -20,15 +20,21 @@ from decimal import Decimal, InvalidOperation
 
 from pydantic import JsonValue
 
+from dma.evaluation.faults import InjectedRecord
 from dma.evaluation.reference import (
     DONT_CARE,
+    FAULT_CATEGORIES,
+    DriftScenarios,
+    Fault,
+    Faults,
     GoldenRecords,
     RecordOccurrence,
     ReferenceMapping,
     ReferenceMappings,
     class_matches,
 )
-from dma.spec.models import Entity, ExplodeRowSource, MigrationSpec, TargetDesign
+from dma.service.models import DriftReport
+from dma.spec.models import Entity, ExplodeRowSource, MigrationSpec, QualityRule, TargetDesign
 from dma.spec.models import Mapping as SpecMapping
 from dma.spec.operators import Cast, chain_type
 from dma.spec.paths import ELEMENT, SpecPath
@@ -302,3 +308,163 @@ def _same(kind: str, want: JsonValue, got: JsonValue) -> bool:
     if kind in ("float", "double"):
         return isinstance(got, int | float) and float(want) == float(got)  # type: ignore[arg-type]
     return want == got and type(want) is type(got)
+
+
+# --- injected faults ---------------------------------------------------------------------------
+
+PARSE_RULE = "parse_error"
+TRANSFORM_FAILED = "transform_failed:"
+
+
+def score_faults(
+    faults: Faults,
+    injected: Sequence[InjectedRecord],
+    ingest_ids: Mapping[str, str],
+    observed: Observed,
+    table_status: Mapping[str, str],
+    rules: Sequence[QualityRule],
+) -> dict[str, Score]:
+    """Recall per fault category: each injected record is caught when its row in the target
+    entity gets the expected outcome by the expected rule (a declared rule of that kind on the
+    target; for `parse`, the parse gate or a failed transform), and every table the fault
+    should block is blocked. `ingest_ids` maps each injected position to its ingest id."""
+    by_id = {f.id: f for f in faults.faults}
+    caught: dict[str, list[bool]] = {c: [] for c in FAULT_CATEGORIES}
+    failures: dict[str, list[str]] = {c: [] for c in FAULT_CATEGORIES}
+    for record in injected:
+        fault = by_id[record.fault_id]
+        why = _fault_missed(fault, observed, ingest_ids[record.position], table_status, rules)
+        caught[fault.category].append(why is None)
+        if why is not None:
+            failures[fault.category].append(f"{fault.id} at {record.position}: {why}")
+    return {c: Score(sum(caught[c]), len(caught[c]), tuple(failures[c])) for c in FAULT_CATEGORIES}
+
+
+def _fault_missed(
+    fault: Fault,
+    observed: Observed,
+    ingest_id: str,
+    table_status: Mapping[str, str],
+    rules: Sequence[QualityRule],
+) -> str | None:
+    entity = str(fault.target).split(".")[0]
+    unblocked = [t for t in fault.expected_blocked_tables if table_status.get(t) != "blocked"]
+    if unblocked:
+        return f"not blocked: {', '.join(unblocked)}"
+    if fault.expected_outcome == "table_failed":
+        return None if table_status.get(entity) == "failed" else f"{entity} did not fail"
+    if fault.expected_outcome == "warned":
+        return None  # the table's rule results, not a row, carry a warning
+    rows = observed.get(entity, {}).get(ingest_id, ())
+    if not rows:
+        return f"no row in {entity}"
+    if fault.expected_outcome == "deduplicated":
+        if any(r.disposition == "deduplicated" for r in rows):
+            return None
+        return f"{', '.join(r.disposition for r in rows)}, not deduplicated"
+    if fault.expected_rule == "parse":
+        expected = lambda rid: rid == PARSE_RULE or rid.startswith(TRANSFORM_FAILED)  # noqa: E731
+    else:
+        ids = {
+            r.rule_id
+            for r in rules
+            if r.kind == fault.expected_rule and str(r.target) == str(fault.target)
+        }
+        expected = ids.__contains__
+    for row in rows:
+        if row.disposition == "quarantined" and any(expected(rid) for rid in row.rule_ids):
+            return None
+    got = "; ".join(f"{r.disposition} {list(r.rule_ids)}" for r in rows)
+    return f"want quarantined by {fault.expected_rule}, got {got}"
+
+
+# --- drift -------------------------------------------------------------------------------------
+
+
+def score_drift(
+    scenarios: DriftScenarios, reports: Mapping[str, DriftReport | None]
+) -> tuple[Score, Score]:
+    """Per scenario: whether its verdict is the expected one, and whether its verdict, path
+    changes and blocked tables all are. Expected rename candidates must be among those
+    reported. A scenario with no report is wrong on both."""
+    verdicts: list[str] = []
+    full: list[str] = []
+    for s in scenarios.scenarios:
+        report = reports.get(s.id)
+        if report is None:
+            verdicts.append(f"{s.id}: no drift report")
+            full.append(f"{s.id}: no drift report")
+            continue
+        if report.verdict != s.expected_verdict:
+            verdicts.append(f"{s.id}: verdict {report.verdict}, want {s.expected_verdict}")
+        problems = []
+        if report.verdict != s.expected_verdict:
+            problems.append(f"verdict {report.verdict}")
+        want = {(str(c.path), c.change) for c in s.expected_changes}
+        got = {(c.path, c.change) for c in report.changes}
+        if want != got:
+            problems.append(f"changes {sorted(got)}, want {sorted(want)}")
+        if set(report.blocked_tables) != set(s.expected_blocked_tables):
+            problems.append(
+                f"blocked {sorted(report.blocked_tables)}, want {sorted(s.expected_blocked_tables)}"
+            )
+        renames = {(r.removed, r.added) for r in report.rename_candidates}
+        missing = [
+            f"{r.removed} -> {r.added}"
+            for r in s.expected_rename_candidates
+            if (str(r.removed), str(r.added)) not in renames
+        ]
+        if missing:
+            problems.append(f"rename candidates missing: {', '.join(missing)}")
+        if problems:
+            full.append(f"{s.id}: {'; '.join(problems)}")
+    n = len(scenarios.scenarios)
+    return (
+        Score(n - len(verdicts), n, tuple(verdicts)),
+        Score(n - len(full), n, tuple(full)),
+    )
+
+
+# --- error recall and flag precision -----------------------------------------------------------
+
+FLAGGED = frozenset({"needs_review", "blocked"})
+
+
+def simulated_review(
+    labels: ReferenceMappings,
+    spec: MigrationSpec,
+    source_types: Mapping[str, str],
+    *,
+    unsupported: Collection[str] = (),
+) -> tuple[Score, Score]:
+    """Error recall and flag precision of an assisted-mode spec, the labels playing the
+    reviewer (simulated, oracle review). Over the spec's mappings of labelled columns: an
+    error is a mapping the labels count wrong, a flag a mapping routed to review (or blocked)
+    rather than provisionally accepted. Recall: flagged errors of all errors; precision:
+    flagged errors of all flags."""
+    mappings = {m.target: m for m in spec.mappings}
+    errors: list[str] = []
+    flags: list[str] = []
+    missed: list[str] = []
+    false_flags: list[str] = []
+    for label in labels.mappings:
+        mapping = mappings.get(label.target)
+        if mapping is None:
+            continue
+        wrong = not mapping_correct(
+            label, prediction_of(mapping), source_types, unsupported=label.id in unsupported
+        )
+        flagged = mapping.review.status in FLAGGED
+        if wrong:
+            errors.append(label.id)
+            if not flagged:
+                missed.append(f"{label.id}: wrong but {mapping.review.status}")
+        if flagged:
+            flags.append(label.id)
+            if not wrong:
+                false_flags.append(f"{label.id}: right but {mapping.review.status}")
+    caught = len(errors) - len(missed)
+    return (
+        Score(caught, len(errors), tuple(missed)),
+        Score(caught, len(flags), tuple(false_flags)),
+    )

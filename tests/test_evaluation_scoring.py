@@ -11,16 +11,21 @@ from pathlib import Path
 import pytest
 
 from dma.evaluation.benchmark import executable_spec, load_prerequisites
+from dma.evaluation.faults import InjectedRecord
 from dma.evaluation.reference import GoldenRecords, ReferenceMapping, load_suite
 from dma.evaluation.scoring import (
     ObservedRow,
     Prediction,
     mapping_correct,
     name_baseline,
+    score_drift,
+    score_faults,
     score_golden,
     score_spec,
+    simulated_review,
 )
-from dma.spec.models import Source
+from dma.service.models import DriftReport, PathChange, RenameCandidate
+from dma.spec.models import Review, Source
 
 pytestmark = pytest.mark.unit
 
@@ -234,3 +239,120 @@ def test_a_quarantined_row_is_scored_on_its_disposition_and_values():
     }
     observed = {"business": {"i1": [ObservedRow("quarantined", {"stars": "7.5"})]}}
     assert _score(expected, observed).numerator == 2
+
+
+# --- injected-fault recall ---------------------------------------------------------------------
+
+
+def _faults_case():
+    suite = load_suite(SUITE)
+    pre = load_prerequisites((SUITE / "benchmark_prerequisites.yaml").read_text())
+    injected = [
+        InjectedRecord("f-001", "L000001", "L000001"),
+        InjectedRecord("f-002", "L000002", "L000002"),
+        InjectedRecord("f-003", "L000051", "L000003"),
+        InjectedRecord("f-004", "L000004", "L000004"),
+    ]
+    ids = {i.position: f"i{i.position}" for i in injected}
+    return suite.faults, injected, ids, pre.rules
+
+
+def _row(disposition, *rule_ids):
+    return [ObservedRow(disposition, {}, tuple(rule_ids))]
+
+
+def test_a_fault_is_caught_by_the_expected_outcome_and_rule():
+    faults, injected, ids, rules = _faults_case()
+    observed = {
+        "business": {
+            "iL000001": _row("quarantined", "r-001"),
+            "iL000002": _row("quarantined", "r-002"),
+            "iL000051": _row("deduplicated"),
+            "iL000004": _row("quarantined", "transform_failed:m-017:parse_embedded"),
+        }
+    }
+    scores = score_faults(faults, injected, ids, observed, {}, rules)
+    assert {c: (s.numerator, s.denominator) for c, s in scores.items()} == {
+        "out_of_range": (1, 1),
+        "null_required": (1, 1),
+        "duplicate_key": (1, 1),
+        "unparseable": (1, 1),
+    }
+
+
+def test_the_wrong_rule_or_outcome_misses_the_fault():
+    faults, injected, ids, rules = _faults_case()
+    observed = {
+        "business": {
+            "iL000001": _row("quarantined", "r-002"),  # quarantined, but not by not_null
+            "iL000002": _row("loaded"),
+            "iL000051": _row("loaded"),
+        }
+    }
+    scores = score_faults(faults, injected, ids, observed, {}, rules)
+    assert all(s.numerator == 0 for s in scores.values())
+    assert any("f-004" in f and "no row" in f for f in scores["unparseable"].failures)
+
+
+# --- drift verdicts ----------------------------------------------------------------------------
+
+
+def _drift(verdict, changes=(), blocked=(), renames=()):
+    return DriftReport(
+        batch_id="b2",
+        baseline_batch_id="b1",
+        spec_version=1,
+        schema_fingerprint="x",
+        baseline_fingerprint="y",
+        verdict=verdict,
+        changes=tuple(
+            PathChange(path=p, change=c, old_type=None, new_type=None, impact="none")
+            for p, c in changes
+        ),
+        blocked_tables={t: "drift" for t in blocked},
+        rename_candidates=tuple(
+            RenameCandidate(removed=a, added=b, old_type="string", new_type="string", similarity=1)
+            for a, b in renames
+        ),
+    )
+
+
+def test_a_drift_scenario_is_right_when_verdict_changes_and_blocked_tables_match():
+    scenarios = load_suite(SUITE).drift
+    reports = {
+        "d-001": _drift("compatible", [("loyalty_tier", "added")]),
+        "d-002": _drift(
+            "requires_remap",
+            [("categories", "removed"), ("category_list", "added")],
+            ["business_category", "business_by_category"],
+            [("categories", "category_list")],
+        ),
+        "d-003": _drift("incompatible", [("review_count", "type_changed")], ["business"]),
+    }
+    verdicts, full = score_drift(scenarios, reports)
+    assert (verdicts.numerator, verdicts.denominator) == (3, 3)
+    assert (full.numerator, full.denominator) == (2, 3)  # d-003 blocks too few tables
+    assert [f.split(":")[0] for f in full.failures] == ["d-003"]
+
+
+def test_a_scenario_without_a_report_is_wrong():
+    verdicts, _ = score_drift(load_suite(SUITE).drift, {})
+    assert verdicts.numerator == 0 and len(verdicts.failures) == 3
+
+
+# --- error recall and flag precision (simulated, oracle review) --------------------------------
+
+
+def test_errors_and_flags_are_judged_against_the_labels():
+    suite, _, spec = _reference_spec("sample")
+    m = list(spec.mappings)
+    status = ["provisionally_accepted"] * len(m)
+    status[0] = status[1] = "needs_review"  # flagged: m[0] wrong, m[1] right
+    m[0] = m[0].model_copy(update={"source_paths": m[2].source_paths})  # wrong, flagged
+    m[3] = m[3].model_copy(update={"source_paths": m[2].source_paths})  # wrong, not flagged
+    m = [x.model_copy(update={"review": Review(status=s)}) for x, s in zip(m, status, strict=True)]
+    recall, precision = simulated_review(
+        suite.mappings, spec.model_copy(update={"mappings": tuple(m)}), {}
+    )
+    assert (recall.numerator, recall.denominator) == (1, 2)
+    assert (precision.numerator, precision.denominator) == (1, 2)
