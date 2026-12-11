@@ -688,6 +688,14 @@ def test_records_no_fault_touched_keep_their_clean_rows():
     assert score.failures == ("L000002: rows changed in business",)
 
 
+def test_a_table_one_run_did_not_publish_is_not_compared_record_by_record():
+    rows = {"c1": [ObservedRow("loaded", {"a": 1})]}
+    clean = {"business": rows, "business_category": {"c1": [ObservedRow("loaded", {"c": 1})]}}
+    faulted = {"business": {"f1": rows["c1"]}}  # business_category failed in the faulted run
+    score = score_unaffected(clean, {"L000001": "c1"}, faulted, {"L000001": "f1"}, touched=())
+    assert (score.numerator, score.denominator) == (1, 1)
+
+
 def test_a_deduplicated_row_is_scored_on_its_disposition_alone():
     """The ledger counts dropped rows and keeps none of their values: the golden records'
     values on such a row identify it and cannot be compared."""

@@ -645,8 +645,10 @@ def score_unaffected(
 ) -> Score:
     """Of the records no fault touched (by position, present in both batches), how many gave
     exactly the rows they gave in the clean run, in every entity: the faults' unintended
-    effects on their neighbours. A duplicate's original is touched: dedup may move its rows."""
-    entities = sorted(set(clean) | set(faulted))
+    effects on their neighbours. A duplicate's original is touched: dedup may move its rows.
+    Compared in the entities both runs published: a table one run did not publish says nothing
+    about any one record, and the run's table outcomes report it."""
+    entities = sorted(set(clean) & set(faulted))
     same = 0
     failures: list[str] = []
     positions = sorted(p for p in clean_ids if p in faulted_ids and p not in touched)
