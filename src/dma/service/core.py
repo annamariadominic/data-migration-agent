@@ -75,8 +75,10 @@ from dma.service.models import (
 )
 from dma.service.readiness import readiness_findings
 from dma.spec.design import (
+    DesignAttempt,
     DesignCheckReport,
     DesignDecision,
+    DesignGeneration,
     DesignVersion,
     GoldDesign,
     ValidationProvenance,
@@ -555,6 +557,48 @@ class Service:
             migration_id,
         )
         return new
+
+    def fix_target_design(
+        self, migration_id: str, design: TargetDesign, objective_version: int | None = None
+    ) -> DesignVersion:
+        """Fixed-target mode (evaluation, ADR-0021): freeze a given design, the reference
+        design, as the next design version in place of L2's, against a confirmed objective and
+        the batch it was framed on. No LLM call is made and the static validator does not run:
+        the target is hand-written and frozen. Its data checks, decision, L4 and L5 then run as
+        for any design."""
+        try:
+            objective = self.get_objective(migration_id, objective_version)
+        except ObjectiveNotFound as exc:
+            raise DesignFailed(f"a fixed target needs a confirmed objective: {exc}") from None
+        batch_id = (
+            objective.framing.batch_id
+            if objective.framing is not None
+            else self.latest_batch(migration_id).batch_id
+        )
+        contract = self.get_contract(migration_id, batch_id)
+        profile = self.get_profile(migration_id, batch_id)
+        version = designs.next_version(self.workspace, migration_id)
+        versions = self.workspace.list_design_versions(migration_id)
+        record = DesignVersion(
+            design_version=version,
+            parent_version=versions[-1] if versions else None,
+            objective_ref=objective.objective_version,
+            schema_fingerprint=contract.schema_fingerprint,
+            design=design.model_copy(update={"design_version": version}),
+            generation=DesignGeneration(
+                stage="reference",
+                prompt="reference",
+                batch_id=batch_id,
+                profile_id=profile.profile_id,
+                attempts=(DesignAttempt(),),
+            ),
+            created_at=datetime.now(UTC),
+        )
+        try:
+            self.workspace.write_design(migration_id, version, record.to_json())
+        except FileExistsError:
+            raise DesignFailed(f"design v{version:03d} was written meanwhile") from None
+        return record
 
     def check_design(self, migration_id: str, version: int | None = None) -> DesignCheckReport:
         """The design version's data checks on the validation sample (a Spark subprocess),
@@ -1564,6 +1608,41 @@ class Service:
                 }
             )
             spec = MigrationSpec.model_validate(spec.model_dump())  # re-run the model checks
+            self.workspace.write_spec(migration_id, spec.spec_version, spec.to_json())
+        return spec
+
+    def use_reference_spec(
+        self, migration_id: str, batch_id: str, spec: MigrationSpec
+    ) -> MigrationSpec:
+        """Save a reference spec (`origin: reference`, approved: the benchmark's executable
+        spec, ADR-0021) as the migration's next spec version, pinned to `batch_id`'s source
+        contract. For a migration without agent specs only, like the development spec."""
+        if spec.origin != "reference" or spec.status != "approved":
+            raise InvalidSpec("a reference spec has origin reference and comes approved")
+        migration = self.get_migration(migration_id)
+        contract = batches.load_contract(self.workspace, migration_id, batch_id)
+        with self.workspace.lock_guard(migration_id):
+            specs = self.list_specs(migration_id)
+            if any(s.origin == "agent" for s in specs):
+                raise SpecConflict(
+                    "this migration's specs come from the agent and go through its review; "
+                    "a reference spec is for migrations without one"
+                )
+            latest = specs[-1].spec_version if specs else None
+            spec = MigrationSpec.model_validate(
+                spec.model_copy(
+                    update={
+                        "spec_version": (latest or 0) + 1,
+                        "parent_version": latest,
+                        "source": Source(
+                            source_id=migration.source_id,
+                            record_format="jsonl",
+                            contract_id=batch_id,
+                            schema_fingerprint=contract.schema_fingerprint,
+                        ),
+                    }
+                ).model_dump()
+            )
             self.workspace.write_spec(migration_id, spec.spec_version, spec.to_json())
         return spec
 

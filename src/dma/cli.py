@@ -481,7 +481,7 @@ def _echo_design(state: DesignState, migration_id: str, config: Path) -> None:
     generation = record.generation
     revises = f"; revises v{record.revises:03d}" if record.revises else ""
     typer.echo(
-        f"design v{record.design_version:03d} ({generation.source}, objective "
+        f"design v{record.design_version:03d} ({generation.source or generation.stage}, objective "
         f"v{record.objective_ref:03d}, {_plural(generation.repairs, 'repair')}{revises})"
     )
     for attempt in generation.attempts[:-1]:
