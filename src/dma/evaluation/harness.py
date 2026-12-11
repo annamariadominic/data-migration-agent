@@ -104,8 +104,9 @@ from dma.service import Service
 from dma.service.errors import ServiceError
 from dma.service.models import DriftReport, RunReport, RunSummary
 from dma.spec.contract import ContractPath, ContractTypes
-from dma.spec.models import MigrationSpec, Source, TargetDesign
+from dma.spec.models import ExplodeRowSource, MigrationSpec, Source, TargetDesign
 from dma.spec.objective import ObjectiveDraft
+from dma.spec.paths import from_record_root
 
 PREREQUISITES = "benchmark_prerequisites.yaml"
 OVERRIDE_REASON = "fixed-target evaluation: the reference design is the target, not under test"
@@ -855,14 +856,20 @@ def unshown_labels(
     paths, then other compatible leaves, up to `PROFILE_SLICE_CAP`. The reference design
     carries no hints, so on a wide source the cap decides what L4 can map."""
     types = ContractTypes(fields)
+    entities = {e.name: e for e in design.entities}
     shown = {e.name: [p.segments for p in slice_paths(e, types)] for e in design.entities}
     out = []
     for label in labels:
-        seen = shown.get(label.target.split(".")[0], [])
+        name = label.target.split(".")[0]
+        source = entities[name].row_source if name in entities else None
+        explode = source.path if isinstance(source, ExplodeRowSource) else None
         hidden = [
             str(path)
             for path in label.source_paths
-            if not any(_related(path.segments, s) for s in seen)
+            if not any(
+                _related(from_record_root(path, explode).segments, seen)
+                for seen in shown.get(name, [])
+            )
         ]
         if hidden:
             out.append(f"{label.id} ({label.target}): {', '.join(hidden)}")

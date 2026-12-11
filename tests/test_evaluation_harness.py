@@ -238,9 +238,11 @@ def test_labels_whose_paths_fall_outside_the_l4_profile_slice_are_named():
     design, labels = suite.design.design, suite.mappings.mappings
     roots = ["business_id", "name", "address", "city", "state", "postal_code", "categories"]
     narrow = [_Field(p, "string") for p in roots]
-    assert not [h for h in unshown_labels(design, labels, narrow) if h.startswith("rm-002 ")]
+    shown = unshown_labels(design, labels, narrow)
+    assert not [h for h in shown if h.startswith(("rm-002 ", "rm-020 "))]  # @elem → categories
     # 45 attribute strings sort before `name`: the 40-path slice never reaches it
     wide = [_Field(f"attributes.`A{n:02d}`", "string") for n in range(45)] + narrow
     hidden = unshown_labels(design, labels, wide)
     assert "rm-002 (business.name): name" in hidden
     assert "rm-004 (business.city): city" in hidden
+    assert "rm-020 (business_category.category): @elem" in hidden  # categories is past the cap
