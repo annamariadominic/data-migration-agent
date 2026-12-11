@@ -221,6 +221,11 @@ def test_an_evaluation_in_which_an_llm_call_failed_measures_nothing():
     }
     with pytest.raises(EvaluationError, match="1 LLM call.* failed.*L5 openai/m: RateLimitError"):
         _require_answers([answered, failed])
+    # an answer that did not match the schema is the agent's to repair, and is measured
+    invalid = {"stage": "L4", "error": "LLMOutputInvalid: anthropic: ValidationError: …"}
+    _require_answers([answered, invalid])
+    with pytest.raises(EvaluationError, match="1 LLM call"):
+        _require_answers([answered, invalid, failed])
 
 
 class _Field(NamedTuple):

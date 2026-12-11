@@ -99,6 +99,7 @@ from dma.evaluation.scoring import (
     score_unaffected,
     simulated_review,
 )
+from dma.llm.client import LLMOutputInvalid
 from dma.service import Service
 from dma.service.errors import ServiceError
 from dma.service.models import DriftReport, RunReport, RunSummary
@@ -893,10 +894,16 @@ def _unaffected_note(clean: Observed, faulted: Observed) -> str:
     return note
 
 
+def _invalid_answer(record: dict) -> bool:
+    return str(record["error"]).startswith(f"{LLMOutputInvalid.__name__}:")
+
+
 def _require_answers(log: list[dict]) -> None:
-    """An LLM call that failed (a provider error, a cache miss in replay) leaves a stage that
-    degraded rather than one that answered: the agent was not measured, so neither is it."""
-    failed = [r for r in log if r.get("error")]
+    """An LLM call that got no answer (a provider error, a cache miss in replay) leaves a stage
+    that degraded rather than one that answered: the agent was not measured, so neither is it.
+    An answer that did not match the output schema is the agent's own behaviour, which its
+    repairs handle and the evaluation measures."""
+    failed = [r for r in log if r.get("error") and not _invalid_answer(r)]
     if failed:
         first = failed[0]
         raise EvaluationError(
