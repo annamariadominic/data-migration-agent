@@ -925,4 +925,10 @@ def eval_run(
             typer.echo(f"error: {exc}", err=True)
             raise typer.Exit(1) from None
         typer.echo(written.markdown.read_text(encoding="utf-8").rstrip())
+        if written.results.kind != "canonical":
+            typer.echo(
+                f"\nnot a benchmark result ({written.results.provenance} LLM outputs"
+                + (", custom inputs" if written.results.freeze_sha256 is None else "")
+                + "): written apart from the committed results"
+            )
         typer.echo(f"\nresults: {written.json}\nfailing examples: {written.detail}")

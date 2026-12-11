@@ -3,11 +3,13 @@
     python -m dma.jobs.eval_rows --input input.json --out rows.json
 
 Input: the run's table format, per silver entity the paths of its silver and quarantine
-tables, the ledger's path, and the ingest ids to read. Output, per entity and ingest id, the
-rows in element order: `loaded` rows from silver, `quarantined` rows with their rule ids, and
-one `deduplicated` row (no values kept) per row the ledger counts as deduplicated. Values are
-the typed columns, metadata (`_`-prefixed) dropped, written as JSON: decimals as strings,
-dates and timestamps in ISO 8601.
+tables (a table the run did not publish is left out), the ledger's path, the ingest ids to
+read (`null`: every record), and per gold table its path. Output: `rows`, per entity and
+ingest id, the rows in element order: `loaded` rows from silver, `quarantined` rows with their
+rule ids, and one `deduplicated` row (no values kept) per row the ledger counts as
+deduplicated; and `gold`, every row of each gold table. Values are the typed columns, metadata
+(`_`-prefixed) dropped, written as JSON: decimals as strings, dates and timestamps in ISO 8601
+(timestamps are UTC, the session time zone).
 """
 
 from __future__ import annotations
@@ -38,11 +40,12 @@ def read_rows(spark, spec: dict) -> dict[str, dict[str, list[dict]]]:
     from pyspark.sql import functions as F
 
     fmt = spec["table_format"]
-    wanted = list(spec["ingest_ids"])
+    wanted = spec.get("ingest_ids")
     out: dict[str, dict[str, list[tuple[Any, dict]]]] = {}
 
-    def read(path: str):
-        return spark.read.format(fmt).load(path).where(F.col("_ingest_id").isin(wanted))
+    def read(path: str, column: str = "_ingest_id"):
+        frame = spark.read.format(fmt).load(path)
+        return frame if wanted is None else frame.where(F.col(column).isin(list(wanted)))
 
     for entity, paths in spec["entities"].items():
         rows = out.setdefault(entity, {})
@@ -64,12 +67,10 @@ def read_rows(spark, spec: dict) -> dict[str, dict[str, list[dict]]]:
                     )
                 )
     if spec.get("ledger"):
-        ledger = (
-            spark.read.format(fmt)
-            .load(spec["ledger"])
-            .where(F.col("ingest_id").isin(wanted) & (F.col("deduplicated_rows") > 0))
-        )
+        ledger = read(spec["ledger"], "ingest_id").where(F.col("deduplicated_rows") > 0)
         for row in ledger.collect():
+            if row["target_table"] not in spec["entities"]:
+                continue  # an entity the run did not publish gives no rows
             rows = out.setdefault(row["target_table"], {})
             for _ in range(row["deduplicated_rows"]):
                 rows.setdefault(row["ingest_id"], []).append(
@@ -84,6 +85,17 @@ def read_rows(spark, spec: dict) -> dict[str, dict[str, list[dict]]]:
     }
 
 
+def read_gold(spark, spec: dict) -> dict[str, list[dict]]:
+    fmt = spec["table_format"]
+    return {
+        name: [
+            {k: jsonable(v) for k, v in row.asDict(recursive=True).items() if not k.startswith("_")}
+            for row in spark.read.format(fmt).load(path).collect()
+        ]
+        for name, path in (spec.get("gold") or {}).items()
+    }
+
+
 def main(argv: list[str] | None = None) -> None:
     from dma.runtime.session import build_session
     from dma.workspace import write_json
@@ -95,10 +107,10 @@ def main(argv: list[str] | None = None) -> None:
     spec = json.loads(args.input.read_text(encoding="utf-8"))
     spark = build_session(app_name="dma-eval-rows", table_format=spec["table_format"])
     try:
-        rows = read_rows(spark, spec)
+        out = {"rows": read_rows(spark, spec), "gold": read_gold(spark, spec)}
     finally:
         spark.stop()
-    write_json(args.out, rows)
+    write_json(args.out, out)
 
 
 if __name__ == "__main__":

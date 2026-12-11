@@ -1,21 +1,39 @@
 """The evaluation harness (plan T25, §Evaluation, ADR-0021): the agent measured against the
 frozen reference suite and a non-LLM baseline, through the service like any migration.
 
-One evaluation makes three migrations in the workspace, named `eval <profile> ...`:
+One evaluation makes three migrations in the workspace, named `eval <profile> ...`, and
+keeps four experiments apart, because they measure different things:
 
-1. fixed target: the source batch, an objective written for the evaluation, the reference
-   design frozen in L2's place (`fix_target_design`), its data checks (overridden when they
-   fail: the target is not under test), then L4 and L5 as in any migration. Its draft spec is
-   scored against the reference mappings, and so is the name baseline on the same contract;
-   in assisted mode its routing gives error recall and flag precision (simulated review).
-2. pipeline: the benchmark's executable spec (reference chains, declared rules) run on the
-   source. Golden records are scored cell by cell on its rows; each drift scenario is
-   registered as a batch of it and its drift report checked.
-3. faults: the source with the seeded faults injected, run with the same spec; each injected
-   record's outcome checked.
+1. Fixed target, structural (`fixed_target.*`, `review.*`): the source batch, an objective
+   written for the evaluation, the reference design frozen in L2's place
+   (`fix_target_design`), its data checks (overridden when they fail: the target is not under
+   test), then L4 and L5 as in any migration. Its draft spec is scored against the reference
+   mappings (path and operator names, not parameters), and so is the name baseline on the
+   same contract; in assisted mode its routing gives error recall and flag precision
+   (simulated, oracle review). This is not end-to-end design generation: L2 and L3 do not run.
+2. Fixed target, executed (`agent_spec.*`, `golden_agent.*`): that same draft spec put
+   through `AGENT_REVIEW_POLICY` (an automated approval, no human, no oracle, no reference
+   chain), approved, and run on the batch. Golden records are scored on its rows. A spec that
+   cannot be approved or run is reported as not executable, with why.
+3. Reference pipeline (`golden.*`, `gold.*`, `drift.*`): the benchmark's executable spec
+   (reference chains, declared rules) run on the source. Golden records are scored on its rows,
+   every gold table against its definition recomputed from its silver, and each drift scenario
+   is registered as a batch of it and its drift report checked.
+4. Faults (`faults.*`): the source with the seeded faults injected into records the clean run
+   loaded, run with the same spec; each injected record's outcome checked, and every record no
+   fault touched compared with its clean-run rows.
 
-Live or replayed follows the configured cache mode. Results are written with counts only;
-which examples failed goes to the data directory.
+Inputs: the suite always verifies against its freeze record, inside `run_evaluation`, whoever
+calls it. Frozen inputs (`default_inputs` without overrides) must also be the frozen sample
+and golden records, byte for byte. Custom inputs are allowed, labelled custom, and their
+results never land in the committed results folder; nor do results whose LLM outputs are not
+all from a real provider (scripted, or replayed without a recorded origin).
+
+Execution: a reference run must publish every table with its ledger, or the evaluation fails
+(the benchmark could not run: never scored). A faults run may fail or block the tables its
+faults expect; any other table it does not publish leaves its records' rows missing, scored
+as misses. The row-reading Spark job has a time limit. Every attempt is recorded, failed ones
+included, beside the failing-example detail in the data directory.
 """
 
 from __future__ import annotations
@@ -23,20 +41,48 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
+import uuid
 from collections import Counter
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from importlib import metadata
 from pathlib import Path
 
+from dma import __version__
+from dma import runtime as dma_runtime
+from dma.evaluation import scoring
 from dma.evaluation.benchmark import executable_spec, load_prerequisites
 from dma.evaluation.faults import apply_drift, inject_faults
-from dma.evaluation.freeze import DATA_DIR_PREFIX, FREEZE_FILE, FreezeError, verify_freeze
+from dma.evaluation.freeze import (
+    DATA_DIR_PREFIX,
+    FREEZE_FILE,
+    FreezeError,
+    FreezeRecord,
+    verify_freeze,
+)
 from dma.evaluation.occurrences import resolve_in_batch
-from dma.evaluation.reference import RecordOccurrence, load_golden, load_suite
-from dma.evaluation.results import EvaluationResults, Metric, Written, write_results
+from dma.evaluation.reference import (
+    GoldenRecords,
+    RecordOccurrence,
+    ReferenceSuite,
+    load_golden,
+    load_suite,
+)
+from dma.evaluation.results import (
+    Attempt,
+    CallOrigin,
+    EvaluationResults,
+    Metric,
+    StageModel,
+    Written,
+    provenance_of,
+    record_attempt,
+    write_results,
+)
 from dma.evaluation.scoring import (
     Observed,
     ObservedRow,
@@ -44,18 +90,27 @@ from dma.evaluation.scoring import (
     name_baseline,
     score_drift,
     score_faults,
+    score_gold,
     score_golden,
     score_predictions,
     score_spec,
+    score_unaffected,
     simulated_review,
 )
 from dma.service import Service
-from dma.service.models import DriftReport, RunReport
-from dma.spec.models import Source
+from dma.service.errors import ServiceError
+from dma.service.models import DriftReport, RunReport, RunSummary
+from dma.spec.models import MigrationSpec, Source
 from dma.spec.objective import ObjectiveDraft
 
 PREREQUISITES = "benchmark_prerequisites.yaml"
 OVERRIDE_REASON = "fixed-target evaluation: the reference design is the target, not under test"
+WHO = "evaluation"
+AGENT_REVIEW_POLICY = (
+    "automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked "
+    "mapping rejected; no edits, no human or oracle review, no reference chain substituted"
+)
+ROWS_TIMEOUT_SECONDS = 900
 OBJECTIVE = ObjectiveDraft(
     statement=(
         "Fixed-target evaluation: describe businesses, their ratings, reviews, openness and "
@@ -84,12 +139,25 @@ class EvaluationInputs:
     source: Path
     golden: Path
     results_dir: Path
+    """Where canonical results go (the committed folder)."""
     detail_dir: Path
+    """The data directory's results folder: failing examples, attempts, non-canonical
+    results."""
+    frozen: bool = True
+    """False for custom inputs (another source or golden records): never canonical."""
 
     @property
     def repo(self) -> Path:
         """The checkout the suite is frozen in (`<repo>/eval/<suite>`)."""
         return self.suite_dir.resolve().parents[1]
+
+    @property
+    def data_dir(self) -> Path:
+        return self.detail_dir.parents[1]
+
+    @property
+    def noncanonical_dir(self) -> Path:
+        return self.detail_dir / "noncanonical"
 
 
 FIXTURES = Path("examples") / "fixtures"
@@ -106,192 +174,484 @@ def default_inputs(
     results_dir: Path,
 ) -> EvaluationInputs:
     """The inputs for a profile once the suite verifies against its freeze record. `fixture`:
-    the committed golden records and the fixture they name. Any other profile: the frozen sample and
-    the golden records in the data directory, both checked against the freeze."""
+    the committed golden records and the fixture they name. Any other profile: the frozen
+    sample and the golden records in the data directory. Passing `source` or `golden` makes
+    the inputs custom: allowed, but unfrozen, labelled so, and never canonical."""
+    record = _verify_suite(suite_dir, profile, data_dir)
+    repo = suite_dir.resolve().parents[1]
+    if profile == "fixture":
+        frozen_golden = repo / FIXTURE_GOLDEN
+        frozen_source = repo / FIXTURES / load_golden(frozen_golden).source_file
+    else:
+        frozen_source = data_dir / "samples" / record.source_sample.file
+        frozen_golden = data_dir / record.golden_records.path.removeprefix(DATA_DIR_PREFIX)
+    return EvaluationInputs(
+        suite_dir=suite_dir,
+        profile=profile,
+        source=source or frozen_source,
+        golden=golden or frozen_golden,
+        results_dir=results_dir,
+        detail_dir=data_dir / "eval" / "results",
+        frozen=source is None and golden is None,
+    )
+
+
+def _verify_suite(suite_dir: Path, profile: str, data_dir: Path) -> FreezeRecord:
+    """The freeze record, once the suite, the prerequisites, the fixture's golden records and,
+    for any profile but the fixture, the data directory's golden records and sample verify."""
     repo = suite_dir.resolve().parents[1]
     freeze = suite_dir / FREEZE_FILE
     also = [str(FIXTURE_GOLDEN), str((suite_dir / PREREQUISITES).resolve().relative_to(repo))]
     try:
         if profile == "fixture":
-            verify_freeze(repo, freeze, also_required=also)
-            golden = golden or repo / FIXTURE_GOLDEN
-            source = source or repo / FIXTURES / load_golden(golden).source_file
-        else:
-            record = verify_freeze(
-                repo,
-                freeze,
-                also_required=also,
-                data_dir=data_dir,
-                sample_dir=data_dir / "samples",
-            )
-            source = source or data_dir / "samples" / record.source_sample.file
-            golden = golden or data_dir / record.golden_records.path.removeprefix(DATA_DIR_PREFIX)
+            return verify_freeze(repo, freeze, also_required=also)
+        return verify_freeze(
+            repo, freeze, also_required=also, data_dir=data_dir, sample_dir=data_dir / "samples"
+        )
     except FreezeError as exc:
         raise EvaluationError(str(exc)) from None
-    return EvaluationInputs(
-        suite_dir=suite_dir,
-        profile=profile,
-        source=source,
-        golden=golden,
-        results_dir=results_dir,
-        detail_dir=data_dir / "eval" / "results",
-    )
 
 
-def run_evaluation(service: Service, inputs: EvaluationInputs) -> Written:
-    suite = load_suite(inputs.suite_dir)
-    pre = load_prerequisites((inputs.suite_dir / PREREQUISITES).read_text(encoding="utf-8"))
+@dataclass(frozen=True)
+class _Checked:
+    record: FreezeRecord
+    freeze_sha256: str
+    golden: GoldenRecords
+    golden_sha256: str
+    source_sha256: str
+
+
+def check_inputs(inputs: EvaluationInputs) -> _Checked:
+    """Verify, at the moment of use, what this evaluation will read. The suite always; for
+    frozen inputs, that the source and golden records are the frozen ones, byte for byte (a
+    replacement after `default_inputs` is caught here); for every input, that the source is
+    the file the golden records were written for."""
+    record = _verify_suite(inputs.suite_dir, inputs.profile, inputs.data_dir)
+    freeze_sha = _sha256(inputs.suite_dir / FREEZE_FILE)
+    for path, what in ((inputs.source, "source"), (inputs.golden, "golden records")):
+        if not path.is_file():
+            raise EvaluationError(f"no {what} at {path}")
+    golden_sha = _sha256(inputs.golden)
     golden = load_golden(inputs.golden)
-    if inputs.profile not in pre.profiles:
-        raise EvaluationError(
-            f"no benchmark profile {inputs.profile!r}; known: {', '.join(sorted(pre.profiles))}"
-        )
+    if _sha256(inputs.golden) != golden_sha:
+        raise EvaluationError(f"{inputs.golden} changed while it was read")
     source_sha = _sha256(inputs.source)
+    if inputs.frozen:
+        if inputs.profile == "fixture":
+            want_golden = record.committed_files.get(str(FIXTURE_GOLDEN))
+            if inputs.golden.resolve() != (inputs.repo / FIXTURE_GOLDEN).resolve():
+                raise EvaluationError(
+                    f"frozen fixture inputs read {inputs.golden}, not {FIXTURE_GOLDEN}"
+                )
+        else:
+            want_golden = record.golden_records.sha256
+            if source_sha != record.source_sample.sha256:
+                raise EvaluationError(
+                    f"{inputs.source} is not the frozen sample {record.source_sample.file}"
+                )
+        if golden_sha != want_golden:
+            raise EvaluationError(f"{inputs.golden} is not the frozen golden records")
     if source_sha != golden.source_file_sha256:
         raise EvaluationError(
             f"{inputs.source} is not the file the golden records were written for "
             f"({golden.source_file}, sha256 {golden.source_file_sha256[:12]}…)"
         )
-    findings = suite.findings([golden])
-    if findings:
-        raise EvaluationError("the reference suite has findings: " + "; ".join(findings))
-    created = datetime.now(UTC)
-    unsupported = set(pre.profiles[inputs.profile].unsupported)
-    work = inputs.detail_dir / "work" / f"{created:%Y%m%dT%H%M%SZ}-{inputs.profile}"
-    work.mkdir(parents=True, exist_ok=True)
-    failures: dict[str, list[str]] = {}
-    metrics: list[Metric] = []
+    return _Checked(record, freeze_sha, golden, golden_sha, source_sha)
 
-    def add(metric_id: str, title: str, score: Score, *, calls=(0, 0), note: str = "") -> None:
-        metrics.append(
+
+@dataclass
+class _Run:
+    """What one evaluation collects as it goes."""
+
+    metrics: list[Metric] = field(default_factory=list)
+    failures: dict[str, list[str]] = field(default_factory=dict)
+    specs: dict[str, str] = field(default_factory=dict)
+    code_hashes: dict[str, str] = field(default_factory=dict)
+
+    def add(
+        self,
+        metric_id: str,
+        title: str,
+        score: Score,
+        *,
+        calls: Mapping[CallOrigin, int] | None = None,
+        note: str = "",
+    ) -> None:
+        self.metrics.append(
             Metric(
                 id=metric_id,
                 title=title,
                 numerator=score.numerator,
                 denominator=score.denominator,
-                live_calls=calls[0],
-                replayed_calls=calls[1],
+                calls=dict(calls or {}),
                 note=note,
             )
         )
         if score.failures:
-            failures[metric_id] = list(score.failures)
+            self.failures[metric_id] = list(score.failures)
 
-    # 1. fixed target: the agent and the name baseline on the reference design
+    def not_executable(self, metric_id: str, title: str, reason: str, note: str = "") -> None:
+        self.metrics.append(
+            Metric(
+                id=metric_id,
+                title=title,
+                numerator=0,
+                denominator=0,
+                status="not_executable",
+                reason=reason,
+                note=note,
+            )
+        )
+        self.failures[metric_id] = [reason]
+
+
+def run_evaluation(
+    service: Service, inputs: EvaluationInputs, *, rows_timeout: float = ROWS_TIMEOUT_SECONDS
+) -> Written:
+    """Run every experiment and publish the results; on any failure, record the failed
+    attempt and raise EvaluationError (nothing is published)."""
+    started = datetime.now(UTC)
+    run_id = f"{started:%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}"
+    attempt = Attempt(
+        run_id=run_id,
+        profile=inputs.profile,
+        kind="canonical" if inputs.frozen else "noncanonical",
+        status="running",
+        started_at=started,
+    )
+    record_attempt(attempt, inputs.detail_dir)
+    try:
+        written = _evaluate(service, inputs, run_id, started, rows_timeout)
+    except BaseException as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        record_attempt(
+            attempt.model_copy(
+                update={
+                    "status": "failed",
+                    "finished_at": datetime.now(UTC),
+                    "error": error[-2000:],
+                }
+            ),
+            inputs.detail_dir,
+        )
+        if isinstance(exc, EvaluationError | KeyboardInterrupt):
+            raise
+        raise EvaluationError(error) from exc
+    record_attempt(
+        attempt.model_copy(
+            update={
+                "kind": written.results.kind,
+                "status": "complete",
+                "finished_at": written.results.finished_at,
+            }
+        ),
+        inputs.detail_dir,
+    )
+    return written
+
+
+def _evaluate(
+    service: Service, inputs: EvaluationInputs, run_id: str, started: datetime, rows_timeout: float
+) -> Written:
+    checked = check_inputs(inputs)
+    suite = load_suite(inputs.suite_dir)
+    pre = load_prerequisites((inputs.suite_dir / PREREQUISITES).read_text(encoding="utf-8"))
+    golden = checked.golden
+    if inputs.profile not in pre.profiles:
+        raise EvaluationError(
+            f"no benchmark profile {inputs.profile!r}; known: {', '.join(sorted(pre.profiles))}"
+        )
+    findings = suite.findings([golden])
+    if findings:
+        raise EvaluationError("the reference suite has findings: " + "; ".join(findings))
+    unsupported = set(pre.profiles[inputs.profile].unsupported)
+    work = inputs.detail_dir / "work" / f"{run_id}-{inputs.profile}"
+    work.mkdir(parents=True, exist_ok=True)
+    run = _Run()
+
+    # 1. fixed target, structural: the agent and the name baseline on the reference design
     fixed = _migration(service, f"eval {inputs.profile} fixed target", inputs.source)
-    service.confirm_objective(fixed, OBJECTIVE, confirmed_by="evaluation")
+    service.confirm_objective(fixed, OBJECTIVE, confirmed_by=WHO)
     target = service.fix_target_design(fixed, suite.design.design)
     if service.check_design(fixed, target.design_version).status == "failed":
-        service.override_design(
-            fixed, target.design_version, reason=OVERRIDE_REASON, who="evaluation"
-        )
-    spec = service.map_design(fixed)
-    contract = service.get_contract(fixed, spec.source.contract_id)
+        service.override_design(fixed, target.design_version, reason=OVERRIDE_REASON, who=WHO)
+    draft = service.map_design(fixed)
+    run.specs["agent_draft"] = _spec_sha(draft)
+    contract = service.get_contract(fixed, draft.source.contract_id)
     fields = [(f.path, f.type) for f in contract.fields]
     types = dict(fields)
-    calls = service.workspace.read_llm_calls(fixed)
-    add(
+    log = service.workspace.read_llm_calls(fixed)
+    l4 = _calls(log, {"L4"})
+    run.add(
         "fixed_target.agent",
-        "Fixed-target mapping accuracy, agent",
-        score_spec(suite.mappings, spec, types, unsupported=unsupported),
-        calls=_calls(calls, {"L4"}),
-        note="L4 draft spec; a blocked mapping counts as no mapping",
+        "Fixed-target mapping accuracy (structural), agent",
+        score_spec(suite.mappings, draft, types, unsupported=unsupported),
+        calls=l4,
+        note="L4 draft spec: path and operator names, not parameters; blocked counts as none",
     )
-    add(
+    run.add(
         "fixed_target.baseline",
-        "Fixed-target mapping accuracy, name baseline",
+        "Fixed-target mapping accuracy (structural), name baseline",
         score_predictions(
             suite.mappings,
             name_baseline(suite.design.design, fields),
             types,
             unsupported=unsupported,
         ),
-        note="name similarity and type compatibility, threshold 0.5",
+        note="name similarity and type compatibility, fixed threshold 0.5; same scorer",
     )
     review_mode = service.settings.config.review_mode
     if review_mode == "assisted":
-        recall, precision = simulated_review(suite.mappings, spec, types, unsupported=unsupported)
-        note = "simulated (oracle review), assisted mode"
-        review_calls = _calls(calls, {"L4", "L5"})
-        add("review.error_recall", "Error recall", recall, calls=review_calls, note=note)
-        add("review.flag_precision", "Flag precision", precision, calls=review_calls, note=note)
+        recall, precision = simulated_review(suite.mappings, draft, types, unsupported=unsupported)
+        note = "simulated (oracle review), assisted mode; a missing mapping is an unflagged error"
+        both = _calls(log, {"L4", "L5"})
+        run.add("review.error_recall", "Error recall", recall, calls=both, note=note)
+        run.add("review.flag_precision", "Flag precision", precision, calls=both, note=note)
 
-    # 2. pipeline: golden records and drift on the reference spec
+    # 2. fixed target, executed: the agent's own spec, automated approval, run
+    batch_fixed = service.list_batches(fixed)[0].batch_id
+    _agent_spec(
+        service, run, fixed, batch_fixed, draft, suite, golden, unsupported, l4, work, rows_timeout
+    )
+
+    # 3. reference pipeline: golden records, gold aggregates, drift
     pipeline = _migration(service, f"eval {inputs.profile} pipeline", inputs.source)
     (batch,) = service.list_batches(pipeline)
     reference = executable_spec(suite, pre, inputs.profile, source=_PLACEHOLDER)
-    service.use_reference_spec(pipeline, batch.batch_id, reference)
-    report = _run(service, pipeline, batch.batch_id)
-    occurrences = [r.occurrence for r in golden.records]
-    ids = resolve_in_batch(occurrences, service.workspace.batch_dir(pipeline, batch.batch_id))
-    observed = _observed(service, report, ids.values(), work / "golden")
-    add(
-        "golden.cells",
-        "Golden-record cell accuracy",
-        score_golden(golden, suite.design.design, ids, observed),
-        note="reference spec run through the generated pipeline",
+    saved = service.use_reference_spec(pipeline, batch.batch_id, reference)
+    run.specs["reference"] = _spec_sha(saved)
+    summary, report = _run(service, pipeline, batch.batch_id)
+    report = _require_report(summary, report, "reference run")
+    run.code_hashes["reference"] = summary.code_hash or ""
+    run.add(
+        "reference.tables",
+        "Tables the reference pipeline published",
+        _publication(report),
+        note=f"run {report.status}; a table it did not publish leaves its rows unscored as misses",
+    )
+    lines = inputs.source.read_text(encoding="utf-8").splitlines()
+    clean_ids = _positions(service, pipeline, batch.batch_id, checked.source_sha256, len(lines))
+    clean, gold_rows = _observed(service, report, None, work / "reference", rows_timeout)
+    golden_ids = {r.occurrence: clean_ids[r.occurrence.position] for r in golden.records}
+    scored = score_golden(golden, suite.design.design, golden_ids, clean)
+    note = "reference spec through the generated pipeline; G1 and G2 runtime gaps apply"
+    run.add("golden.cells", "Golden-record cells, reference pipeline", scored.cells, note=note)
+    run.add(
+        "golden.rows",
+        "Golden-record rows accounted for, reference pipeline",
+        scored.rows,
+        note=note,
+    )
+    run.add(
+        "gold.tables",
+        "Gold tables matching their definition, reference pipeline",
+        score_gold(suite.design.design.gold, _loaded(clean), gold_rows),
+        note="recomputed in Python from the run's own silver; joins are not recomputed",
     )
 
-    lines = inputs.source.read_text(encoding="utf-8").splitlines()
     reports: dict[str, DriftReport | None] = {}
+    perturbed: list[str] = []
     for scenario in suite.drift.scenarios:
         path = work / f"{inputs.source.stem}.{scenario.id}.jsonl"
-        _write_lines(path, apply_drift(lines, scenario))
-        drifted = service.register_files(pipeline, [path], copy=True)
-        reports[scenario.id] = service.get_drift_report(pipeline, drifted.batch_id)
+        drifted = apply_drift(lines, scenario)
+        perturbed.append(f"{scenario.id} {drifted.changed}")
+        _write_lines(path, drifted.lines)
+        registered = service.register_files(pipeline, [path], copy=True)
+        reports[scenario.id] = service.get_drift_report(pipeline, registered.batch_id)
     verdicts, full = score_drift(suite.drift, reports)
-    add("drift.verdicts", "Drift verdicts", verdicts)
-    add(
+    changed = f"records perturbed: {', '.join(perturbed)}"
+    run.add("drift.verdicts", "Drift verdicts", verdicts, note=changed)
+    run.add(
         "drift.full",
         "Drift scenarios fully right",
         full,
-        note="verdict, path changes and blocked tables",
+        note="verdict, path changes, blocked tables and rename candidates",
     )
 
-    # 3. injected faults
-    injection = inject_faults(lines, suite.faults)
+    # 4. injected faults, into records the clean run loaded
+    eligible = {int(position[1:]) for position, iid in clean_ids.items() if _all_loaded(clean, iid)}
+    injection = inject_faults(lines, suite.faults, eligible=eligible)
     faulted = work / f"{inputs.source.stem}.faults.jsonl"
     _write_lines(faulted, injection.lines)
     faults = _migration(service, f"eval {inputs.profile} faults", faulted)
     (fault_batch,) = service.list_batches(faults)
-    service.use_reference_spec(faults, fault_batch.batch_id, reference)
-    fault_report = _run(service, faults, fault_batch.batch_id)
-    sha = _sha256(faulted)
-    fault_ids = resolve_in_batch(
-        [RecordOccurrence(file_sha256=sha, position=i.position) for i in injection.injected],
-        service.workspace.batch_dir(faults, fault_batch.batch_id),
+    saved_faults = service.use_reference_spec(faults, fault_batch.batch_id, reference)
+    fault_summary, fault_report = _run(service, faults, fault_batch.batch_id)
+    fault_report = _require_report(fault_summary, fault_report, "faults run")
+    run.add(
+        "faults.tables",
+        "Tables the faults run published",
+        _publication(fault_report),
+        note=f"run {fault_report.status}",
     )
-    by_position = {o.position: i for o, i in fault_ids.items()}
-    observed_faults = _observed(service, fault_report, by_position.values(), work / "faults")
+    run.code_hashes["faults"] = fault_summary.code_hash or ""
+    fault_ids = _positions(
+        service, faults, fault_batch.batch_id, _sha256(faulted), len(injection.lines)
+    )
+    observed_faults, _ = _observed(service, fault_report, None, work / "faults", rows_timeout)
     status = {name: t.status for name, t in fault_report.tables.items()}
+    mapping_ids = {m.target: m.mapping_id for m in saved_faults.mappings}
     per_category = score_faults(
-        suite.faults, injection.injected, by_position, observed_faults, status, pre.rules
+        suite.faults, injection.injected, fault_ids, observed_faults, status, pre.rules, mapping_ids
     )
     for category, score in per_category.items():
-        add(f"faults.{category}", f"Injected-fault recall, {category}", score)
-    add(
+        run.add(f"faults.{category}", f"Injected-fault recall, {category}", score)
+    run.add(
         "faults.all",
         "Injected-fault recall, all categories",
         Score(
             sum(s.numerator for s in per_category.values()),
             sum(s.denominator for s in per_category.values()),
         ),
+        note=f"{len(injection.injected)} records perturbed, each one fault",
+    )
+    touched = {i.position for i in injection.injected} | {i.original for i in injection.injected}
+    run.add(
+        "faults.unaffected",
+        "Records no fault touched with their clean-run rows",
+        score_unaffected(clean, clean_ids, observed_faults, fault_ids, touched),
+        note="unintended effects of the faults on other records",
     )
 
+    finished = datetime.now(UTC)
+    metrics = tuple(run.metrics)
+    provenance = provenance_of(metrics)
+    canonical = inputs.frozen and provenance == "provider"
     commit, dirty = _commit(inputs.repo)
+    config = service.settings.config
     results = EvaluationResults(
+        run_id=run_id,
+        kind="canonical" if canonical else "noncanonical",
+        provenance=provenance,
         suite=str(_relative(inputs.suite_dir, inputs.repo)),
-        profile=inputs.profile,
+        freeze_sha256=checked.freeze_sha256 if inputs.frozen else None,
+        profile=inputs.profile if inputs.frozen else f"custom-{inputs.profile}",
         source_file=inputs.source.name,
-        source_sha256=source_sha,
+        source_sha256=checked.source_sha256,
+        golden_file=inputs.golden.name,
+        golden_sha256=checked.golden_sha256,
         commit=commit,
         dirty=dirty,
-        created_at=created,
+        started_at=started,
+        finished_at=finished,
         review_mode=review_mode,
-        prompt_versions=_prompts(calls),
-        metrics=tuple(metrics),
+        review_policy=AGENT_REVIEW_POLICY,
+        scoring_sha256=_sha256(Path(scoring.__file__)),
+        cache_mode=config.cache_mode,
+        models=_models(config, log),
+        prompt_versions=_prompts(log),
+        table_format=config.table_format,
+        runtime=_runtime(),
+        specs=run.specs,
+        code_hashes=run.code_hashes,
+        metrics=metrics,
     )
-    return write_results(results, failures, inputs.results_dir, inputs.detail_dir)
+    target_dir = inputs.results_dir if canonical else inputs.noncanonical_dir
+    return write_results(results, run.failures, target_dir, inputs.detail_dir)
+
+
+def _agent_spec(
+    service: Service,
+    run: _Run,
+    migration_id: str,
+    batch_id: str,
+    draft: MigrationSpec,
+    suite: ReferenceSuite,
+    golden: GoldenRecords,
+    unsupported: set[str],
+    calls: Mapping[CallOrigin, int],
+    work: Path,
+    rows_timeout: float,
+) -> None:
+    """The draft through `AGENT_REVIEW_POLICY`, approved and run; golden records on its rows.
+    A spec the service will not approve, or a run that publishes no silver, is reported as not
+    executable, with the reason, never as a score."""
+    blocked = [m.mapping_id for m in draft.mappings if m.review.status == "blocked"]
+    approvable = [m.mapping_id for m in draft.mappings if m.mapping_id not in blocked]
+    targets = {m.target for m in draft.mappings}
+    missing = [
+        label.target
+        for label in suite.mappings.mappings
+        if label.target not in targets and not (label.no_match or label.id in unsupported)
+    ]
+    marked = sum(1 for m in draft.mappings if m.unsupported is not None)
+    runnable = len(approvable) - marked
+    counts = (
+        f"{runnable} approved as proposed, {len(blocked)} blocked and rejected, "
+        f"{marked} marked unsupported by L4, {len(missing)} labelled columns with no mapping"
+    )
+    run.add(
+        "agent_spec.mappings",
+        "Agent spec: mappings approved as proposed, of all its mappings",
+        Score(runnable, len(draft.mappings), tuple(f"missing: {t}" for t in missing)),
+        calls=calls,
+        note=f"{counts}; automated approval, not human review",
+    )
+    title = "Golden-record cells, agent spec (automated approval)"
+    rows_title = "Golden-record rows accounted for, agent spec (automated approval)"
+    try:
+        state = service.review_state(migration_id)
+        service.approve_mappings(migration_id, approvable, who=WHO, expected=state.revision)
+        if blocked:
+            service.reject_mappings(
+                migration_id,
+                blocked,
+                who=WHO,
+                note="blocked by validity (evaluation policy)",
+                expected=service.review_state(migration_id).revision,
+            )
+        service.save_review(
+            migration_id, who=WHO, expected=service.review_state(migration_id).revision
+        )
+        approved = service.approve_spec(
+            migration_id,
+            who=WHO,
+            expected=service.review_state(migration_id).revision,
+            note=AGENT_REVIEW_POLICY,
+        )
+    except ServiceError as exc:
+        reason = f"the service refused approval: {exc}"
+        run.not_executable("golden_agent.cells", title, reason)
+        run.not_executable("golden_agent.rows", rows_title, reason)
+        return
+    run.specs["agent_approved"] = _spec_sha(approved)
+    try:
+        summary, report = _run(service, migration_id, batch_id)
+    except ServiceError as exc:
+        reason = f"the run was refused: {exc}"
+        run.not_executable("golden_agent.cells", title, reason)
+        run.not_executable("golden_agent.rows", rows_title, reason)
+        return
+    run.code_hashes["agent"] = summary.code_hash or ""
+    problems = _infrastructure_problems(summary, report)
+    published = report is not None and any(
+        t.layer == "silver" and t.status == "published" for t in report.tables.values()
+    )
+    if report is None or problems or not published:
+        reason = "the generated pipeline did not run: " + "; ".join(
+            problems or ["it published no silver table"]
+        )
+        run.not_executable("golden_agent.cells", title, reason)
+        run.not_executable("golden_agent.rows", rows_title, reason)
+        return
+    ids = resolve_in_batch(
+        [r.occurrence for r in golden.records], service.workspace.batch_dir(migration_id, batch_id)
+    )
+    observed, _ = _observed(
+        service, report, sorted(set(ids.values())), work / "agent", rows_timeout
+    )
+    scored = score_golden(golden, suite.design.design, ids, observed)
+    unpublished = _table_problems(report)
+    note = f"run {report.status}" + (f" ({'; '.join(unpublished)})" if unpublished else "")
+    run.add(
+        "agent_spec.tables",
+        "Tables the agent spec's run published",
+        _publication(report),
+        calls=calls,
+        note=note,
+    )
+    run.add("golden_agent.cells", title, scored.cells, calls=calls, note=note)
+    run.add("golden_agent.rows", rows_title, scored.rows, calls=calls, note=note)
 
 
 _PLACEHOLDER = Source(source_id="evaluation", contract_id="evaluation", schema_fingerprint="-")
@@ -304,56 +664,192 @@ def _migration(service: Service, name: str, source: Path) -> str:
     return migration.migration_id
 
 
-def _run(service: Service, migration_id: str, batch_id: str) -> RunReport:
+def _run(service: Service, migration_id: str, batch_id: str) -> tuple[RunSummary, RunReport | None]:
     run = service.run_pipeline(migration_id, batch_id)
-    report = service.get_report(migration_id, run.run_id)
+    return service.get_run(migration_id, run.run_id), service.get_report(migration_id, run.run_id)
+
+
+def _report_problems(summary: RunSummary, report: RunReport | None) -> list[str]:
+    """Why a run is not a clean, complete publication; empty when it is."""
+    return _infrastructure_problems(summary, report) + (
+        _table_problems(report) if report is not None else []
+    )
+
+
+def _infrastructure_problems(summary: RunSummary, report: RunReport | None) -> list[str]:
+    """Why a run's own record cannot be trusted: no report, no ledger, a status or exit code
+    that disagree, a table published without a path. Never a data outcome."""
     if report is None:
-        raise EvaluationError(f"run {run.run_id} of {migration_id} wrote no report: {run.error}")
+        return [f"no report ({summary.error or 'no error recorded'})"]
+    problems = []
+    if summary.error:
+        problems.append(summary.error)
+    if summary.status != report.status:
+        problems.append(f"run.json says {summary.status}, report.json {report.status}")
+    if (report.status == "published") != (report.exit_code == 0):
+        problems.append(f"status {report.status} with exit code {report.exit_code}")
+    problems += [
+        f"{name} published without a path"
+        for name, t in report.tables.items()
+        if t.status == "published" and not t.path
+    ]
+    if report.ledger is None or report.ledger.status != "written" or not report.ledger.path:
+        problems.append("ledger not written")
+    return problems
+
+
+def _table_problems(report: RunReport) -> list[str]:
+    """Tables the run did not publish, with why: a data outcome (a failed rule, a blocked
+    dependency), reported and scored, not an infrastructure failure."""
+    problems = []
+    if report.status != "published" or report.exit_code != 0:
+        problems.append(f"status {report.status}, exit code {report.exit_code}")
+    problems += [
+        f"{name} {t.status}" + (f": {t.reason}" if t.reason else "")
+        for name, t in report.tables.items()
+        if t.status != "published"
+    ]
+    return problems
+
+
+def _require_report(summary: RunSummary, report: RunReport | None, what: str) -> RunReport:
+    """A run whose record can be trusted (`_infrastructure_problems`); its tables may still
+    have failed or been blocked, which the caller reports."""
+    problems = _infrastructure_problems(summary, report)
+    if problems:
+        raise EvaluationError(f"{what} {summary.run_id} cannot be read: " + "; ".join(problems))
+    assert report is not None
     return report
 
 
+def _publication(report: RunReport) -> Score:
+    """Tables published of all the run's tables, each one it did not publish with why."""
+    failed = tuple(
+        f"{n} {t.status}: {t.reason or 'no reason'}"
+        for n, t in report.tables.items()
+        if t.status != "published"
+    )
+    return Score(len(report.tables) - len(failed), len(report.tables), failed)
+
+
+def _positions(
+    service: Service, migration_id: str, batch_id: str, file_sha: str, count: int
+) -> dict[str, str]:
+    """Every line's ingest id, by position."""
+    occurrences = [
+        RecordOccurrence(file_sha256=file_sha, position=f"L{n:06d}") for n in range(1, count + 1)
+    ]
+    ids = resolve_in_batch(occurrences, service.workspace.batch_dir(migration_id, batch_id))
+    return {o.position: i for o, i in ids.items()}
+
+
+def _all_loaded(observed: Observed, ingest_id: str) -> bool:
+    rows = [r for by_id in observed.values() for r in by_id.get(ingest_id, ())]
+    return bool(rows) and all(r.disposition == "loaded" for r in rows)
+
+
+def _loaded(observed: Observed) -> dict[str, list[Mapping]]:
+    return {
+        entity: [r.values for rows in by_id.values() for r in rows if r.disposition == "loaded"]
+        for entity, by_id in observed.items()
+    }
+
+
 def _observed(
-    service: Service, report: RunReport, ingest_ids: Iterable[str], work: Path
-) -> Observed:
-    """The rows the run gave these records, read by the eval_rows Spark job."""
+    service: Service,
+    report: RunReport,
+    ingest_ids: Iterable[str] | None,
+    work: Path,
+    timeout: float,
+) -> tuple[Observed, dict[str, list[dict]]]:
+    """The rows the run gave these records (None: every record) and its gold tables, read by
+    the eval_rows Spark job from the tables the run published only: a silver table that failed
+    gives no rows, and the ledger's deduplicated rows count only for published entities. The
+    job runs in its own process
+    group, killed whole (the JVM with it) when it overruns `timeout`."""
     entities = {
         name: {
             "silver": table.path,
             "quarantine": table.quarantine.path if table.quarantine else None,
         }
         for name, table in report.tables.items()
-        if table.layer == "silver"
+        if table.layer == "silver" and table.status == "published"
+    }
+    gold = {
+        name: table.path
+        for name, table in report.tables.items()
+        if table.layer == "gold" and table.status == "published" and table.path
     }
     work.mkdir(parents=True, exist_ok=True)
     spec = {
         "table_format": service.settings.config.table_format,
         "entities": entities,
+        "gold": gold,
         "ledger": report.ledger.path if report.ledger else None,
-        "ingest_ids": sorted(set(ingest_ids)),
+        "ingest_ids": None if ingest_ids is None else sorted(set(ingest_ids)),
     }
     (work / "input.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
     out = work / "rows.json"
+    out.unlink(missing_ok=True)
     command = [sys.executable, "-m", "dma.jobs.eval_rows"]
     command += ["--input", str(work / "input.json"), "--out", str(out)]
     env = {**os.environ, "PYSPARK_PYTHON": sys.executable}
-    proc = subprocess.run(command, env=env, capture_output=True, text=True)
+    proc = subprocess.Popen(
+        command,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        _, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        _, stderr = proc.communicate()
+        raise EvaluationError(
+            f"reading the run's rows took over {timeout:.0f} s and was stopped; "
+            f"input {work / 'input.json'}\n{(stderr or '')[-2000:]}"
+        ) from None
+    except BaseException:
+        _kill_group(proc)
+        raise
     if proc.returncode != 0 or not out.is_file():
-        raise EvaluationError(f"reading the run's rows failed:\n{proc.stderr[-2000:]}")
+        raise EvaluationError(
+            f"reading the run's rows failed (exit {proc.returncode}); input "
+            f"{work / 'input.json'}:\n{(stderr or '')[-2000:]}"
+        )
     data = json.loads(out.read_text(encoding="utf-8"))
-    return {
+    observed = {
         entity: {
             ingest_id: [
                 ObservedRow(r["disposition"], r["values"], tuple(r["rule_ids"])) for r in rows
             ]
             for ingest_id, rows in by_id.items()
         }
-        for entity, by_id in data.items()
+        for entity, by_id in data["rows"].items()
     }
+    return observed, data["gold"]
 
 
-def _calls(log: list[dict], stages: set[str]) -> tuple[int, int]:
-    sources = Counter(r.get("source") for r in log if r.get("stage") in stages)
-    return sources["live"], sources["replayed"]
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        if sys.platform == "win32":
+            proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _calls(log: list[dict], stages: set[str]) -> dict[CallOrigin, int]:
+    """Successful calls of these stages by where their output came from."""
+    counted = Counter(
+        f"{r.get('source')} {r.get('origin') or 'unrecorded'}"
+        for r in log
+        if r.get("stage") in stages and not r.get("error")
+    )
+    return dict(counted)  # type: ignore[return-value]
 
 
 def _prompts(log: list[dict]) -> dict[str, str]:
@@ -364,11 +860,36 @@ def _prompts(log: list[dict]) -> dict[str, str]:
     }
 
 
+def _models(config, log: list[dict]) -> dict[str, StageModel]:
+    resolved: dict[str, set[str]] = {}
+    for r in log:
+        if r.get("resolved_model") and not r.get("error"):
+            resolved.setdefault(r["stage"], set()).add(r["resolved_model"])
+    return {
+        stage: StageModel(
+            provider=config.llm[stage].provider,
+            model=config.llm[stage].model,
+            resolved=tuple(sorted(resolved[stage])),
+        )
+        for stage in sorted(resolved)
+    }
+
+
+def _runtime() -> dict[str, str]:
+    out = {"dma": __version__, "runtime": dma_runtime.VERSION, "python": sys.version.split()[0]}
+    for package in ("pyspark", "delta-spark"):
+        try:
+            out[package] = metadata.version(package)
+        except metadata.PackageNotFoundError:
+            out[package] = "not installed"
+    return out
+
+
 def _commit(repo: Path) -> tuple[str, bool]:
-    """The short commit and whether the tree has uncommitted changes; `unknown` outside git."""
+    """The full commit and whether the tree has uncommitted changes; `unknown` outside git."""
     try:
         head = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
             capture_output=True,
             text=True,
             check=True,
@@ -382,6 +903,10 @@ def _commit(repo: Path) -> tuple[str, bool]:
     except (OSError, subprocess.CalledProcessError):
         return "unknown", True
     return head, bool(status.strip())
+
+
+def _spec_sha(spec: MigrationSpec) -> str:
+    return hashlib.sha256(spec.model_dump_json().encode("utf-8")).hexdigest()
 
 
 def _sha256(path: Path) -> str:
