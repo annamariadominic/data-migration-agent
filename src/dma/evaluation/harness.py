@@ -46,7 +46,7 @@ import subprocess
 import sys
 import uuid
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import metadata
@@ -54,6 +54,7 @@ from pathlib import Path
 
 from dma import __version__
 from dma import runtime as dma_runtime
+from dma.agent.mapping import PROFILE_SLICE_CAP, slice_paths
 from dma.evaluation import scoring
 from dma.evaluation.benchmark import executable_spec, load_prerequisites
 from dma.evaluation.faults import apply_drift, inject_faults
@@ -68,6 +69,7 @@ from dma.evaluation.occurrences import resolve_in_batch
 from dma.evaluation.reference import (
     GoldenRecords,
     RecordOccurrence,
+    ReferenceMapping,
     ReferenceSuite,
     load_golden,
     load_suite,
@@ -100,7 +102,8 @@ from dma.evaluation.scoring import (
 from dma.service import Service
 from dma.service.errors import ServiceError
 from dma.service.models import DriftReport, RunReport, RunSummary
-from dma.spec.models import MigrationSpec, Source
+from dma.spec.contract import ContractPath, ContractTypes
+from dma.spec.models import MigrationSpec, Source, TargetDesign
 from dma.spec.objective import ObjectiveDraft
 
 PREREQUISITES = "benchmark_prerequisites.yaml"
@@ -382,13 +385,15 @@ def _evaluate(
     fields = [(f.path, f.type) for f in contract.fields]
     types = dict(fields)
     log = service.workspace.read_llm_calls(fixed)
+    _require_answers(log)
     l4 = _calls(log, {"L4"})
     run.add(
         "fixed_target.agent",
         "Fixed-target mapping accuracy (structural), agent",
         score_spec(suite.mappings, draft, types, unsupported=unsupported),
         calls=l4,
-        note="L4 draft spec: path and operator names, not parameters; blocked counts as none",
+        note="L4 draft spec: path and operator names, not parameters; blocked counts as none"
+        + _unshown_note(suite.design.design, suite.mappings.mappings, contract.fields),
     )
     run.add(
         "fixed_target.baseline",
@@ -511,7 +516,7 @@ def _evaluate(
         "faults.unaffected",
         "Records no fault touched with their clean-run rows",
         score_unaffected(clean, clean_ids, observed_faults, fault_ids, touched),
-        note="unintended effects of the faults on other records",
+        note=_unaffected_note(clean, observed_faults),
     )
 
     finished = datetime.now(UTC)
@@ -840,6 +845,65 @@ def _kill_group(proc: subprocess.Popen) -> None:
             os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
+
+
+def unshown_labels(
+    design: TargetDesign, labels: Sequence[ReferenceMapping], fields: Sequence[ContractPath]
+) -> list[str]:
+    """The labels whose source paths L4 was never shown: its profile slice holds the hinted
+    paths, then other compatible leaves, up to `PROFILE_SLICE_CAP`. The reference design
+    carries no hints, so on a wide source the cap decides what L4 can map."""
+    types = ContractTypes(fields)
+    shown = {e.name: [p.segments for p in slice_paths(e, types)] for e in design.entities}
+    out = []
+    for label in labels:
+        seen = shown.get(label.target.split(".")[0], [])
+        hidden = [
+            str(path)
+            for path in label.source_paths
+            if not any(_related(path.segments, s) for s in seen)
+        ]
+        if hidden:
+            out.append(f"{label.id} ({label.target}): {', '.join(hidden)}")
+    return out
+
+
+def _related(a: tuple, b: tuple) -> bool:
+    return a[: len(b)] == b or b[: len(a)] == a
+
+
+def _unshown_note(
+    design: TargetDesign, labels: Sequence[ReferenceMapping], fields: Sequence[ContractPath]
+) -> str:
+    hidden = unshown_labels(design, labels, fields)
+    if not hidden:
+        return ""
+    return (
+        f"; {len(hidden)} of {len(labels)} labels have source paths L4 was not shown (profile "
+        f"slice capped at {PROFILE_SLICE_CAP} paths, no design hints): {'; '.join(hidden)}"
+    )
+
+
+def _unaffected_note(clean: Observed, faulted: Observed) -> str:
+    compared = sorted(set(clean) & set(faulted))
+    skipped = sorted(set(clean) ^ set(faulted))
+    note = f"unintended effects of the faults on other records, in {', '.join(compared)}"
+    if skipped:
+        note += f"; not compared, published by one run only: {', '.join(skipped)}"
+    return note
+
+
+def _require_answers(log: list[dict]) -> None:
+    """An LLM call that failed (a provider error, a cache miss in replay) leaves a stage that
+    degraded rather than one that answered: the agent was not measured, so neither is it."""
+    failed = [r for r in log if r.get("error")]
+    if failed:
+        first = failed[0]
+        raise EvaluationError(
+            f"{len(failed)} LLM call(s) failed, so the agent was not measured; first: "
+            f"{first.get('stage')} {first.get('provider')}/{first.get('requested_model')}: "
+            f"{first['error']}"
+        )
 
 
 def _calls(log: list[dict], stages: set[str]) -> dict[CallOrigin, int]:

@@ -7,6 +7,7 @@ from __future__ import annotations
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -14,10 +15,13 @@ from dma.evaluation.harness import (
     EvaluationError,
     EvaluationInputs,
     _report_problems,
+    _require_answers,
     check_inputs,
     default_inputs,
     run_evaluation,
+    unshown_labels,
 )
+from dma.evaluation.reference import load_suite
 from dma.evaluation.results import last_attempts
 from dma.service.models import LedgerReport, RunReport, RunSummary, TableReport
 
@@ -204,3 +208,34 @@ def test_a_run_whose_record_disagrees_with_itself_is_unreadable():
 
     assert _infrastructure_problems(_summary(), _report(exit_code=2))  # published, exit 2
     assert _infrastructure_problems(_summary(), None)
+
+
+def test_an_evaluation_in_which_an_llm_call_failed_measures_nothing():
+    answered = {"stage": "L4", "source": "live", "origin": "provider"}
+    _require_answers([answered])
+    failed = {
+        "stage": "L5",
+        "provider": "openai",
+        "requested_model": "m",
+        "error": "RateLimitError: no credits",
+    }
+    with pytest.raises(EvaluationError, match="1 LLM call.* failed.*L5 openai/m: RateLimitError"):
+        _require_answers([answered, failed])
+
+
+class _Field(NamedTuple):
+    path: str
+    type: str
+
+
+def test_labels_whose_paths_fall_outside_the_l4_profile_slice_are_named():
+    suite = load_suite(REPO / "eval" / "yelp")
+    design, labels = suite.design.design, suite.mappings.mappings
+    roots = ["business_id", "name", "address", "city", "state", "postal_code", "categories"]
+    narrow = [_Field(p, "string") for p in roots]
+    assert not [h for h in unshown_labels(design, labels, narrow) if h.startswith("rm-002 ")]
+    # 45 attribute strings sort before `name`: the 40-path slice never reaches it
+    wide = [_Field(f"attributes.`A{n:02d}`", "string") for n in range(45)] + narrow
+    hidden = unshown_labels(design, labels, wide)
+    assert "rm-002 (business.name): name" in hidden
+    assert "rm-004 (business.city): city" in hidden
