@@ -6,6 +6,11 @@ The stage's provider, model, temperature and token limit come from config. Every
 or replayed, appends a record to the migration's call log. The cache key is the call's full
 identity (see `cache_identity`), so a replay is the same call, never a near miss.
 
+Each cache entry records the `origin` of its answer: `provider` when a real SDK transport
+produced it, `scripted` when a test transport did. The call log carries it for replayed calls
+too (`unrecorded` for an entry written before origins were kept), so an evaluation can tell
+live provider output, replayed provider output and scripted output apart.
+
 `call_with_fallback` takes a second, simpler form of the same answer. When the provider
 refuses the first form's schema (`SchemaUnsupported`), the call is made again in the simpler
 form, and that provider and model go straight to it for the rest of the client's life. When
@@ -43,6 +48,8 @@ from dma.llm.prompts import Prompt, PromptStore
 from dma.workspace import LLMCache, Workspace
 
 CACHE_FORMAT = 1
+SCRIPTED = "scripted"
+UNRECORDED = "unrecorded"
 A = TypeVar("A")
 B = TypeVar("B")
 
@@ -147,14 +154,16 @@ class LLMClient:
                 temperature=stage_config.temperature,
                 max_tokens=stage_config.max_tokens,
             )
+            transport = self.transports[stage_config.provider]
             try:
-                done = self.transports[stage_config.provider].parse(request)
+                done = transport.parse(request)
             except Exception as exc:
                 latency_ms = (self.clock() - started) * 1000
                 self._log(stage, identity, key, None, "live", latency_ms, error=exc)
                 raise
             latency_ms = (self.clock() - started) * 1000
             entry = self._cache_entry(key, identity, template, done, latency_ms)
+            entry["origin"] = getattr(transport, "origin", SCRIPTED)
             self.cache.write(key, entry)
             source = "live"
         else:
@@ -266,6 +275,7 @@ class LLMClient:
         cache miss) has no entry: its record carries the error, with model, tokens and cost
         unknown. A cached answer that no longer validates is logged with its entry and error."""
         replayed = source == "replayed"
+        origin = None if entry is None else entry.get("origin", UNRECORDED)
         entry = entry or {
             "resolved_model": None,
             "input_tokens": None,
@@ -277,6 +287,7 @@ class LLMClient:
             "at": _now(),
             "stage": stage,
             "source": source,
+            "origin": origin,
             "cache_key": key,
             "provider": identity["provider"],
             "requested_model": identity["model"],
