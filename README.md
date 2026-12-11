@@ -59,6 +59,8 @@ mv .venv .venv.nosync && ln -s .venv.nosync .venv && chflags -R nohidden .venv.n
 | `uv run dma review approve-spec MIGRATION --revision R [--who W] [--note TEXT]` | Final approval: writes the `approved` version only an approved spec executes; refused while an action is unsaved, a mapping needs review (in strict mode, also one only provisionally accepted), a key, dedup-key or non-nullable column has no executable mapping, or the spec fails validation. Safe to repeat: it returns the approval already given |
 | `uv run dma review evidence MIGRATION MAPPING [--version N]` | Shows a mapping's evidence read-only: the five signals with their points and detail, the sample counts, the pairs L5 judged and the competing candidates that ran |
 | `uv run dma run list MIGRATION` | Lists a migration's runs |
+| `uv run dma eval run [--profile fixture\|sample] [--suite eval/yelp]` | Scores the agent and the name baseline against the frozen reference suite (verified against `freeze.json` first): fixed-target mapping accuracy, golden-record cells, injected-fault recall per category, drift verdicts, and error recall and flag precision (simulated, oracle review; assisted mode only). Makes three `eval ...` migrations; LLM stages follow `cache_mode`. Writes counts and metadata to `eval/results/<profile>.json` and `.md`, failing examples to `<data_dir>/eval/results/`. `sample` needs the frozen Yelp sample and golden records in `data_dir` |
+| `uv run python -m dma.evaluation.faults IN.jsonl OUT.jsonl` | Injects the frozen faults (`eval/yelp/faults.yaml`, seeded) into a batch and prints where each went |
 | `make test` | Unit and Spark tests |
 | `make e2e` | Subprocess tests of runnable packages |
 | `make live` | Real API calls (costs money) |
@@ -69,7 +71,20 @@ mv .venv .venv.nosync && ln -s .venv.nosync .venv && chflags -R nohidden .venv.n
 
 ## Configuration
 
-`dma.yaml` holds every setting: workspace and data paths, per-stage LLM settings, prices, sample sizes, `table_format` (`delta` or `parquet`), review and cache modes, parallelism and scoring thresholds. API keys live only in `.env`, which is gitignored. A secret-looking key in `dma.yaml` is rejected.
+`dma.yaml` holds every setting: workspace, data and evaluation-results paths, per-stage LLM settings, prices, sample sizes, `table_format` (`delta` or `parquet`), review and cache modes, parallelism and scoring thresholds. API keys live only in `.env`, which is gitignored. A secret-looking key in `dma.yaml` is rejected.
+
+## Evaluation
+
+`dma eval run` measures the agent the same way on every run (plan T25, ADR-0021):
+
+- **Fixed target.** The reference design is frozen in L2's place, its data checks run (and are overridden if they fail: the target is not under test), then L4 and L5 run as for any design. A mapping is correct when its source paths (or `no_match`) match the label, or an alternative that applies to the source's types, and its chain holds the operators of the label's transform class. A label the benchmark profile marks unsupported expects no mapping. Blocked, unsupported and rejected mappings count as no mapping.
+- **Name baseline.** For each column, the contract path whose key is most similar (normalised token similarity: same once case and separators are dropped, else word Jaccard) among those that fill the column's type as they are or through one cast; nothing below 0.5, a threshold fixed before any result. Scored by the same rule.
+- **Golden records**, from the benchmark's executable spec run through the generated pipeline, cell by cell: each expected row's disposition and every value it names (`"*"` is don't care, `null` an explicit null); a missing row misses its cells, an extra row costs one.
+- **Injected faults**: the seeded injector perturbs the source; a record is caught when its row gets the expected outcome by the expected rule. Recall per category and overall.
+- **Drift**: each frozen scenario applied to the source and registered against the executable spec; the verdict alone, and verdict with path changes and blocked tables.
+- **Error recall and flag precision**, in assisted mode only, labelled simulated (oracle review): an error is a mapping the labels count wrong, a flag one routed to review or blocked.
+
+Committed results hold counts only (`22 of 26`, never a bare percentage), the live and replayed LLM outputs behind each metric, the commit (and whether the tree had uncommitted changes) and the prompt versions. The Evaluation page shows the latest results per profile.
 
 ## Data hygiene
 

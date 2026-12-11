@@ -64,3 +64,7 @@
 - **Reference suite**: hand-written labels frozen before prompt tuning: reference design, reference mappings, golden records, faults, drift scenarios.
 - **Record occurrence**: (source file sha256, source position): a migration-independent reference to one record. Evaluation labels use it and resolve it to `_ingest_id` in the current migration.
 - **Golden record**: a source record with hand-written expected silver rows, scored cell by cell.
+- **Fixed-target mode**: evaluation with the reference design frozen in L2's place (`fix_target_design`, a design version with `generation.stage: reference`), so L4 and L5 are measured against labels for columns they did not choose.
+- **Name baseline**: the non-LLM mapper evaluation compares the agent with: per column, the most name-similar contract path that fits its type as it is or through one cast, none below 0.5 (fixed before any result). Scored by the same rule as the agent.
+- **Error recall / flag precision**: from an assisted-mode agent spec, the labels playing the reviewer (simulated, oracle review): flagged errors out of all wrong mappings, and out of all mappings routed to review or blocked.
+- **Evaluation results**: `eval/results/<profile>.json` and `.md`, counts and metadata only (numerator, denominator, live and replayed LLM outputs, commit, prompt versions); the failing examples go to `<data_dir>/eval/results/`.
