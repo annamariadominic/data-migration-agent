@@ -183,6 +183,8 @@ class Config(_Strict):
     workspace: Path
     data_dir: Path
     dev_spec: Path = Path("examples/specs/business_dev.json")
+    eval_results: Path = Path("eval/results")
+    """Count-only evaluation results, committed; failing examples go to the data dir."""
     table_format: TableFormat = "delta"
     review_mode: Literal["assisted", "strict"] = "assisted"
     cache_mode: Literal["live", "prefer_cache", "replay_only"] = "prefer_cache"
@@ -223,6 +225,7 @@ def load_config(path: Path | str = "dma.yaml", env_file: Path | str | None = ".e
             "workspace": base / config.workspace,
             "data_dir": base / config.data_dir,
             "dev_spec": base / config.dev_spec,
+            "eval_results": base / config.eval_results,
         }
     )
     return Settings(

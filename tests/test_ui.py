@@ -65,6 +65,7 @@ BUILT = {
     "pages/drift.py",
     "pages/design.py",
     "pages/mappings_review.py",
+    "pages/evaluation.py",
 }
 
 
@@ -1430,3 +1431,65 @@ def test_l3_waits_for_a_decision_on_failed_checks(app, designing):
     assert not app.exception
     assert "L3 waits until this version's data checks pass or are overridden." in _texts(app)
     assert not any(b.key == "design_gold" for b in app.button)
+
+
+# --- Evaluation (issue #26) --------------------------------------------------------------------
+
+
+def test_evaluation_without_results_says_how_to_make_them(app):
+    app.switch_page("pages/evaluation.py").run()
+    assert not app.exception
+    assert "No evaluation results yet" in app.info[0].value
+    assert "dma eval run" in app.info[0].value
+
+
+def test_evaluation_shows_the_latest_counts_with_live_or_replayed_labels(app, config_path):
+    from datetime import UTC, datetime
+
+    from dma.evaluation.results import EvaluationResults, Metric, write_results
+
+    results = EvaluationResults(
+        suite="eval/yelp",
+        profile="fixture",
+        source_file="yelp_like_50.jsonl",
+        source_sha256="a" * 64,
+        commit="abc1234",
+        dirty=True,
+        created_at=datetime(2026, 12, 11, tzinfo=UTC),
+        review_mode="assisted",
+        prompt_versions={"L4": "mapping/v1"},
+        metrics=(
+            Metric(
+                id="fixed_target.agent",
+                title="Fixed-target mapping accuracy, agent",
+                numerator=19,
+                denominator=20,
+                replayed_calls=2,
+            ),
+            Metric(
+                id="review.error_recall",
+                title="Error recall",
+                numerator=0,
+                denominator=1,
+                live_calls=4,
+                note="simulated (oracle review), assisted mode",
+            ),
+        ),
+    )
+    write_results(
+        results,
+        {"x": ["secret"]},
+        config_path.parent / "eval" / "results",
+        config_path.parent / "d",
+    )
+
+    app.switch_page("pages/evaluation.py").run()
+
+    assert not app.exception
+    (frame,) = _frames_with(app, "result")
+    assert list(frame["result"]) == ["19 of 20", "0 of 1"]
+    assert list(frame["LLM outputs"]) == ["replayed (2)", "live (4)"]
+    assert "simulated (oracle review), assisted mode" in list(frame["note"])
+    text = _texts(app)
+    assert "abc1234" in text and "uncommitted changes" in text
+    assert "heuristic" in text

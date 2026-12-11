@@ -18,8 +18,6 @@ from pydantic import Field
 
 from dma.spec.base import StrictModel
 
-RESULTS_DIR = Path("eval") / "results"
-
 
 class Metric(StrictModel):
     id: str

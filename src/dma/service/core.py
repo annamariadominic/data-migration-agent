@@ -24,6 +24,7 @@ from dma.agent.objective import frame_objective
 from dma.agent.verify import PROMPT as VERIFICATION_PROMPT
 from dma.agent.verify import ToVerify, verify_entity
 from dma.config import Settings, load_config
+from dma.evaluation.results import EvaluationResults, latest_results
 from dma.llm import PROVIDER_ERRORS, LLMClient, LLMError, Transport, default_transports
 from dma.service import (
     agent_spec,
@@ -1610,6 +1611,10 @@ class Service:
             spec = MigrationSpec.model_validate(spec.model_dump())  # re-run the model checks
             self.workspace.write_spec(migration_id, spec.spec_version, spec.to_json())
         return spec
+
+    def evaluation_results(self) -> list[EvaluationResults]:
+        """The evaluation results last written for each benchmark profile (`dma eval run`)."""
+        return latest_results(self.settings.config.eval_results)
 
     def use_reference_spec(
         self, migration_id: str, batch_id: str, spec: MigrationSpec
