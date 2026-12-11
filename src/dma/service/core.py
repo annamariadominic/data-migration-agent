@@ -24,7 +24,8 @@ from dma.agent.objective import frame_objective
 from dma.agent.verify import PROMPT as VERIFICATION_PROMPT
 from dma.agent.verify import ToVerify, verify_entity
 from dma.config import Settings, load_config
-from dma.evaluation.results import EvaluationResults, latest_results
+from dma.evaluation import scoring
+from dma.evaluation.results import Attempt, EvaluationResults, last_attempts, latest_results
 from dma.llm import PROVIDER_ERRORS, LLMClient, LLMError, Transport, default_transports
 from dma.service import (
     agent_spec,
@@ -1613,8 +1614,22 @@ class Service:
         return spec
 
     def evaluation_results(self) -> list[EvaluationResults]:
-        """The evaluation results last written for each benchmark profile (`dma eval run`)."""
+        """The canonical evaluation results last published for each benchmark profile
+        (`dma eval run`)."""
         return latest_results(self.settings.config.eval_results)
+
+    def evaluation_fingerprints(self) -> dict[str, str | None]:
+        """What a result's `freeze_sha256` and `scoring_sha256` are compared with to call it
+        stale: the configured suite's freeze record and the scoring rules, as they are now."""
+        suite = self.settings.config.eval_suite
+        return {
+            "freeze_sha256": _sha256_of(suite / "freeze.json") if suite else None,
+            "scoring_sha256": _sha256_of(Path(scoring.__file__)),
+        }
+
+    def evaluation_attempts(self) -> list[Attempt]:
+        """The last `dma eval run` attempt per kind and profile, failed ones included."""
+        return last_attempts(self.settings.config.data_dir / "eval" / "results")
 
     def use_reference_spec(
         self, migration_id: str, batch_id: str, spec: MigrationSpec
@@ -1814,6 +1829,13 @@ class _RunInputs(NamedTuple):
     code_contract: SourceContract  # the spec's pinned contract, which the code is generated from
     contract: SourceContract  # the batch's own
     drift: DriftReport | None  # set on a drift run
+
+
+def _sha256_of(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
 def open_service(

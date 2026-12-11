@@ -1443,41 +1443,67 @@ def test_evaluation_without_results_says_how_to_make_them(app):
     assert "dma eval run" in app.info[0].value
 
 
-def test_evaluation_shows_the_latest_counts_with_live_or_replayed_labels(app, config_path):
+def _evaluation_results(**kw):
     from datetime import UTC, datetime
 
-    from dma.evaluation.results import EvaluationResults, Metric, write_results
+    from dma.evaluation.results import EvaluationResults, Metric, provenance_of
 
-    results = EvaluationResults(
-        suite="eval/yelp",
-        profile="fixture",
-        source_file="yelp_like_50.jsonl",
-        source_sha256="a" * 64,
-        commit="abc1234",
-        dirty=True,
-        created_at=datetime(2026, 12, 11, tzinfo=UTC),
-        review_mode="assisted",
-        prompt_versions={"L4": "mapping/v1"},
-        metrics=(
+    metrics = kw.pop(
+        "metrics",
+        (
             Metric(
                 id="fixed_target.agent",
                 title="Fixed-target mapping accuracy, agent",
                 numerator=19,
                 denominator=20,
-                replayed_calls=2,
+                calls={"replayed provider": 2},
             ),
             Metric(
                 id="review.error_recall",
                 title="Error recall",
                 numerator=0,
                 denominator=1,
-                live_calls=4,
+                calls={"replayed provider": 4},
                 note="simulated (oracle review), assisted mode",
             ),
+            Metric(id="review.flag_precision", title="Flag precision", numerator=0, denominator=0),
         ),
     )
+    values = {
+        "run_id": "20261211T000000Z-abcd1234",
+        "kind": "canonical",
+        "provenance": provenance_of(metrics),
+        "suite": "eval/yelp",
+        "freeze_sha256": "f" * 64,
+        "profile": "fixture",
+        "source_file": "yelp_like_50.jsonl",
+        "source_sha256": "a" * 64,
+        "golden_file": "golden_records.yaml",
+        "golden_sha256": "b" * 64,
+        "commit": "abc1234" + "0" * 33,
+        "dirty": True,
+        "started_at": datetime(2026, 12, 11, tzinfo=UTC),
+        "finished_at": datetime(2026, 12, 11, 0, 10, tzinfo=UTC),
+        "review_mode": "assisted",
+        "review_policy": "automated-v1",
+        "scoring_sha256": "c" * 64,
+        "cache_mode": "replay_only",
+        "models": {},
+        "prompt_versions": {"L4": "mapping/v1"},
+        "table_format": "delta",
+        "runtime": {},
+        "specs": {},
+        "code_hashes": {},
+        "metrics": metrics,
+    }
+    return EvaluationResults(**(values | kw))
+
+
+def test_evaluation_shows_the_latest_counts_with_their_provenance(app, config_path):
+    from dma.evaluation.results import write_results
+
     write_results(
-        results,
+        _evaluation_results(),
         {"x": ["secret"]},
         config_path.parent / "eval" / "results",
         config_path.parent / "d",
@@ -1487,9 +1513,52 @@ def test_evaluation_shows_the_latest_counts_with_live_or_replayed_labels(app, co
 
     assert not app.exception
     (frame,) = _frames_with(app, "result")
-    assert list(frame["result"]) == ["19 of 20", "0 of 1"]
-    assert list(frame["LLM outputs"]) == ["replayed (2)", "live (4)"]
+    assert list(frame["result"]) == ["19 of 20", "0 of 1", "undefined (0 of 0)"]
+    assert list(frame["LLM outputs"]) == [
+        "replayed provider (2)",
+        "replayed provider (4)",
+        "no LLM",
+    ]
     assert "simulated (oracle review), assisted mode" in list(frame["note"])
     text = _texts(app)
     assert "abc1234" in text and "uncommitted changes" in text
-    assert "heuristic" in text
+    assert "heuristic" in text and "Replayed" in app.info[0].value
+    assert "Stale" in app.warning[0].value  # the test freeze and scoring hashes are not these
+
+
+def test_evaluation_marks_scripted_results_and_a_failed_later_attempt(app, config_path):
+    from datetime import UTC, datetime
+
+    from dma.evaluation.results import Attempt, Metric, record_attempt, write_results
+
+    scripted = _evaluation_results(
+        metrics=(
+            Metric(
+                id="fixed_target.agent",
+                title="Fixed-target mapping accuracy, agent",
+                numerator=20,
+                denominator=20,
+                calls={"live scripted": 2},
+            ),
+        ),
+        kind="noncanonical",
+    )
+    write_results(scripted, {}, config_path.parent / "eval" / "results", config_path.parent / "d")
+    record_attempt(
+        Attempt(
+            run_id="later",
+            profile="fixture",
+            kind="canonical",
+            status="failed",
+            started_at=datetime(2026, 12, 12, tzinfo=UTC),
+            error="EvaluationError: reference run did not publish cleanly",
+        ),
+        config_path.parent / "datadir" / "eval" / "results",
+    )
+
+    app.switch_page("pages/evaluation.py").run()
+
+    assert not app.exception
+    assert "did not publish cleanly" in app.error[0].value
+    assert "earlier run" in app.error[0].value
+    assert any("Not a benchmark result" in w.value and "scripted" in w.value for w in app.warning)
