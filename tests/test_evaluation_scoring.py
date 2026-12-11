@@ -356,3 +356,27 @@ def test_errors_and_flags_are_judged_against_the_labels():
     )
     assert (recall.numerator, recall.denominator) == (1, 2)
     assert (precision.numerator, precision.denominator) == (1, 2)
+
+
+def test_a_blocked_mapping_is_judged_on_what_l4_proposed():
+    """Blocked mappings are flagged, so counting them wrong by default would inflate both
+    error recall and flag precision: a right proposal blocked is a false flag."""
+    suite, _, spec = _reference_spec("sample")
+    m = [
+        x.model_copy(update={"review": Review(status="provisionally_accepted")})
+        for x in spec.mappings
+    ]
+    m[0] = m[0].model_copy(update={"review": Review(status="blocked")})  # right, but blocked
+    recall, precision = simulated_review(
+        suite.mappings, spec.model_copy(update={"mappings": tuple(m)}), {}
+    )
+    assert (recall.numerator, recall.denominator) == (0, 0)
+    assert (precision.numerator, precision.denominator) == (0, 1)
+
+
+def test_a_fault_expected_to_warn_is_refused_until_warnings_are_measured():
+    faults, injected, ids, rules = _faults_case()
+    warned = faults.faults[1].model_copy(update={"expected_outcome": "warned"})
+    faults = faults.model_copy(update={"faults": (faults.faults[0], warned, *faults.faults[2:])})
+    with pytest.raises(ValueError, match="warned"):
+        score_faults(faults, injected, ids, {}, {}, rules)

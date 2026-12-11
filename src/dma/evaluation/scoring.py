@@ -92,6 +92,16 @@ def prediction_of(mapping: SpecMapping | None) -> Prediction | None:
     )
 
 
+def proposal_of(mapping: SpecMapping) -> Prediction | None:
+    """What the mapper proposed, whether or not it can run: a blocked mapping keeps the paths
+    and chain it was blocked for. None for an unsupported mapping or one with no paths."""
+    if mapping.unsupported is not None or not mapping.source_paths:
+        return None
+    return Prediction(
+        tuple(str(p) for p in mapping.source_paths), tuple(c.op for c in mapping.transform)
+    )
+
+
 def score_predictions(
     labels: ReferenceMappings,
     predictions: Mapping[str, Prediction | None],
@@ -328,6 +338,12 @@ def score_faults(
     entity gets the expected outcome by the expected rule (a declared rule of that kind on the
     target; for `parse`, the parse gate or a failed transform), and every table the fault
     should block is blocked. `ingest_ids` maps each injected position to its ingest id."""
+    unmeasured = [f.id for f in faults.faults if f.expected_outcome == "warned"]
+    if unmeasured:
+        raise ValueError(
+            "warned outcomes are not measured yet (rule results, not rows): "
+            + ", ".join(unmeasured)
+        )
     by_id = {f.id: f for f in faults.faults}
     caught: dict[str, list[bool]] = {c: [] for c in FAULT_CATEGORIES}
     failures: dict[str, list[str]] = {c: [] for c in FAULT_CATEGORIES}
@@ -353,8 +369,6 @@ def _fault_missed(
         return f"not blocked: {', '.join(unblocked)}"
     if fault.expected_outcome == "table_failed":
         return None if table_status.get(entity) == "failed" else f"{entity} did not fail"
-    if fault.expected_outcome == "warned":
-        return None  # the table's rule results, not a row, carry a warning
     rows = observed.get(entity, {}).get(ingest_id, ())
     if not rows:
         return f"no row in {entity}"
@@ -439,9 +453,9 @@ def simulated_review(
 ) -> tuple[Score, Score]:
     """Error recall and flag precision of an assisted-mode spec, the labels playing the
     reviewer (simulated, oracle review). Over the spec's mappings of labelled columns: an
-    error is a mapping the labels count wrong, a flag a mapping routed to review (or blocked)
-    rather than provisionally accepted. Recall: flagged errors of all errors; precision:
-    flagged errors of all flags."""
+    error is a mapping whose proposal (`proposal_of`, blocked or not) the labels count wrong,
+    a flag a mapping routed to review (or blocked) rather than provisionally accepted.
+    Recall: flagged errors of all errors; precision: flagged errors of all flags."""
     mappings = {m.target: m for m in spec.mappings}
     errors: list[str] = []
     flags: list[str] = []
@@ -452,7 +466,7 @@ def simulated_review(
         if mapping is None:
             continue
         wrong = not mapping_correct(
-            label, prediction_of(mapping), source_types, unsupported=label.id in unsupported
+            label, proposal_of(mapping), source_types, unsupported=label.id in unsupported
         )
         flagged = mapping.review.status in FLAGGED
         if wrong:

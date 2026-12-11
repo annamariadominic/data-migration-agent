@@ -180,9 +180,11 @@ def run_evaluation(service: Service, inputs: EvaluationInputs) -> Written:
     # 1. fixed target: the agent and the name baseline on the reference design
     fixed = _migration(service, f"eval {inputs.profile} fixed target", inputs.source)
     service.confirm_objective(fixed, OBJECTIVE, confirmed_by="evaluation")
-    service.fix_target_design(fixed, suite.design.design)
-    if service.check_design(fixed).status == "failed":
-        service.override_design(fixed, 1, reason=OVERRIDE_REASON, who="evaluation")
+    target = service.fix_target_design(fixed, suite.design.design)
+    if service.check_design(fixed, target.design_version).status == "failed":
+        service.override_design(
+            fixed, target.design_version, reason=OVERRIDE_REASON, who="evaluation"
+        )
     spec = service.map_design(fixed)
     contract = service.get_contract(fixed, spec.source.contract_id)
     fields = [(f.path, f.type) for f in contract.fields]
@@ -193,7 +195,7 @@ def run_evaluation(service: Service, inputs: EvaluationInputs) -> Written:
         "Fixed-target mapping accuracy, agent",
         score_spec(suite.mappings, spec, types, unsupported=unsupported),
         calls=_calls(calls, {"L4"}),
-        note="draft spec as L4 proposed it",
+        note="L4 draft spec; a blocked mapping counts as no mapping",
     )
     add(
         "fixed_target.baseline",
