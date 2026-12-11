@@ -1,13 +1,13 @@
 # Evaluation: eval/yelp, profile sample
 
-- Run: `20261211T145454Z-ab8b89fc`, canonical, LLM outputs: provider
+- Run: `20261211T194451Z-6bac1fe7`, canonical, LLM outputs: provider
 - Source: `yelp_academic_dataset_business.sample2000.seed42.jsonl` (sha256 `c3dbbc2a7c0e…`)
 - Golden records: `golden_records.yaml` (sha256 `36abc5a8269b…`)
 - Freeze: `3469e589851b…`
-- Commit: `3a9565dcb185bb40659885eb75ee074192f14035`
-- Run at: 2026-12-11T14:54:54.582822+00:00 to 2026-12-11T15:07:45.081316+00:00
+- Commit: `6f75218850cf6c9eea92cf414aec7095eeecc894`
+- Run at: 2026-12-11T19:44:51.291701+00:00 to 2026-12-11T19:57:14.695532+00:00
 - Review: assisted mode; policy: automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted
-- Cache mode: prefer_cache; table format: delta
+- Cache mode: replay_only; table format: delta
 - Models: L4 anthropic/claude-sonnet-5-5 → claude-sonnet-5-5, L5 openai/gpt-6.2-sol → gpt-6.2-sol
 - Prompt versions: L4 mapping/v1, L5 verification/v2
 - Scoring rules: sha256 `121c620f4ae4…`
@@ -27,15 +27,15 @@ evidence score is a heuristic, not a calibrated probability.
 | Golden-record cells, agent spec (automated approval) | 268 of 359 | replayed provider (2) | run published |
 | Golden-record rows accounted for, agent spec (automated approval) | 67 of 67 | replayed provider (2) | run published |
 | Tables the reference pipeline published | 7 of 7 | no LLM | run published; a table it did not publish leaves its rows unscored as misses |
-| Golden-record cells, reference pipeline | 359 of 359 | no LLM | reference spec through the generated pipeline; G1 and G2 runtime gaps apply |
-| Golden-record rows accounted for, reference pipeline | 67 of 67 | no LLM | reference spec through the generated pipeline; G1 and G2 runtime gaps apply |
+| Golden-record cells, reference pipeline | 359 of 359 | no LLM | reference spec through the generated pipeline |
+| Golden-record rows accounted for, reference pipeline | 67 of 67 | no LLM | reference spec through the generated pipeline |
 | Gold tables matching their definition, reference pipeline | 4 of 4 | no LLM | recomputed in Python from the run's own silver; joins are not recomputed |
 | Drift verdicts | 3 of 3 | no LLM | records perturbed: d-001 2000, d-002 2000, d-003 2000 |
 | Drift scenarios fully right | 3 of 3 | no LLM | verdict, path changes, blocked tables and rename candidates |
-| Tables the faults run published | 5 of 7 | no LLM | run partially_published |
+| Tables the faults run published | 7 of 7 | no LLM | run published |
 | Injected-fault recall, out_of_range | 5 of 5 | no LLM |  |
 | Injected-fault recall, null_required | 5 of 5 | no LLM |  |
 | Injected-fault recall, duplicate_key | 5 of 5 | no LLM |  |
 | Injected-fault recall, unparseable | 5 of 5 | no LLM |  |
 | Injected-fault recall, all categories | 20 of 20 | no LLM | 20 records perturbed, each one fault |
-| Records no fault touched with their clean-run rows | 1980 of 1980 | no LLM | unintended effects of the faults on other records, in business; not compared, published by one run only: business_category |
+| Records no fault touched with their clean-run rows | 1980 of 1980 | no LLM | unintended effects of the faults on other records, in business, business_category |

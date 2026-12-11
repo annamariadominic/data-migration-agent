@@ -1,13 +1,13 @@
 # Evaluation: eval/yelp, profile fixture
 
-- Run: `20261211T145436Z-0c0ae4c1`, canonical, LLM outputs: provider
+- Run: `20261211T194451Z-01ba1e15`, canonical, LLM outputs: provider
 - Source: `yelp_like_50.jsonl` (sha256 `a02752f63f13…`)
 - Golden records: `golden_records.yaml` (sha256 `533b5490f764…`)
 - Freeze: `3469e589851b…`
-- Commit: `3a9565dcb185bb40659885eb75ee074192f14035`
-- Run at: 2026-12-11T14:54:36.325181+00:00 to 2026-12-11T15:06:13.301488+00:00
+- Commit: `6f75218850cf6c9eea92cf414aec7095eeecc894`
+- Run at: 2026-12-11T19:44:51.308631+00:00 to 2026-12-11T19:56:15.656596+00:00
 - Review: assisted mode; policy: automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted
-- Cache mode: prefer_cache; table format: delta
+- Cache mode: replay_only; table format: delta
 - Models: L4 anthropic/claude-sonnet-5-5 → claude-sonnet-5-5, L5 openai/gpt-6.2-sol → gpt-6.2-sol
 - Prompt versions: L4 mapping/v1, L5 verification/v2
 - Scoring rules: sha256 `121c620f4ae4…`
@@ -24,18 +24,18 @@ evidence score is a heuristic, not a calibrated probability.
 | Flag precision | 10 of 20 | replayed provider (5) | simulated (oracle review), assisted mode; a missing mapping is an unflagged error |
 | Agent spec: mappings approved as proposed, of all its mappings | 15 of 20 | replayed provider (3) | 15 approved as proposed, 0 blocked and rejected, 5 marked unsupported by L4, 0 labelled columns with no mapping; automated approval, not human review |
 | Tables the agent spec's run published | 6 of 6 | replayed provider (3) | run published |
-| Golden-record cells, agent spec (automated approval) | 106 of 113 | replayed provider (3) | run published |
-| Golden-record rows accounted for, agent spec (automated approval) | 21 of 22 | replayed provider (3) | run published |
-| Tables the reference pipeline published | 5 of 7 | no LLM | run partially_published; a table it did not publish leaves its rows unscored as misses |
-| Golden-record cells, reference pipeline | 81 of 113 | no LLM | reference spec through the generated pipeline; G1 and G2 runtime gaps apply |
-| Golden-record rows accounted for, reference pipeline | 8 of 8 | no LLM | reference spec through the generated pipeline; G1 and G2 runtime gaps apply |
-| Gold tables matching their definition, reference pipeline | 3 of 4 | no LLM | recomputed in Python from the run's own silver; joins are not recomputed |
+| Golden-record cells, agent spec (automated approval) | 109 of 113 | replayed provider (3) | run published |
+| Golden-record rows accounted for, agent spec (automated approval) | 22 of 22 | replayed provider (3) | run published |
+| Tables the reference pipeline published | 7 of 7 | no LLM | run published; a table it did not publish leaves its rows unscored as misses |
+| Golden-record cells, reference pipeline | 113 of 113 | no LLM | reference spec through the generated pipeline |
+| Golden-record rows accounted for, reference pipeline | 22 of 22 | no LLM | reference spec through the generated pipeline |
+| Gold tables matching their definition, reference pipeline | 4 of 4 | no LLM | recomputed in Python from the run's own silver; joins are not recomputed |
 | Drift verdicts | 2 of 3 | no LLM | records perturbed: d-001 48, d-002 49, d-003 48 |
 | Drift scenarios fully right | 1 of 3 | no LLM | verdict, path changes, blocked tables and rename candidates |
-| Tables the faults run published | 5 of 7 | no LLM | run partially_published |
+| Tables the faults run published | 7 of 7 | no LLM | run published |
 | Injected-fault recall, out_of_range | 5 of 5 | no LLM |  |
 | Injected-fault recall, null_required | 5 of 5 | no LLM |  |
 | Injected-fault recall, duplicate_key | 5 of 5 | no LLM |  |
 | Injected-fault recall, unparseable | 5 of 5 | no LLM |  |
 | Injected-fault recall, all categories | 20 of 20 | no LLM | 20 records perturbed, each one fault |
-| Records no fault touched with their clean-run rows | 29 of 30 | no LLM | unintended effects of the faults on other records, in business |
+| Records no fault touched with their clean-run rows | 29 of 30 | no LLM | unintended effects of the faults on other records, in business, business_category |
