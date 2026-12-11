@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from dma.evaluation.faults import inject_faults
+from dma.evaluation.faults import apply_drift, inject_faults
 from dma.evaluation.reference import Faults, load_suite
 
 pytestmark = pytest.mark.unit
@@ -67,3 +67,38 @@ def test_a_fault_with_too_few_eligible_records_is_refused():
     one = FAULTS.faults[0].model_copy(update={"records": 10_000})
     with pytest.raises(ValueError, match="f-001"):
         inject_faults(_lines(), Faults(seed=1, faults=(one, *FAULTS.faults[1:])))
+
+
+# --- drift scenarios applied to a batch --------------------------------------------------------
+
+DRIFT = load_suite(REPO / "eval" / "yelp").drift
+
+
+def _scenario(kind: str):
+    return next(s for s in DRIFT.scenarios if s.kind == kind)
+
+
+def _records(lines: list[str]) -> list[dict | None]:
+    out = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            out.append(None)
+    return out
+
+
+def test_a_drift_scenario_changes_every_parseable_record_and_keeps_malformed_lines():
+    lines = ['{"review_count": 12, "categories": "Bars", "x": 1}', "{not json", '{"x": 2}']
+    added = apply_drift(lines, _scenario("added_field"))
+    assert _records(added)[0]["loyalty_tier"] == "gold" and added[1] == "{not json"
+    renamed = _records(apply_drift(lines, _scenario("renamed_field")))
+    assert renamed[0] == {"review_count": 12, "category_list": "Bars", "x": 1}
+    assert renamed[2] == {"x": 2}  # nothing to rename
+    stringified = _records(apply_drift(lines, _scenario("number_as_string")))
+    assert stringified[0]["review_count"] == "12"
+
+
+def test_a_field_already_present_is_not_overwritten_by_add_field():
+    lines = ['{"loyalty_tier": "silver"}']
+    assert _records(apply_drift(lines, _scenario("added_field"))) == [{"loyalty_tier": "silver"}]

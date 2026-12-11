@@ -1,4 +1,5 @@
-"""The seeded fault injector (plan §Evaluation): `faults.yaml` applied to a JSONL batch.
+"""The seeded fault injector (plan §Evaluation): `faults.yaml` applied to a JSONL batch; and
+the frozen drift scenarios applied the same way.
 
     uv run python -m dma.evaluation.faults INPUT.jsonl OUTPUT.jsonl
 
@@ -19,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from dma.evaluation.reference import Fault, Faults, load_suite
+from dma.evaluation.reference import DriftScenario, Fault, Faults, load_suite
 from dma.spec.paths import ELEMENT
 
 _MISSING = object()
@@ -115,6 +116,58 @@ def _apply(record: dict, keys: list[str], fault: Fault) -> dict:
     elif kind == "remove_field":
         del parent[keys[-1]]
     return copy
+
+
+# --- drift scenarios ---------------------------------------------------------------------------
+
+
+def apply_drift(lines: list[str], scenario: DriftScenario, seed: int = 42) -> list[str]:
+    """`lines` with the scenario's perturbation applied to its share of the parseable records
+    (all of them at share 1; a seeded draw otherwise). A record without the path is left as
+    it is, and so is one that already holds the path `add_field` or a rename would write;
+    malformed lines are kept byte for byte."""
+    p = scenario.perturbation
+    keys = [str(s) for s in p.path.segments]
+    to = [str(s) for s in p.to.segments] if p.to is not None else None
+    rng = random.Random(f"{seed}:{scenario.id}")
+    out = list(lines)
+    for n, line in enumerate(lines):
+        record = _parse(line)
+        if record is None or (scenario.share < 1 and rng.random() >= scenario.share):
+            continue
+        value = _get(record, keys)
+        changed = json.loads(json.dumps(record))
+        if p.op == "add_field":
+            if value is not _MISSING or not _set(changed, keys, p.value):
+                continue
+        elif p.op == "rename_field":
+            assert to is not None
+            if value is _MISSING or _get(record, to) is not _MISSING:
+                continue
+            _delete(changed, keys)
+            _set(changed, to, value)
+        elif p.op == "stringify":
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                continue
+            _set(changed, keys, json.dumps(value))
+        out[n] = json.dumps(changed, ensure_ascii=False)
+    return out
+
+
+def _set(record: dict, keys: list[str], value: Any) -> bool:
+    """Write `value` at `keys`; False when a parent on the way is not an object."""
+    for key in keys[:-1]:
+        record = record.get(key)  # type: ignore[assignment]
+        if not isinstance(record, dict):
+            return False
+    record[keys[-1]] = value
+    return True
+
+
+def _delete(record: dict, keys: list[str]) -> None:
+    for key in keys[:-1]:
+        record = record[key]
+    del record[keys[-1]]
 
 
 def main(argv: list[str] | None = None) -> int:
