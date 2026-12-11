@@ -525,3 +525,45 @@ def test_python_literal_attributes_run_standalone_from_another_folder(tmp_path, 
     assert code == 0, stderr
     for name in ("bronze", "business", "business_category"):
         assert report["tables"][name]["content_hash"] == first.tables[name].content_hash
+
+
+# --- parent-disposition propagation (#45 G1, #46 G2) -------------------------------------------
+
+CATEGORIES_SPEC = REPO / "examples" / "specs" / "business_categories_dev.json"
+
+
+def test_gold_counts_no_category_whose_business_occurrence_was_not_loaded(tmp_path, spark):
+    from collections import Counter
+
+    from dma.service import open_service
+
+    service = open_service(_config(tmp_path / "svc", dev_spec=CATEGORIES_SPEC), env_file=None)
+    migration, _, run = _run(service, FIXTURE)
+    assert run.status == "published", run.error
+    report = service.get_report(migration.migration_id, run.run_id)
+    assert report is not None
+    business, category = report.tables["business"], report.tables["business_category"]
+
+    loaded = {r["_ingest_id"] for r in _rows(spark, business.path)}
+    rows = _rows(spark, category.path)
+    # every loaded category row belongs to a loaded business occurrence
+    assert {r["_ingest_id"] for r in rows} <= loaded
+    # G2: the duplicate fx_biz_0007 occurrence's Sandwiches, which the kept one lacks, is gone
+    assert {r["category"] for r in rows if r["business_id"] == "fx_biz_0007"} == {"Coffee & Tea"}
+    # G1: the out-of-range business is quarantined, and its categories are quarantined with it
+    raw_of = {r["_ingest_id"]: r["_raw"] for r in _rows(spark, report.tables["bronze"].path)}
+    assert category.quarantine is not None
+    cascaded = [
+        r
+        for r in _rows(spark, category.quarantine.path)
+        if "fx_biz_stars_high" in (raw_of[r["_ingest_id"]] or "")
+    ]
+    assert cascaded and all(r["_rule_ids"] == ["parent_quarantined:business"] for r in cascaded)
+    assert category.parent_quarantined and category.parent_deduplicated
+
+    # gold counts exactly the loaded rows: nothing a parent's disposition removed
+    gold = {
+        r["category"]: r["businesses"]
+        for r in _rows(spark, report.tables["business_by_category"].path)
+    }
+    assert gold == dict(Counter(r["category"] for r in rows))
