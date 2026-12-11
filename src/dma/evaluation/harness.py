@@ -354,6 +354,7 @@ def _evaluate(
     service: Service, inputs: EvaluationInputs, run_id: str, started: datetime, rows_timeout: float
 ) -> Written:
     checked = check_inputs(inputs)
+    commit, dirty = _commit(inputs.repo)  # the code that runs, before anything is written
     suite = load_suite(inputs.suite_dir)
     pre = load_prerequisites((inputs.suite_dir / PREREQUISITES).read_text(encoding="utf-8"))
     golden = checked.golden
@@ -517,7 +518,6 @@ def _evaluate(
     metrics = tuple(run.metrics)
     provenance = provenance_of(metrics)
     canonical = inputs.frozen and provenance == "provider"
-    commit, dirty = _commit(inputs.repo)
     config = service.settings.config
     results = EvaluationResults(
         run_id=run_id,
