@@ -38,6 +38,8 @@ app.add_typer(mapping_app, name="mapping")
 app.add_typer(review_app, name="review")
 app.add_typer(run_app, name="run")
 app.add_typer(job_app, name="job")
+eval_app = typer.Typer(help="Measure the agent against the reference suite.", no_args_is_help=True)
+app.add_typer(eval_app, name="eval")
 
 ConfigOption = Annotated[Path, typer.Option(help="Path to dma.yaml.")]
 
@@ -887,3 +889,35 @@ def run_list(
 
 def _plural(count: int, singular: str, plural: str | None = None) -> str:
     return f"{count} {singular if count == 1 else (plural or singular + 's')}"
+
+
+@eval_app.command("run")
+def eval_run(
+    profile: Annotated[
+        str, typer.Option(help="Benchmark profile: fixture (committed), or sample (data dir).")
+    ] = "fixture",
+    suite: Annotated[Path, typer.Option(help="The frozen reference suite.")] = Path("eval/yelp"),
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Score the agent and the name baseline against the frozen reference suite: fixed-target
+    mapping accuracy, golden-record cells, injected-fault recall, drift verdicts, and error
+    recall and flag precision (simulated review, assisted mode). LLM stages follow the
+    configured cache mode. Writes counts and metadata to the results folder and the failing
+    examples to the data directory."""
+    from dma.evaluation.harness import EvaluationError, default_inputs, run_evaluation
+
+    with _service(config) as service:
+        base = config.resolve().parent
+        try:
+            inputs = default_inputs(
+                suite if suite.is_absolute() else base / suite,
+                profile,
+                service.settings.config.data_dir,
+                results_dir=service.settings.config.eval_results,
+            )
+            written = run_evaluation(service, inputs)
+        except EvaluationError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(1) from None
+        typer.echo(written.markdown.read_text(encoding="utf-8").rstrip())
+        typer.echo(f"\nresults: {written.json}\nfailing examples: {written.detail}")
