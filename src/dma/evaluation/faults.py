@@ -1,0 +1,135 @@
+"""The seeded fault injector (plan §Evaluation): `faults.yaml` applied to a JSONL batch.
+
+    uv run python -m dma.evaluation.faults INPUT.jsonl OUTPUT.jsonl
+
+Deterministic for a seed. Each fault perturbs its number of records, drawn from the parseable
+records holding a value at its path, and no record carries two faults. `set_value`,
+`set_null` and `remove_field` change the record where it stands; `duplicate_record` appends an
+exact copy at the end of the batch, so every other line keeps its position and its bytes.
+What was injected where is returned, by position in the output batch, for scoring.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from dma.evaluation.reference import Fault, Faults, load_suite
+from dma.spec.paths import ELEMENT
+
+_MISSING = object()
+
+
+@dataclass(frozen=True)
+class InjectedRecord:
+    fault_id: str
+    position: str
+    """Where the faulted record sits in the output batch (`L` and its line number)."""
+    original: str
+    """The record it was made from: the same position, but for a duplicate's copy."""
+
+
+@dataclass(frozen=True)
+class Injection:
+    lines: list[str]
+    injected: list[InjectedRecord]
+
+
+def inject_faults(lines: list[str], faults: Faults) -> Injection:
+    """`lines` (a JSONL batch, without line endings) with every fault injected. Raises
+    ValueError naming a fault with fewer eligible records than it perturbs."""
+    rng = random.Random(faults.seed)
+    records = {n: _parse(line) for n, line in enumerate(lines, start=1)}
+    out = list(lines)
+    taken: set[int] = set()
+    injected: list[InjectedRecord] = []
+    for fault in faults.faults:
+        keys = _keys(fault)
+        eligible = [
+            n
+            for n, record in records.items()
+            if n not in taken and record is not None and _get(record, keys) not in (None, _MISSING)
+        ]
+        if len(eligible) < fault.records:
+            raise ValueError(
+                f"{fault.id}: {len(eligible)} records hold {fault.source_path}, "
+                f"fewer than the {fault.records} it perturbs"
+            )
+        for n in sorted(rng.sample(eligible, fault.records)):
+            taken.add(n)
+            record = records[n]
+            assert record is not None
+            if fault.injection.kind == "duplicate_record":
+                out.append(lines[n - 1])
+                injected.append(InjectedRecord(fault.id, _position(len(out)), _position(n)))
+                continue
+            changed = _apply(record, keys, fault)
+            out[n - 1] = json.dumps(changed, ensure_ascii=False)
+            injected.append(InjectedRecord(fault.id, _position(n), _position(n)))
+    return Injection(out, injected)
+
+
+def _position(line: int) -> str:
+    return f"L{line:06d}"
+
+
+def _parse(line: str) -> dict | None:
+    try:
+        value = json.loads(line)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _keys(fault: Fault) -> list[str]:
+    segments = fault.source_path.segments
+    if ELEMENT in segments or any(not isinstance(s, str) for s in segments):
+        raise ValueError(f"{fault.id}: faults go on paths outside arrays, not {fault.source_path}")
+    return [str(s) for s in segments]
+
+
+def _get(record: Any, keys: list[str]) -> Any:
+    for key in keys:
+        if not isinstance(record, dict) or key not in record:
+            return _MISSING
+        record = record[key]
+    return record
+
+
+def _apply(record: dict, keys: list[str], fault: Fault) -> dict:
+    """A copy of `record` with the fault's change at its path."""
+    copy = json.loads(json.dumps(record))
+    parent = copy
+    for key in keys[:-1]:
+        parent = parent[key]
+    kind = fault.injection.kind
+    if kind == "set_value":
+        parent[keys[-1]] = fault.injection.value
+    elif kind == "set_null":
+        parent[keys[-1]] = None
+    elif kind == "remove_field":
+        del parent[keys[-1]]
+    return copy
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m dma.evaluation.faults")
+    parser.add_argument("input", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--suite", type=Path, default=Path("eval/yelp"))
+    args = parser.parse_args(argv)
+    lines = args.input.read_text(encoding="utf-8").splitlines()
+    result = inject_faults(lines, load_suite(args.suite).faults)
+    args.output.write_text("\n".join(result.lines) + "\n", encoding="utf-8")
+    for i in result.injected:
+        print(f"{i.fault_id}\t{i.position}\t{i.original}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
