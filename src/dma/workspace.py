@@ -90,6 +90,32 @@ def write_json(path: Path, data: Any) -> None:
         raise
 
 
+def write_text_atomic(path: Path, text: str) -> None:
+    """Write text atomically: a temp file in the same folder, then rename over the target."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+@contextmanager
+def file_lock(path: Path) -> Iterator[None]:
+    """An exclusive OS file lock on `path` (created if missing) for the block: another
+    process waits; the OS releases it if the holder dies, so it is never left stale."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        _os_lock(handle.fileno())
+        try:
+            yield
+        finally:
+            _os_unlock(handle.fileno())
+
+
 def write_new(path: Path, text: str) -> None:
     """Write a file that must not exist yet: complete before it appears, never replaced.
     Raises FileExistsError when it exists (immutable versions)."""

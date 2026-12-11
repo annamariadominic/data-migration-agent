@@ -50,6 +50,11 @@ class Transport(Protocol):
     def parse(self, request: Request) -> Completion: ...
 
 
+PROVIDER = "provider"
+"""`origin` of the SDK transports: answers from a real provider API. A transport without this
+`origin` attribute (a scripted one, in tests) records its answers as `scripted`."""
+
+
 def is_transient(exc: BaseException) -> bool:
     if isinstance(exc, anthropic.APIConnectionError | openai.APIConnectionError):
         return True  # includes timeouts
@@ -109,6 +114,8 @@ class AnthropicTransport:
     only once the fallback works; if the fallback is refused too, the 400 had another cause
     (an oversized prompt, say) and the original error is raised. Callers see the same result
     either way."""
+
+    origin = PROVIDER
 
     def __init__(self, client: Any, sleep: Callable[[float], None] = time.sleep) -> None:
         self.client = client
@@ -173,6 +180,8 @@ def _anthropic_completion(message: Any, output: LLMOutput) -> Completion:
 
 
 class OpenAITransport:
+    origin = PROVIDER
+
     def __init__(self, client: Any, sleep: Callable[[float], None] = time.sleep) -> None:
         self.client = client
         self.sleep = sleep
@@ -202,6 +211,8 @@ class OpenAITransport:
 
 
 class _MissingKey:
+    origin = PROVIDER
+
     def __init__(self, provider: str, variable: str) -> None:
         self.provider, self.variable = provider, variable
 

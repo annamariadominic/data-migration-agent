@@ -38,6 +38,8 @@ app.add_typer(mapping_app, name="mapping")
 app.add_typer(review_app, name="review")
 app.add_typer(run_app, name="run")
 app.add_typer(job_app, name="job")
+eval_app = typer.Typer(help="Measure the agent against the reference suite.", no_args_is_help=True)
+app.add_typer(eval_app, name="eval")
 
 ConfigOption = Annotated[Path, typer.Option(help="Path to dma.yaml.")]
 
@@ -481,7 +483,7 @@ def _echo_design(state: DesignState, migration_id: str, config: Path) -> None:
     generation = record.generation
     revises = f"; revises v{record.revises:03d}" if record.revises else ""
     typer.echo(
-        f"design v{record.design_version:03d} ({generation.source}, objective "
+        f"design v{record.design_version:03d} ({generation.source or generation.stage}, objective "
         f"v{record.objective_ref:03d}, {_plural(generation.repairs, 'repair')}{revises})"
     )
     for attempt in generation.attempts[:-1]:
@@ -887,3 +889,46 @@ def run_list(
 
 def _plural(count: int, singular: str, plural: str | None = None) -> str:
     return f"{count} {singular if count == 1 else (plural or singular + 's')}"
+
+
+@eval_app.command("run")
+def eval_run(
+    profile: Annotated[
+        str, typer.Option(help="Benchmark profile: fixture (committed), or sample (data dir).")
+    ] = "fixture",
+    suite: Annotated[
+        Path | None, typer.Option(help="The frozen reference suite (default: eval_suite).")
+    ] = None,
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Score the agent and the name baseline against the frozen reference suite: fixed-target
+    mapping accuracy, golden-record cells, injected-fault recall, drift verdicts, and error
+    recall and flag precision (simulated review, assisted mode). LLM stages follow the
+    configured cache mode. Writes counts and metadata to the results folder and the failing
+    examples to the data directory."""
+    from dma.evaluation.harness import EvaluationError, default_inputs, run_evaluation
+
+    with _service(config) as service:
+        suite = suite or service.settings.config.eval_suite
+        if suite is None:
+            typer.echo("error: no suite: pass --suite or set eval_suite in dma.yaml", err=True)
+            raise typer.Exit(1)
+        try:
+            inputs = default_inputs(
+                suite.resolve(),
+                profile,
+                service.settings.config.data_dir,
+                results_dir=service.settings.config.eval_results,
+            )
+            written = run_evaluation(service, inputs)
+        except EvaluationError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(1) from None
+        typer.echo(written.markdown.read_text(encoding="utf-8").rstrip())
+        if written.results.kind != "canonical":
+            typer.echo(
+                f"\nnot a benchmark result ({written.results.provenance} LLM outputs"
+                + (", custom inputs" if written.results.freeze_sha256 is None else "")
+                + "): written apart from the committed results"
+            )
+        typer.echo(f"\nresults: {written.json}\nfailing examples: {written.detail}")

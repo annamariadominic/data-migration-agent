@@ -30,9 +30,10 @@ class DesignAttempt(StrictModel):
 
 
 class DesignGeneration(StrictModel):
-    """How a design version was produced: the L2 calls behind it, in order."""
+    """How a design version was produced: the L2 calls behind it, in order. A `reference`
+    design was given, not designed (fixed-target evaluation): its one attempt made no call."""
 
-    stage: Literal["L2"] = "L2"
+    stage: Literal["L2", "reference"] = "L2"
     prompt: str  # name/vN
     batch_id: str
     profile_id: str

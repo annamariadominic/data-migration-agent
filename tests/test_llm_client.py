@@ -597,3 +597,46 @@ def test_parallel_fallback_calls_replay_the_same_forms_in_input_order(tmp_path, 
     first = replayed()
     assert first == replayed()
     assert [o for _, o, _ in first] == [{"name": c.upper()} for c in countries]
+
+
+class _ProviderLike(ScriptedTransport):
+    """Stands in for an SDK transport: same `origin` attribute, no network."""
+
+    origin = "provider"
+
+
+@pytest.mark.unit
+def test_every_answer_records_whether_a_provider_or_a_script_produced_it(
+    tmp_path, workspace, prompts
+):
+    client, _ = make_client(tmp_path, workspace, prompts)
+    scripted_live, scripted_replay = call(client), call(client)
+    assert (scripted_live.record["origin"], scripted_replay.record["origin"]) == (
+        "scripted",
+        "scripted",
+    )
+
+    provider = _ProviderLike([{"city": "Rome"}])
+    client = LLMClient(
+        make_config(tmp_path, cache_mode="prefer_cache"),
+        workspace=workspace,
+        migration_id=MIGRATION,
+        transports={"anthropic": provider, "openai": provider},
+        prompts=prompts,
+    )
+    live = call(client, variables={"country": "Italy"})
+    replayed = call(client, variables={"country": "Italy"})
+    assert (live.source, live.record["origin"]) == ("live", "provider")
+    assert (replayed.source, replayed.record["origin"]) == ("replayed", "provider")
+
+
+@pytest.mark.unit
+def test_a_cache_entry_written_before_origins_were_kept_replays_as_unrecorded(
+    tmp_path, workspace, prompts
+):
+    client, _ = make_client(tmp_path, workspace, prompts)
+    first = call(client)
+    entry = workspace.llm_cache.read(first.cache_key)
+    del entry["origin"]
+    workspace.llm_cache.write(first.cache_key, entry)
+    assert call(client).record["origin"] == "unrecorded"
