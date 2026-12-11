@@ -9,48 +9,78 @@ roadmap items that address them are plan tickets T27 to T52.
   embedded strings (Yelp's `attributes.BusinessParking`, a Python-literal dict held as a
   string) are not contract paths. A new, renamed or retyped key inside such a string reaches
   no drift report. It shows up only at run time, as `transform_failed` quarantine or as
-  `_unknown_keys` diagnostics.
+  `_unknown_keys` diagnostics. Schema drift at contract paths is detected and reported, and
+  the affected tables are blocked; nothing is remapped (see Drift).
 - **The Python reader suits files up to a few GB.** Landing reads JSON Lines in Python, one
   process; a Spark-native reader is deferred (P2, T52). The source contract is inferred from
   the full batch, which also has to fit the local Spark session.
 - **JSON Lines only.** `json_array` and `json_document` record formats are P0-full (T29).
 - **Runtime gaps the labels deliberately do not follow** (ADR-0021): G1, a quarantined parent
   row does not quarantine its foreign-key children; G2, child rows of a discarded duplicate
-  occurrence are not discarded with it. Golden-record cells measure both as failures.
+  occurrence are not discarded with it. Golden records score both as misses. On the fixture,
+  G1 does more than that: the planted null `business_id` (L000028) is quarantined from
+  `business`, but its category rows fail `business_category`'s key check, so the reference
+  pipeline does not publish `business_category` or `business_by_category` there.
+- **Record dispositions are not referential integrity.** The ledger proves every record was
+  loaded, quarantined, deduplicated or excluded; it does not prove a loaded child has a loaded
+  parent (G1), nor that a loaded value is semantically right. Golden records and the gold
+  check measure correctness on small samples only.
 
 ## Confidence and review
 
-- **The evidence score is a heuristic, not a probability.** Its weights and thresholds are
-  starting priors (ADR-0018), never calibrated against labelled outcomes. Calibration analysis
-  is P2 (T52). The UI and the evaluation say so.
+- **The evidence score is a heuristic, not a calibrated probability.** Its weights and
+  thresholds are starting priors (ADR-0018), never calibrated against labelled outcomes.
+  Calibration analysis is P2 (T52). The UI and the evaluation say so.
 - **Review is approve or reject only.** Editing a mapping's source or transform, with its
-  evidence re-run, is P0-full (T27). A rejected column stays null.
-- **The demo approves for the reviewer.** `demo.sh` approves every mapping validity allows,
-  so it can run unattended. In a real migration a person does that on the Mappings & Review
-  page.
+  evidence re-run, is P0-full (T27). A rejected column stays null: the demo's spec loads
+  nulls in every column whose mapping was blocked and rejected.
+- **The demo approves automatically; that is not human review.** `demo.sh` approves every
+  mapping validity allows as proposed and rejects every blocked one, recorded as
+  `demo-auto-approval`, so it can run unattended. `./demo.sh --stop-at-review` stops before
+  that step so a person can review on the Mappings & Review page instead.
+- **The demo overrides one anticipated design-check failure only:** a primary-key uniqueness
+  check on an entity that deduplicates on that key (the source plants duplicate keys). Any
+  other failed check stops it. Overriding is still a decision a person should take.
 - **Design revision is manual.** A failed data check offers re-run, abandon or override; the
   bounded automatic revision is P0-full (T28).
 
 ## Drift
 
-- **Drift is reported, never remapped.** Rename candidates are listed, and the affected tables
-  are blocked. Remapping after approval is P1 (T35).
+- **Drift is reported, never remapped.** Rename candidates are listed, the affected tables are
+  blocked, and a batch whose change reaches the root table is refused. Remapping after
+  approval is P1 (T35). The demo shows whichever of these its drift batch gives: by default
+  the added-field batch (compatible, same code reused); pass a renamed or retyped batch with
+  `--drift` to show a partial publication or a refusal.
 
 ## Evaluation
 
 - **Small samples.** 20 reference mappings, 10 golden records on the Yelp sample and 8 on the
   fixture, 4 fault categories with 5 records each, 3 drift scenarios: results are counts,
   never percentages, and one run does not show variance (T32 measures it over live runs).
-- **Golden records, faults and drift measure the pipeline, not L4.** They run the benchmark's
-  executable spec (reference chains and declared rules). Fixed-target accuracy and the
-  simulated review measure L4 and L5.
+- **Four experiments, measuring different things.** Structural fixed-target accuracy (paths
+  and operator names, not parameters) measures L4's proposals. The agent spec executed under
+  automated approval measures L4's output on golden records. The reference pipeline's golden
+  records, gold tables, faults and drift measure the generated pipeline on the benchmark's own
+  chains. None of them is end-to-end design generation: the evaluation freezes the reference
+  design in L2's place.
+- **Fixed-target mode shows L4 a capped profile slice with no design hints.** The reference
+  design carries no source hints, and L4 sees at most 40 profile paths, hinted ones first,
+  then the rest in order. On the Yelp sample the 38 `attributes.*` paths fill the cap, so L4
+  is never shown name, city, state, postal code, coordinates, stars, review count or
+  is_open, and marks those columns unsupported. The fixed-target note names every such
+  label; read its count as a measurement of that setup, not of L4 on an L2 design (whose
+  hints put the paths in the slice).
 - **Fixed-target mode uses an objective written for the evaluation**, with no critical field,
   so mandatory review condition 2 never fires there; error recall and flag precision would
   differ under a confirmed objective with critical fields.
 - **Simulated review.** Error recall and flag precision take the labels as the reviewer
   (oracle review), in assisted mode only. No timed human sessions were run.
-- **One baseline.** Name similarity with type compatibility, threshold fixed at 0.5. The
+- **One baseline.** Name similarity with type compatibility, threshold fixed at 0.5; it sees
+  root paths and an exploded entity's element, fewer candidates than L4. The
   flatten-and-explode design baseline is P0-full (T33).
+- **The fixture is not the Yelp sample.** Two drift scenarios do not apply to it as written
+  (its contract already types `review_count` as string and already holds `loyalty_tier`), so
+  its drift counts are lower for reasons of the fixture, not the agent.
 - **One dataset.** Yelp business records only; Open Food Facts and a held-out USGS run are P1
   (T36, T41).
 
