@@ -442,7 +442,7 @@ def _evaluate(
     clean, gold_rows = _observed(service, report, None, work / "reference", rows_timeout)
     golden_ids = {r.occurrence: clean_ids[r.occurrence.position] for r in golden.records}
     scored = score_golden(golden, suite.design.design, golden_ids, clean)
-    note = "reference spec through the generated pipeline; G1 and G2 runtime gaps apply"
+    note = "reference spec through the generated pipeline"
     run.add("golden.cells", "Golden-record cells, reference pipeline", scored.cells, note=note)
     run.add(
         "golden.rows",
