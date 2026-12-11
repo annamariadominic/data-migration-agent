@@ -20,7 +20,7 @@ results = service.evaluation_results()
 if not results:
     st.info(
         "No evaluation results yet. Run `dma eval run --profile fixture` (or `--profile sample` "
-        "with the Yelp sample in the data directory)."
+        "with the frozen sample in the data directory)."
     )
     st.stop()
 

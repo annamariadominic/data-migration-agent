@@ -183,6 +183,8 @@ class Config(_Strict):
     workspace: Path
     data_dir: Path
     dev_spec: Path = Path("examples/specs/business_dev.json")
+    eval_suite: Path | None = None
+    """The frozen reference suite `dma eval run` scores against."""
     eval_results: Path = Path("eval/results")
     """Count-only evaluation results, committed; failing examples go to the data dir."""
     table_format: TableFormat = "delta"
@@ -226,6 +228,7 @@ def load_config(path: Path | str = "dma.yaml", env_file: Path | str | None = ".e
             "data_dir": base / config.data_dir,
             "dev_spec": base / config.dev_spec,
             "eval_results": base / config.eval_results,
+            "eval_suite": base / config.eval_suite if config.eval_suite else None,
         }
     )
     return Settings(

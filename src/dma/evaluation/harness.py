@@ -92,7 +92,7 @@ class EvaluationInputs:
         return self.suite_dir.resolve().parents[1]
 
 
-FIXTURE = Path("examples") / "fixtures" / "yelp_like_50.jsonl"
+FIXTURES = Path("examples") / "fixtures"
 FIXTURE_GOLDEN = Path("eval") / "fixtures" / "golden_records.yaml"
 
 
@@ -106,7 +106,7 @@ def default_inputs(
     results_dir: Path,
 ) -> EvaluationInputs:
     """The inputs for a profile once the suite verifies against its freeze record. `fixture`:
-    the committed fixture and its golden records. Any other profile: the frozen sample and
+    the committed golden records and the fixture they name. Any other profile: the frozen sample and
     the golden records in the data directory, both checked against the freeze."""
     repo = suite_dir.resolve().parents[1]
     freeze = suite_dir / FREEZE_FILE
@@ -114,8 +114,8 @@ def default_inputs(
     try:
         if profile == "fixture":
             verify_freeze(repo, freeze, also_required=also)
-            source = source or repo / FIXTURE
             golden = golden or repo / FIXTURE_GOLDEN
+            source = source or repo / FIXTURES / load_golden(golden).source_file
         else:
             record = verify_freeze(
                 repo,

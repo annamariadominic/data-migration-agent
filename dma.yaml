@@ -4,6 +4,7 @@
 workspace: workspace          # gitignored; migrations, runs and the LLM cache
 data_dir: data                # datasets, samples, Yelp cassettes and golden records; never committed
 dev_spec: examples/specs/business_dev.json  # hand-written development spec (Runs & Report page)
+eval_suite: eval/yelp          # the frozen reference suite (dma eval run)
 eval_results: eval/results    # count-only evaluation results (committed); failing examples go to data_dir
 
 table_format: delta           # delta | parquet (fallback if Delta blocks progress)

@@ -896,7 +896,9 @@ def eval_run(
     profile: Annotated[
         str, typer.Option(help="Benchmark profile: fixture (committed), or sample (data dir).")
     ] = "fixture",
-    suite: Annotated[Path, typer.Option(help="The frozen reference suite.")] = Path("eval/yelp"),
+    suite: Annotated[
+        Path | None, typer.Option(help="The frozen reference suite (default: eval_suite).")
+    ] = None,
     config: ConfigOption = Path("dma.yaml"),
 ) -> None:
     """Score the agent and the name baseline against the frozen reference suite: fixed-target
@@ -907,10 +909,13 @@ def eval_run(
     from dma.evaluation.harness import EvaluationError, default_inputs, run_evaluation
 
     with _service(config) as service:
-        base = config.resolve().parent
+        suite = suite or service.settings.config.eval_suite
+        if suite is None:
+            typer.echo("error: no suite: pass --suite or set eval_suite in dma.yaml", err=True)
+            raise typer.Exit(1)
         try:
             inputs = default_inputs(
-                suite if suite.is_absolute() else base / suite,
+                suite.resolve(),
                 profile,
                 service.settings.config.data_dir,
                 results_dir=service.settings.config.eval_results,

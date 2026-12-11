@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m dma.evaluation.faults")
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--suite", type=Path, default=Path("eval/yelp"))
+    parser.add_argument("--suite", type=Path, required=True, help="the reference suite")
     args = parser.parse_args(argv)
     lines = args.input.read_text(encoding="utf-8").splitlines()
     result = inject_faults(lines, load_suite(args.suite).faults)
