@@ -3,6 +3,7 @@
 import streamlit as st
 
 from dma.service import ServiceError, SpecNotReady
+from dma.service.models import TableReport
 from dma.ui.common import get_service, pick_migration, spec_label
 
 service = get_service()
@@ -99,6 +100,13 @@ def _count(value: int | None) -> str:
     return "" if value is None else f"{value:,}"
 
 
+def _with_parent(t: TableReport) -> str:
+    """Rows quarantined or deduplicated because their owning parent row was (ADR-0022)."""
+    if t.parent_quarantined is None and t.parent_deduplicated is None:
+        return ""
+    return f"{t.parent_quarantined or 0:,} quarantined, {t.parent_deduplicated or 0:,} deduplicated"
+
+
 st.table(
     [
         {
@@ -110,6 +118,7 @@ st.table(
             "transform failed": _count(t.transform_failed),
             "quarantined": _count(t.quarantined),
             "deduplicated": _count(t.deduplicated),
+            "with parent": _with_parent(t),
             "filtered": _count(t.filtered),
         }
         for name, t in report.tables.items()

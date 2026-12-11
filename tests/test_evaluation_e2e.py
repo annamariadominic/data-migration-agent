@@ -137,41 +137,32 @@ def test_an_evaluation_scores_the_fixture_then_replays_through_the_cli(config_pa
     assert _counts(first, "review.flag_precision") == (1, 20)
 
     # reference pipeline. The fixture's planted null business_id (L000028) is quarantined from
-    # business by the frozen not_null rule, but by G1 its two category rows are not, and they
-    # fail business_category's key check: business_category fails, business_by_category is
-    # blocked. 5 of 7 tables published, and that is reported, not hidden.
-    assert _counts(first, "reference.tables") == (5, 7)
-    assert [f.split(" ")[0] for f in detail["reference.tables"]] == [
-        "business_category",
-        "business_by_category",
-    ]
+    # business by the frozen not_null rule, and its two category rows with it (ADR-0022), so
+    # business_category passes its key check: all 7 tables publish.
+    assert _counts(first, "reference.tables") == (7, 7)
+    assert "reference.tables" not in detail
     # golden records: 113 scored cells, 25 + 25 + 25 + 22 for the four loaded businesses with
     # their categories (19 business cells, 3 per category row), 8 for the bad literal, 2 for
     # the truncated line, 3 + 3 for the two deduplicated occurrences (a dropped row is scored
-    # on its disposition alone). Every business cell is right; all 32 business_category cells
-    # miss, since the table was not published.
-    assert _counts(first, "golden.cells") == (81, 113)
-    assert all("business_category" in f and "got no row" in f for f in detail["golden.cells"])
-    assert _counts(first, "golden.rows") == (8, 8)  # one business row per record, all expected
-    # gold: the three business tables match their definitions recomputed from silver (avg at
-    # Spark's scale); business_by_category was not published
-    assert _counts(first, "gold.tables") == (3, 4)
-    assert detail["gold.tables"] == ["business_by_category: not published"]
+    # on its disposition alone). G1: L000031's categories are quarantined with their business
+    # row; G2: L000039's are deduplicated with theirs, Sandwiches included. Every cell is right.
+    assert _counts(first, "golden.cells") == (113, 113)
+    assert _counts(first, "golden.rows") == (22, 22)
+    # gold: every table matches its definition recomputed from silver (avg at Spark's scale)
+    assert _counts(first, "gold.tables") == (4, 4)
 
     # agent spec, automated approval, executed: 16 mappings run (20 less the 4 the fixture
     # cannot fill) and every table publishes. Misses: city wrong on the 4 loaded businesses,
-    # parking (garage, not lot) on the 3 whose lot and garage differ, G1 on L000031's two
-    # categories (loaded, not quarantined), G2 on L000039 (Sandwiches kept): 10 of 113.
+    # parking (garage, not lot) on the 3 whose lot and garage differ: 7 of 113. G1 and G2
+    # rows are right.
     assert _counts(first, "agent_spec.mappings") == (16, 20)
     assert _counts(first, "agent_spec.tables") == (7, 7)
-    assert _counts(first, "golden_agent.cells") == (103, 113)
+    assert _counts(first, "golden_agent.cells") == (106, 113)
     agent_misses = detail["golden_agent.cells"]
     assert sum(" city:" in f for f in agent_misses) == 4
     assert sum(" business_parking_lot:" in f for f in agent_misses) == 3
-    assert sum("L000031 business_category" in f for f in agent_misses) == 2
-    assert sum("L000039 business_category row 2" in f for f in agent_misses) == 1
-    assert _counts(first, "golden_agent.rows") == (21, 22)
-    assert detail["golden_agent.rows"] == ["L000039 business_category row 1: not expected (loaded)"]
+    assert not any("business_category" in f for f in agent_misses)
+    assert _counts(first, "golden_agent.rows") == (22, 22)
 
     # injected faults: 5 records each, every one caught
     for category in ("out_of_range", "null_required", "duplicate_key", "unparseable"):
@@ -179,9 +170,10 @@ def test_an_evaluation_scores_the_fixture_then_replays_through_the_cli(config_pa
     assert _counts(first, "faults.all") == (20, 20)
     # of the 30 records no fault touched (50 lines less 15 changed in place and the 5
     # originals of the copies), one changed: f-002 quarantined L000020, the kept occurrence of
-    # fx_biz_0004, so its exact duplicate L000050 is no longer deduplicated against it
+    # fx_biz_0004, so its exact duplicate L000050 is no longer deduplicated against it, and
+    # its categories, which follow its business row, load too
     assert _counts(first, "faults.unaffected") == (29, 30)
-    assert detail["faults.unaffected"] == ["L000050: rows changed in business"]
+    assert detail["faults.unaffected"] == ["L000050: rows changed in business, business_category"]
 
     # drift: verdicts 2 of 3. d-003 stringifies review_count, which the fixture's contract
     # already types as string (one planted "1,204"): no type change, so not the incompatible

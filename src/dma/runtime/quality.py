@@ -11,8 +11,11 @@ Generated `silver.py` describes each entity with literal rules and step columns,
 3. mappings as step columns; a failed step is `transform_failed:<mapping_id>:<op>`
 4. row rules, each compiled to an expression that is always true or false
 5. severity split: a quarantine- or fail-severity failure (or a failed step) quarantines the
-   row with every rule it failed; warn failures are counted and the row stays
-6. dedup on the surviving rows, `first_by_src_ordinal`
+   row with every rule it failed; warn failures are counted and the row stays. An exploded
+   row whose owning parent row in the same record is quarantined is quarantined with it,
+   `parent_quarantined:<parent>` (ADR-0022)
+6. dedup on the surviving rows, `first_by_src_ordinal`; an exploded row whose owning parent
+   row in the same record was deduplicated is discarded with it (ADR-0022)
 7. table rules, with a non-null, unique primary key as a fail-severity post-condition
 8. counts and the ledger: one row per (run, ingest id, table), expecting 1 row for a root
    entity and the array's length for an exploded one
@@ -23,7 +26,7 @@ data; only a broken plan or Spark itself raises.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from pyspark.sql import Column, DataFrame, Window
@@ -34,6 +37,7 @@ METADATA = ("_ingest_id", "_src_ordinal", "_batch_id", "_run_id")
 SRC_POS = "_src_pos"  # an exploded row's position in its array
 UNKNOWN_KEYS = "_unknown_keys"  # `<mapping_id>:<key>` for keys parse_embedded did not read
 PRIMARY_KEY_RULE = "primary_key_unique"
+PARENT_QUARANTINED = "parent_quarantined"  # parent_quarantined:<owning parent>
 SEVERITIES = ("warn", "quarantine", "fail")
 LEDGER_COLUMNS = (
     "run_id",
@@ -154,6 +158,10 @@ class EntityPlan:
     dedup_keys: tuple[str, ...] | None
     row_source: ExplodeSource | None = None  # None: one row per record
     diagnostics: tuple[Diagnostic, ...] = ()
+    owners: tuple[str, ...] = ()
+    """The root entities whose row in a record decides this entity's rows from it: for an
+    exploded entity, the roots its foreign keys reach (through other exploded entities).
+    Empty for a root entity (ADR-0022)."""
 
     @property
     def metadata(self) -> tuple[str, ...]:
@@ -181,11 +189,18 @@ class EntityResult:
 # --- the build -------------------------------------------------------------------------------
 
 
-def build_entity(plan: EntityPlan, parsed: DataFrame) -> EntityResult:
-    """Run the silver order for one root entity over the parsed bronze rows."""
+def build_entity(
+    plan: EntityPlan, parsed: DataFrame, owners: Mapping[str, DataFrame] | None = None
+) -> EntityResult:
+    """Run the silver order for one entity over the parsed bronze rows. `owners` holds the
+    disposition ledger of each of the plan's owning parents, built first (ADR-0022)."""
     for rule in (*plan.row_rules, *plan.table_rules):
         if rule.severity not in SEVERITIES:
             raise ValueError(f"rule {rule.rule_id} has unknown severity {rule.severity!r}")
+    owners = owners or {}
+    missing = [o for o in plan.owners if o not in owners]
+    if missing:
+        raise ValueError(f"{plan.name} needs the dispositions of: {', '.join(missing)}")
     names = [c.name for c in plan.columns]
     meta = plan.metadata
 
@@ -193,6 +208,8 @@ def build_entity(plan: EntityPlan, parsed: DataFrame) -> EntityResult:
     gate = parsed.where(F.col("_parse_error").isNotNull())
     records, expected, base = _row_source(plan, parsed.where(F.col("_parse_error").isNull()))
     rows = plan.steps(records)
+    if plan.owners:
+        rows = rows.join(_parent_dispositions(plan.owners, owners), "_ingest_id", "left")
 
     # 3. mappings: typed columns, with every failed step named
     checks = [(c.reason, f"{c.reason}: {c.column} did not convert", c.failed) for c in plan.checks]
@@ -212,6 +229,7 @@ def build_entity(plan: EntityPlan, parsed: DataFrame) -> EntityResult:
         (F.col("_rs_failed") if plan.row_source is not None else F.lit(False)).alias("_no_row"),
         step_failures[0].alias("_step_rule_ids"),
         step_failures[1].alias("_step_reasons"),
+        *_parent_columns(plan),
     )
 
     # 4-5. row rules and the severity split; a record with no array to explode has no row to judge
@@ -223,9 +241,12 @@ def build_entity(plan: EntityPlan, parsed: DataFrame) -> EntityResult:
         [(F.lit(r.rule_id), broken(r)) for r in blocking],
         [(F.lit(r.reason), broken(r)) for r in blocking],
     )
+    # the cascade comes last: a row keeps its own reasons, in order, before its parent's
     judged = (
-        typed.withColumn("_rule_ids", F.concat("_step_rule_ids", rule_failures[0]))
-        .withColumn("_reasons", F.concat("_step_reasons", rule_failures[1]))
+        typed.withColumn(
+            "_rule_ids", F.concat("_step_rule_ids", rule_failures[0], "_parent_rule_ids")
+        )
+        .withColumn("_reasons", F.concat("_step_reasons", rule_failures[1], "_parent_reasons"))
         .withColumn("_quarantined", F.size("_rule_ids") > 0)
     )
     for rule in plan.row_rules:
@@ -234,13 +255,15 @@ def build_entity(plan: EntityPlan, parsed: DataFrame) -> EntityResult:
 
     rule_counts = _row_rule_counts(judged, plan)
     quarantine = _quarantine(judged.where("_quarantined"), gate, plan)
-    survivors = judged.where(~F.col("_quarantined")).select(*names, *meta)
+    survivors = judged.where(~F.col("_quarantined")).select(*names, *meta, "_discarded")
 
-    # 6. dedup on survivors
-    losers = survivors.limit(0).select("_ingest_id")
+    # 6. dedup on survivors; a row its parent's discarded occurrence owns goes with it
     if plan.dedup_keys is not None:
         order = ["_src_ordinal", *([SRC_POS] if plan.row_source is not None else [])]
         survivors, losers = _dedup(survivors, plan.dedup_keys, order)
+    else:
+        losers = survivors.where("_discarded").select("_ingest_id")
+        survivors = survivors.where(~F.col("_discarded")).drop("_discarded")
     survivors = survivors.cache()
 
     # 7. table rules, the primary key's uniqueness first
@@ -279,6 +302,11 @@ def build_entity(plan: EntityPlan, parsed: DataFrame) -> EntityResult:
     }
     if plan.diagnostics:
         counts["unknown_keys"] = judged.where(F.size(UNKNOWN_KEYS) > 0).count()
+    if plan.owners:
+        counts["parent_quarantined"] = judged.where(F.size("_parent_rule_ids") > 0).count()
+        counts["parent_deduplicated"] = judged.where(
+            ~F.col("_quarantined") & F.col("_discarded")
+        ).count()
     ledger = _ledger(plan.name, parsed, expected, survivors, quarantine, losers)
     silver = survivors.select(
         *names, *meta, *(["_merged_ingest_ids"] if plan.dedup_keys is not None else [])
@@ -381,6 +409,58 @@ def _row_source(
     return rows, base.select("_ingest_id", "_expected"), base
 
 
+def _parent_dispositions(names: Sequence[str], ledgers: Mapping[str, DataFrame]) -> DataFrame:
+    """Per record, the owning parents whose row in it was quarantined (sorted) and whether
+    any was deduplicated. A root parent has exactly one row per record, so its ledger row's
+    outcome is that row's disposition, whatever its key holds."""
+    parts = [
+        ledgers[name]
+        .where(F.col("target_table") == name)
+        .select(
+            F.col("ingest_id").alias("_ingest_id"),
+            F.when(F.col("outcome") == "all_quarantined", F.lit(name)).alias("_q"),
+            (F.col("outcome") == "all_deduplicated").alias("_d"),
+        )
+        for name in names
+    ]
+    union = parts[0]
+    for part in parts[1:]:
+        union = union.unionByName(part)
+    return union.groupBy("_ingest_id").agg(
+        F.array_sort(F.collect_list("_q")).alias("_parents_quarantined"),
+        F.max("_d").alias("_parent_deduplicated"),
+    )
+
+
+def _parent_columns(plan: EntityPlan) -> list[Column]:
+    """The cascade's rule ids and reasons (empty arrays when nothing cascades) and whether the
+    row is discarded with its parent's duplicate occurrence."""
+    empty = F.array().cast("array<string>")
+    if not plan.owners:
+        return [
+            empty.alias("_parent_rule_ids"),
+            empty.alias("_parent_reasons"),
+            F.lit(False).alias("_discarded"),
+        ]
+    quarantined = F.coalesce(F.col("_parents_quarantined"), empty)
+    return [
+        F.transform(quarantined, lambda p: F.concat(F.lit(f"{PARENT_QUARANTINED}:"), p)).alias(
+            "_parent_rule_ids"
+        ),
+        F.transform(
+            quarantined,
+            lambda p: F.concat(
+                F.lit(f"{PARENT_QUARANTINED}:"),
+                p,
+                F.lit(": its "),
+                p,
+                F.lit(" row in this record is quarantined"),
+            ),
+        ).alias("_parent_reasons"),
+        F.coalesce(F.col("_parent_deduplicated"), F.lit(False)).alias("_discarded"),
+    ]
+
+
 def _prefixed(mapping_id: str) -> Callable[[Column], Column]:
     return lambda key: F.concat(F.lit(f"{mapping_id}:"), key)
 
@@ -452,9 +532,10 @@ def _dedup(
     df: DataFrame, keys: Sequence[str], order: Sequence[str] = ("_src_ordinal",)
 ) -> tuple[DataFrame, DataFrame]:
     """Keep the first row per key by `order` (`_src_ordinal`, then `_src_pos` for exploded
-    rows); the survivor lists the others in
-    `_merged_ingest_ids`. Rows with a null key part are never merged. Returns the survivors
-    and the losers' ingest ids."""
+    rows); the survivor lists the others in `_merged_ingest_ids`. Rows with a null key part
+    are never merged. A `_discarded` row (its parent's occurrence was discarded) joins its
+    key's group but never survives it: a group of only such rows keeps none. Returns the
+    survivors and the losers' ingest ids."""
     complete = F.lit(True)
     for key in keys:
         complete = complete & F.col(key).isNotNull()
@@ -463,15 +544,16 @@ def _dedup(
     # (with its position too: an exploded record's elements are rows of one ingest id)
     alone = F.when(~complete, F.struct(*["_ingest_id", *order]))
     group = Window.partitionBy(*[F.col(k) for k in keys], alone.alias("_alone"))
-    ranked = df.withColumn("_rank", F.row_number().over(group.orderBy(*order))).withColumn(
-        "_group_ids", F.array_sort(F.collect_list("_ingest_id").over(group))
-    )
+    ranked = df.withColumn(
+        "_rank", F.row_number().over(group.orderBy("_discarded", *order))
+    ).withColumn("_group_ids", F.array_sort(F.collect_list("_ingest_id").over(group)))
+    kept = (F.col("_rank") == 1) & ~F.col("_discarded")
     survivors = (
-        ranked.where(F.col("_rank") == 1)
+        ranked.where(kept)
         .withColumn("_merged_ingest_ids", F.array_remove("_group_ids", F.col("_ingest_id")))
-        .drop("_rank", "_group_ids")
+        .drop("_rank", "_group_ids", "_discarded")
     )
-    losers = ranked.where(F.col("_rank") > 1).select("_ingest_id")
+    losers = ranked.where(~kept).select("_ingest_id")
     return survivors, losers
 
 

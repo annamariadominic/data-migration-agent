@@ -1,14 +1,14 @@
 {
-  "cache_mode": "prefer_cache",
+  "cache_mode": "replay_only",
   "code_hashes": {
-    "agent": "07dba892d9e4b3dc",
-    "faults": "1901bcd0f608107e",
-    "reference": "1901bcd0f608107e"
+    "agent": "322fd2257e8c0435",
+    "faults": "5b8568b1dae9bcb5",
+    "reference": "5b8568b1dae9bcb5"
   },
-  "commit": "3a9565dcb185bb40659885eb75ee074192f14035",
-  "detail": "20261211T145454Z-ab8b89fc-sample.detail.json",
+  "commit": "6f75218850cf6c9eea92cf414aec7095eeecc894",
+  "detail": "20261211T194451Z-6bac1fe7-sample.detail.json",
   "dirty": false,
-  "finished_at": "2026-12-11T15:07:45.081316Z",
+  "finished_at": "2026-12-11T19:57:14.695532Z",
   "freeze_sha256": "3469e589851b6919800b28a12cc4f8babf9092dd06203782529bbdbe8b3ee637",
   "golden_file": "golden_records.yaml",
   "golden_sha256": "36abc5a8269bff47ddcef97fc763e70a7119c93fd7271a06fe95ecb6a1a266ea",
@@ -122,7 +122,7 @@
       "calls": {},
       "denominator": 359,
       "id": "golden.cells",
-      "note": "reference spec through the generated pipeline; G1 and G2 runtime gaps apply",
+      "note": "reference spec through the generated pipeline",
       "numerator": 359,
       "reason": "",
       "status": "measured",
@@ -132,7 +132,7 @@
       "calls": {},
       "denominator": 67,
       "id": "golden.rows",
-      "note": "reference spec through the generated pipeline; G1 and G2 runtime gaps apply",
+      "note": "reference spec through the generated pipeline",
       "numerator": 67,
       "reason": "",
       "status": "measured",
@@ -172,8 +172,8 @@
       "calls": {},
       "denominator": 7,
       "id": "faults.tables",
-      "note": "run partially_published",
-      "numerator": 5,
+      "note": "run published",
+      "numerator": 7,
       "reason": "",
       "status": "measured",
       "title": "Tables the faults run published"
@@ -232,7 +232,7 @@
       "calls": {},
       "denominator": 1980,
       "id": "faults.unaffected",
-      "note": "unintended effects of the faults on other records, in business; not compared, published by one run only: business_category",
+      "note": "unintended effects of the faults on other records, in business, business_category",
       "numerator": 1980,
       "reason": "",
       "status": "measured",
@@ -263,7 +263,7 @@
   "provenance": "provider",
   "review_mode": "assisted",
   "review_policy": "automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted",
-  "run_id": "20261211T145454Z-ab8b89fc",
+  "run_id": "20261211T194451Z-6bac1fe7",
   "runtime": {
     "delta-spark": "4.0.1",
     "dma": "0.1.0",
@@ -275,11 +275,11 @@
   "source_file": "yelp_academic_dataset_business.sample2000.seed42.jsonl",
   "source_sha256": "c3dbbc2a7c0e66ad8349e5a748b12b0f39f01395c863d77414366cedf3b70468",
   "specs": {
-    "agent_approved": "56c4b41c2125e2ae092136756d4d64ca09ea5c93e751826ddafc375ea69e9373",
-    "agent_draft": "675dd00d3cbb5f4735c8afb5cb0754b829186a5ef7337336c390cb7bfe81efc3",
-    "reference": "9df00fa6a0cd9575c3a5fb3286f74e46b143f17e6598c6effbb84039149eef32"
+    "agent_approved": "75b2ed1548faa91c7ba656467631747a9f6033bfcd53af02bc2817e1cb9535be",
+    "agent_draft": "75894cc93ae8d489cff558574e856f45bee556830c26ea687b7251c0e80bfeff",
+    "reference": "44c6ebff2eb71b24ed2153ffcb43f739d1b366a85d17a5d2bdc57cdd9913a403"
   },
-  "started_at": "2026-12-11T14:54:54.582822Z",
+  "started_at": "2026-12-11T19:44:51.291701Z",
   "suite": "eval/yelp",
   "table_format": "delta",
   "version": 2

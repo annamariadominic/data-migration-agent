@@ -1,14 +1,14 @@
 {
-  "cache_mode": "prefer_cache",
+  "cache_mode": "replay_only",
   "code_hashes": {
-    "agent": "9c47b901311ef123",
-    "faults": "8371d2059cfe0bb0",
-    "reference": "8371d2059cfe0bb0"
+    "agent": "c2184ec20d9fe567",
+    "faults": "56aa629357395b08",
+    "reference": "56aa629357395b08"
   },
-  "commit": "3a9565dcb185bb40659885eb75ee074192f14035",
-  "detail": "20261211T145436Z-0c0ae4c1-fixture.detail.json",
+  "commit": "6f75218850cf6c9eea92cf414aec7095eeecc894",
+  "detail": "20261211T194451Z-01ba1e15-fixture.detail.json",
   "dirty": false,
-  "finished_at": "2026-12-11T15:06:13.301488Z",
+  "finished_at": "2026-12-11T19:56:15.656596Z",
   "freeze_sha256": "3469e589851b6919800b28a12cc4f8babf9092dd06203782529bbdbe8b3ee637",
   "golden_file": "golden_records.yaml",
   "golden_sha256": "533b5490f764272cc5ac9221c7fc2302baf9950851b800c7eeae24909787c7e1",
@@ -91,7 +91,7 @@
       "denominator": 113,
       "id": "golden_agent.cells",
       "note": "run published",
-      "numerator": 106,
+      "numerator": 109,
       "reason": "",
       "status": "measured",
       "title": "Golden-record cells, agent spec (automated approval)"
@@ -103,7 +103,7 @@
       "denominator": 22,
       "id": "golden_agent.rows",
       "note": "run published",
-      "numerator": 21,
+      "numerator": 22,
       "reason": "",
       "status": "measured",
       "title": "Golden-record rows accounted for, agent spec (automated approval)"
@@ -112,8 +112,8 @@
       "calls": {},
       "denominator": 7,
       "id": "reference.tables",
-      "note": "run partially_published; a table it did not publish leaves its rows unscored as misses",
-      "numerator": 5,
+      "note": "run published; a table it did not publish leaves its rows unscored as misses",
+      "numerator": 7,
       "reason": "",
       "status": "measured",
       "title": "Tables the reference pipeline published"
@@ -122,18 +122,18 @@
       "calls": {},
       "denominator": 113,
       "id": "golden.cells",
-      "note": "reference spec through the generated pipeline; G1 and G2 runtime gaps apply",
-      "numerator": 81,
+      "note": "reference spec through the generated pipeline",
+      "numerator": 113,
       "reason": "",
       "status": "measured",
       "title": "Golden-record cells, reference pipeline"
     },
     {
       "calls": {},
-      "denominator": 8,
+      "denominator": 22,
       "id": "golden.rows",
-      "note": "reference spec through the generated pipeline; G1 and G2 runtime gaps apply",
-      "numerator": 8,
+      "note": "reference spec through the generated pipeline",
+      "numerator": 22,
       "reason": "",
       "status": "measured",
       "title": "Golden-record rows accounted for, reference pipeline"
@@ -143,7 +143,7 @@
       "denominator": 4,
       "id": "gold.tables",
       "note": "recomputed in Python from the run's own silver; joins are not recomputed",
-      "numerator": 3,
+      "numerator": 4,
       "reason": "",
       "status": "measured",
       "title": "Gold tables matching their definition, reference pipeline"
@@ -172,8 +172,8 @@
       "calls": {},
       "denominator": 7,
       "id": "faults.tables",
-      "note": "run partially_published",
-      "numerator": 5,
+      "note": "run published",
+      "numerator": 7,
       "reason": "",
       "status": "measured",
       "title": "Tables the faults run published"
@@ -232,7 +232,7 @@
       "calls": {},
       "denominator": 30,
       "id": "faults.unaffected",
-      "note": "unintended effects of the faults on other records, in business",
+      "note": "unintended effects of the faults on other records, in business, business_category",
       "numerator": 29,
       "reason": "",
       "status": "measured",
@@ -263,7 +263,7 @@
   "provenance": "provider",
   "review_mode": "assisted",
   "review_policy": "automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted",
-  "run_id": "20261211T145436Z-0c0ae4c1",
+  "run_id": "20261211T194451Z-01ba1e15",
   "runtime": {
     "delta-spark": "4.0.1",
     "dma": "0.1.0",
@@ -275,11 +275,11 @@
   "source_file": "yelp_like_50.jsonl",
   "source_sha256": "a02752f63f13e7332ad79729ab48cd4756634c6529dec20d74820b921ebe46b5",
   "specs": {
-    "agent_approved": "f7084a1f2dedb5f5056b98ca957b64b523b18cdf4ea03c0c727cb8a4220df06e",
-    "agent_draft": "e50c42520f27c9df6ab75112f30edc0221fa2bb0b85412379f107449531330c9",
-    "reference": "450304faa1a4c50def8ef2ad4ce2a961cfbbfd0900c8a2fa25c25f2e3a540dd7"
+    "agent_approved": "8704b74c688c27dbdd4c1eee5ebd7fa11d0e9951515b6b57f97a215e4827c10e",
+    "agent_draft": "4a67e298d344fd3c78e3f78eb3fe4754de312e62a13bd81b39f8e58190ec4a1f",
+    "reference": "e5dd152171ff0d2c349b8de690fe076ed0c0e17d1deaea890fc0b3436cb61521"
   },
-  "started_at": "2026-12-11T14:54:36.325181Z",
+  "started_at": "2026-12-11T19:44:51.308631Z",
   "suite": "eval/yelp",
   "table_format": "delta",
   "version": 2

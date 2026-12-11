@@ -118,6 +118,9 @@ class TableReport(_Model):
     transform_failed: int | None = None
     quarantined: int | None = None
     deduplicated: int | None = None
+    # of those, rows that followed their owning parent row (ADR-0022); exploded entities only
+    parent_quarantined: int | None = None
+    parent_deduplicated: int | None = None
     filtered: int | None = None  # gold: source rows left after its filters
     loaded: int | None = None
     rules: tuple[RuleResult, ...] = ()

@@ -15,16 +15,14 @@ roadmap items that address them are plan tickets T27 to T52.
   process; a Spark-native reader is deferred (P2, T52). The source contract is inferred from
   the full batch, which also has to fit the local Spark session.
 - **JSON Lines only.** `json_array` and `json_document` record formats are P0-full (T29).
-- **Runtime gaps the labels deliberately do not follow** (ADR-0021): G1, a quarantined parent
-  row does not quarantine its foreign-key children; G2, child rows of a discarded duplicate
-  occurrence are not discarded with it. Golden records score both as misses. On the fixture,
-  G1 does more than that: the planted null `business_id` (L000028) is quarantined from
-  `business`, but its category rows fail `business_category`'s key check, so the reference
-  pipeline does not publish `business_category` or `business_by_category` there.
 - **Record dispositions are not referential integrity.** The ledger proves every record was
-  loaded, quarantined, deduplicated or excluded; it does not prove a loaded child has a loaded
-  parent (G1), nor that a loaded value is semantically right. Golden records and the gold
-  check measure correctness on small samples only.
+  loaded, quarantined, deduplicated or excluded. An exploded row follows its owning parent row
+  in the same record (ADR-0022), but foreign keys are not enforced beyond that. A root entity
+  with a foreign key to another root (for example `review` → `user`) keeps its own disposition,
+  and so does a row under an exploded parent whose own row was quarantined or deduplicated. A
+  loaded row there may reference a parent that did not load. The ledger also does not prove
+  that a loaded value is semantically right. Golden records and the gold check measure
+  correctness on small samples only.
 
 ## Confidence and review
 
