@@ -28,7 +28,7 @@ cassettes:
 
 ## During the session
 
-Run `./demo.sh` (under 5 minutes on the fixture; talk through the steps as they print), then
+Run `./demo.sh` (about 5 minutes on the fixture, untimed on the Yelp sample; talk through the steps as they print), then
 `uv run dma ui --config <data_dir>/demo/dma.yaml` and walk the pages in order.
 
 | Step | Page | Show | Say |
