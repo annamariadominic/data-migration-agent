@@ -38,7 +38,7 @@ from dma.spec.models import (
 )
 from dma.spec.operators import REGISTRY, OperatorCall, ParseEmbedded
 from dma.spec.paths import EXPLODED, SpecPath
-from dma.spec.rules import RANGE_BOUNDS, ROW_RULES, TABLE_RULES, build_order, parents
+from dma.spec.rules import RANGE_BOUNDS, ROW_RULES, TABLE_RULES, build_order, owners, parents
 
 DRIFT_PARSE_SCHEMA = "parse_schema.json"  # a drift run's parse schema (ADR-0019)
 CODE_HASH_EXCLUDES = frozenset({"config.yaml", DRIFT_PARSE_SCHEMA})
@@ -152,6 +152,7 @@ class EntityPlan:
     dedup_keys: tuple[str, ...] | None
     parents: tuple[str, ...]
     explode: ExplodePlan | None = None
+    owners: tuple[str, ...] = ()  # the roots whose row disposition its rows follow
 
     @property
     def checks(self) -> tuple[FailureCheck, ...]:
@@ -267,6 +268,7 @@ def _entity_plan(spec: MigrationSpec, entity: Entity) -> EntityPlan:
         dedup,
         parents(entity),
         _explode_plan(entity),
+        owners(entity, spec.design.entities),
     )
 
 

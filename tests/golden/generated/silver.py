@@ -4,7 +4,9 @@ Each entity's plan holds its mappings as step columns (`_<mapping_id>_s<N>`), it
 literal expressions and its keys; `dma_runtime.quality.build_entity` runs the fixed order:
 parse gate, row source, mappings, row rules, severity split, dedup, table rules, counts and
 ledger. A step fails when its input is not null, its output is null and its operator is not
-intentionally null-producing.
+intentionally null-producing. An exploded entity's `owners` are the root entities whose row in
+a record decides its rows from that record: they are quarantined or discarded with it
+(ADR-0022).
 """
 
 from __future__ import annotations
@@ -16,6 +18,9 @@ from dma_runtime import ops, quality
 
 ORDER = ("business",)  # parents first
 PARENTS = {
+    "business": (),
+}
+OWNERS = {  # the root entities whose dispositions each entity's rows follow (ADR-0022)
     "business": (),
 }
 

@@ -103,6 +103,7 @@ def _run(
     parsed = silver.parse(written, parse_schema)
     published: dict[str, DataFrame] = {}
     ledgers: list[DataFrame] = []
+    ledger_of: dict[str, DataFrame] = {}
     results: list[quality.EntityResult | aggregate.GoldResult] = []
     try:
         for name in silver.ORDER:
@@ -114,7 +115,9 @@ def _run(
                 blocked(name, "silver", f"{', '.join(missing)} did not publish")
                 continue
             try:
-                result = quality.build_entity(silver.PLANS[name](), parsed)
+                # a parent's ledger is each record's disposition, for the rows it owns
+                owners = {owner: ledger_of[owner] for owner in silver.OWNERS[name]}
+                result = quality.build_entity(silver.PLANS[name](), parsed, owners)
                 results.append(result)
                 quarantine, q_summary = write(name, "quarantine", result.quarantine)
                 # written before the ledger check so invariant 3 counts the tables as written
@@ -127,6 +130,7 @@ def _run(
                     quarantine_rows=q_summary["row_count"],
                 )
                 ledgers.append(result.ledger)
+                ledger_of[name] = result.ledger
                 entry = {
                     "layer": "silver",
                     **result.counts,

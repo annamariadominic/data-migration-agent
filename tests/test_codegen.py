@@ -300,3 +300,56 @@ def test_an_explode_pre_transform_is_checked_unless_its_null_is_intended():
     assert "transform_failed:row_source:parse_embedded" in checked
     assert "input=embedded.without_null_literal(" in checked and "import embedded" in checked
     assert "transform_failed:row_source" not in _orders(field)
+
+
+def _entity(name, explode=None, refs=()):
+    from dma.spec.models import Entity
+
+    return Entity.model_validate(
+        {
+            "name": name,
+            "row_source": {"kind": "explode", "path": explode} if explode else {"kind": "root"},
+            "primary_key": ["id"],
+            "foreign_keys": [
+                {
+                    "name": f"fk_{name}_{r}",
+                    "columns": ["id"],
+                    "ref_entity": r,
+                    "ref_columns": ["id"],
+                }
+                for r in refs
+            ],
+            "columns": [{"name": "id", "type": "string", "nullable": False}],
+        }
+    )
+
+
+def test_an_exploded_entity_is_owned_by_the_roots_its_foreign_keys_reach():
+    from dma.spec.rules import owners
+
+    entities = [
+        _entity("shop"),
+        _entity("user", refs=("shop",)),  # root to root: never owned
+        _entity("item", "items[]", ("shop",)),
+        _entity("item_note", "notes[]", ("item",)),  # through an exploded parent
+        _entity("review", "reviews[]", ("user", "shop")),  # two owning roots
+        _entity("tag", "tags[]", ("item_note", "user")),  # multilevel and a root at once
+    ]
+    got = {e.name: owners(e, entities) for e in entities}
+    assert got == {
+        "shop": (),
+        "user": (),
+        "item": ("shop",),
+        "item_note": ("shop",),
+        "review": ("shop", "user"),
+        "tag": ("shop", "user"),
+    }
+
+
+def test_the_generated_plan_names_its_owning_parents():
+    silver = generate_package(
+        MigrationSpec.model_validate(json.loads(ORDERS_SPEC.read_text())), SCHEMA
+    )["silver.py"].decode()
+    flat = " ".join(silver.split())
+    assert 'owners=("order",),' in flat
+    assert flat.count("owners=") == 1  # the root entity has none

@@ -12,7 +12,7 @@ import math
 import re
 from collections.abc import Sequence
 
-from dma.spec.models import Entity, MigrationSpec, QualityRule
+from dma.spec.models import Entity, MigrationSpec, QualityRule, RootRowSource
 from dma.spec.operators import _NUMERIC, compile_pattern
 
 ROW_RULES = frozenset({"not_null", "range", "accepted_values", "regex"})
@@ -151,6 +151,29 @@ def foreign_key_findings(entities: Sequence[Entity]) -> list[str]:
 
 def parents(entity: Entity) -> tuple[str, ...]:
     return tuple(sorted({fk.ref_entity for fk in entity.foreign_keys}))
+
+
+def owners(entity: Entity, entities: Sequence[Entity]) -> tuple[str, ...]:
+    """The root entities whose row in a record decides an exploded entity's rows from it
+    (ADR-0022): the roots its foreign keys reach, passing through exploded parents. A root
+    entity has none: a root-to-root foreign key never propagates a disposition, nor does an
+    exploded parent's own (its dedup of a shared value, say)."""
+    if isinstance(entity.row_source, RootRowSource):
+        return ()
+    by_name = {e.name: e for e in entities}
+    found: set[str] = set()
+    seen: set[str] = set()
+    waiting = list(parents(entity))
+    while waiting:
+        name = waiting.pop()
+        if name in seen or name not in by_name:
+            continue
+        seen.add(name)
+        if isinstance(by_name[name].row_source, RootRowSource):
+            found.add(name)
+        else:
+            waiting.extend(parents(by_name[name]))
+    return tuple(sorted(found))
 
 
 def build_order(entities: Sequence[Entity]) -> list[str] | None:
