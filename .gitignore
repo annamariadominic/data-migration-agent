@@ -19,3 +19,6 @@ data/
 # Streamlit agent skills (environment-specific symlinks from `streamlit skills`)
 .agents/skills/developing-with-streamlit
 .claude/skills/developing-with-streamlit
+
+# evaluation publication lock (dma eval run)
+.publish.lock
