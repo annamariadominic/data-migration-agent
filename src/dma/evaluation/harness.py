@@ -650,12 +650,21 @@ def _agent_spec(
     scored = score_golden(golden, suite.design.design, ids, observed)
     unpublished = _table_problems(report)
     note = f"run {report.status}" + (f" ({'; '.join(unpublished)})" if unpublished else "")
+    # the denominator is the tables the agent's spec generated: name the intended gold it did
+    # not, so publication is never read as full coverage of the design
+    rejected = sorted(r.table.name for r in approved.design.rejected_gold if r.table is not None)
+    omitted = (
+        f"; of the design's gold, not generated: {', '.join(rejected)} (they read columns no "
+        "runnable mapping fills)"
+        if rejected
+        else ""
+    )
     run.add(
         "agent_spec.tables",
         "Tables the agent spec's run published",
         _publication(report),
         calls=calls,
-        note=note,
+        note=note + omitted,
     )
     run.add("golden_agent.cells", title, scored.cells, calls=calls, note=note)
     run.add("golden_agent.rows", rows_title, scored.rows, calls=calls, note=note)
