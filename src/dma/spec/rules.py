@@ -122,8 +122,9 @@ def _regex_findings(params: dict, column_type: str) -> list[str]:
 
 
 def foreign_key_findings(entities: Sequence[Entity]) -> list[str]:
-    """Each foreign key must name a known entity and existing columns on both sides, and
-    entities may not depend on each other in a cycle."""
+    """Each foreign key must name a known entity and existing columns on both sides, entities
+    may not depend on each other in a cycle, and an exploded entity's foreign keys must lead
+    to exactly one root entity, its owner (ADR-0022)."""
     by_name = {e.name: e for e in entities}
     findings = []
     for entity in entities:
@@ -146,6 +147,13 @@ def foreign_key_findings(entities: Sequence[Entity]) -> list[str]:
                     findings.append(f"{where}: {fk.ref_entity}.{column} does not exist")
     if not findings and build_order(entities) is None:
         findings.append("entities' foreign keys form a cycle")
+    if not findings:
+        for entity in entities:
+            if isinstance(entity.row_source, RootRowSource):
+                continue
+            roots = _reachable_roots(entity, entities)
+            if len(roots) != 1:
+                findings.append(_ownership_finding(entity, roots))
     return findings
 
 
@@ -153,13 +161,29 @@ def parents(entity: Entity) -> tuple[str, ...]:
     return tuple(sorted({fk.ref_entity for fk in entity.foreign_keys}))
 
 
-def owners(entity: Entity, entities: Sequence[Entity]) -> tuple[str, ...]:
-    """The root entities whose row in a record decides an exploded entity's rows from it
-    (ADR-0022): the roots its foreign keys reach, passing through exploded parents. A root
-    entity has none: a root-to-root foreign key never propagates a disposition, nor does an
-    exploded parent's own (its dedup of a shared value, say)."""
+def owner(entity: Entity, entities: Sequence[Entity]) -> str | None:
+    """The root entity whose row in a record decides an exploded entity's rows from it
+    (ADR-0022), or None for a root entity.
+
+    Nested explodes are refused, so an exploded row belongs to one record, and every root
+    entity has one row per record. A design must give an exploded entity a foreign key to the
+    entity it belongs to (`design_checks`), so when its foreign keys lead to exactly one root,
+    directly or through exploded entities, that root is its owner. Foreign keys that lead to
+    two roots do not say which one the record is an occurrence of: an order's items that also
+    reference its customer belong to the order, and the customer's dedup only says the
+    customer repeats. Such a design is refused (`foreign_key_findings`); this raises.
+
+    A root-to-root foreign key is never followed, and an exploded parent's own disposition
+    (its dedup of a shared value, say) never propagates: only the owner's does."""
     if isinstance(entity.row_source, RootRowSource):
-        return ()
+        return None
+    roots = _reachable_roots(entity, entities)
+    if len(roots) != 1:
+        raise ValueError(_ownership_finding(entity, roots))
+    return roots[0]
+
+
+def _reachable_roots(entity: Entity, entities: Sequence[Entity]) -> tuple[str, ...]:
     by_name = {e.name: e for e in entities}
     found: set[str] = set()
     seen: set[str] = set()
@@ -170,10 +194,24 @@ def owners(entity: Entity, entities: Sequence[Entity]) -> tuple[str, ...]:
             continue
         seen.add(name)
         if isinstance(by_name[name].row_source, RootRowSource):
-            found.add(name)
+            found.add(name)  # a root's own foreign keys are not followed
         else:
             waiting.extend(parents(by_name[name]))
     return tuple(sorted(found))
+
+
+def _ownership_finding(entity: Entity, roots: Sequence[str]) -> str:
+    reached = (
+        f"more than one root entity ({', '.join(roots)}), so the record occurrence it belongs "
+        "to is ambiguous"
+        if roots
+        else "no root entity, so no record occurrence owns it"
+    )
+    return (
+        f"entity {entity.name}: its foreign keys reach {reached}; an exploded entity's foreign "
+        "keys must lead to exactly one root entity, directly or through exploded entities "
+        "(ADR-0022)"
+    )
 
 
 def build_order(entities: Sequence[Entity]) -> list[str] | None:
