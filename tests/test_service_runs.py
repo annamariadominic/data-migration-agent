@@ -214,4 +214,9 @@ def test_a_report_from_before_the_dedup_log_still_loads_and_a_new_one_reads_it()
         }
     )
     assert new.dedup_log is not None
+    assert (new.parent_deduplicated, new.dedup_log.path, new.dedup_log.row_count) == (
+        2,
+        "staging/dedup_log/item",
+        3,
+    )
     assert new.dedup_log.reasons == {"duplicate": 1, "parent_deduplicated:order": 2}
