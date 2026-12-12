@@ -442,7 +442,7 @@ def _evaluate(
     clean, gold_rows = _observed(service, report, None, work / "reference", rows_timeout)
     golden_ids = {r.occurrence: clean_ids[r.occurrence.position] for r in golden.records}
     scored = score_golden(golden, suite.design.design, golden_ids, clean)
-    note = "reference spec through the generated pipeline; G1 and G2 runtime gaps apply"
+    note = "reference spec through the generated pipeline"
     run.add("golden.cells", "Golden-record cells, reference pipeline", scored.cells, note=note)
     run.add(
         "golden.rows",
@@ -650,12 +650,16 @@ def _agent_spec(
     scored = score_golden(golden, suite.design.design, ids, observed)
     unpublished = _table_problems(report)
     note = f"run {report.status}" + (f" ({'; '.join(unpublished)})" if unpublished else "")
+    # the denominator is the tables the agent's spec generated: name the intended gold it did
+    # not, so publication is never read as full coverage of the design
+    rejected = sorted(r.name for r in approved.design.rejected_gold)
+    omitted = f"; of the design's gold, not generated: {', '.join(rejected)}" if rejected else ""
     run.add(
         "agent_spec.tables",
         "Tables the agent spec's run published",
         _publication(report),
         calls=calls,
-        note=note,
+        note=note + omitted,
     )
     run.add("golden_agent.cells", title, scored.cells, calls=calls, note=note)
     run.add("golden_agent.rows", rows_title, scored.rows, calls=calls, note=note)

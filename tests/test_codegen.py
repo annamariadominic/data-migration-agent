@@ -300,3 +300,82 @@ def test_an_explode_pre_transform_is_checked_unless_its_null_is_intended():
     assert "transform_failed:row_source:parse_embedded" in checked
     assert "input=embedded.without_null_literal(" in checked and "import embedded" in checked
     assert "transform_failed:row_source" not in _orders(field)
+
+
+def _entity(name, explode=None, refs=()):
+    from dma.spec.models import Entity
+
+    return Entity.model_validate(
+        {
+            "name": name,
+            "row_source": {"kind": "explode", "path": explode} if explode else {"kind": "root"},
+            "primary_key": ["id"],
+            "foreign_keys": [
+                {
+                    "name": f"fk_{name}_{r}",
+                    "columns": ["id"],
+                    "ref_entity": r,
+                    "ref_columns": ["id"],
+                }
+                for r in refs
+            ],
+            "columns": [{"name": "id", "type": "string", "nullable": False}],
+        }
+    )
+
+
+def test_an_exploded_entity_is_owned_by_the_one_root_its_foreign_keys_reach():
+    from dma.spec.rules import foreign_key_findings, owner
+
+    entities = [
+        _entity("customer"),
+        _entity("order", refs=("customer",)),  # root to root: never owned, never propagates
+        _entity("item", "items[]", ("order",)),
+        _entity("item_note", "notes[]", ("item",)),  # through an exploded parent
+        _entity("tag", "tags[]", ("item_note", "item", "order")),  # one root, many paths
+    ]
+    assert foreign_key_findings(entities) == []
+    got = {e.name: owner(e, entities) for e in entities}
+    assert got == {
+        "customer": None,
+        "order": None,
+        "item": "order",
+        "item_note": "order",
+        "tag": "order",
+    }
+
+
+def test_an_exploded_entity_reaching_two_roots_is_refused_not_guessed():
+    """A foreign key is not ownership: an order's items that also reference the order's
+    customer must not follow the customer's dedup, which only says the customer repeats."""
+    from dma.spec.rules import foreign_key_findings, owner
+
+    entities = [
+        _entity("customer"),
+        _entity("order"),
+        _entity("item", "items[]", ("order", "customer")),
+        _entity("note", "notes[]", ("item",)),  # inherits the ambiguity
+    ]
+    findings = foreign_key_findings(entities)
+    assert findings == [
+        "entity item: its foreign keys reach more than one root entity (customer, order), "
+        "so the record occurrence it belongs to is ambiguous; an exploded entity's foreign "
+        "keys must lead to exactly one root entity, directly or through exploded entities "
+        "(ADR-0022)",
+        "entity note: its foreign keys reach more than one root entity (customer, order), "
+        "so the record occurrence it belongs to is ambiguous; an exploded entity's foreign "
+        "keys must lead to exactly one root entity, directly or through exploded entities "
+        "(ADR-0022)",
+    ]
+    for ambiguous in entities[2:]:
+        with pytest.raises(ValueError, match="more than one root entity"):
+            owner(ambiguous, entities)
+
+
+def test_the_generated_plan_names_its_owning_parents():
+    silver = generate_package(
+        MigrationSpec.model_validate(json.loads(ORDERS_SPEC.read_text())), SCHEMA
+    )["silver.py"].decode()
+    flat = " ".join(silver.split())
+    assert 'owner="order",' in flat
+    assert flat.count("owner=") == 1  # the root entity has none

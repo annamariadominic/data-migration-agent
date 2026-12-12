@@ -525,3 +525,159 @@ def test_python_literal_attributes_run_standalone_from_another_folder(tmp_path, 
     assert code == 0, stderr
     for name in ("bronze", "business", "business_category"):
         assert report["tables"][name]["content_hash"] == first.tables[name].content_hash
+
+
+# --- parent-disposition propagation (#45 G1, #46 G2) -------------------------------------------
+
+CATEGORIES_SPEC = REPO / "examples" / "specs" / "business_categories_dev.json"
+
+
+def test_gold_counts_no_category_whose_business_occurrence_was_not_loaded(tmp_path, spark):
+    from collections import Counter
+
+    from dma.service import open_service
+
+    service = open_service(_config(tmp_path / "svc", dev_spec=CATEGORIES_SPEC), env_file=None)
+    migration, _, run = _run(service, FIXTURE)
+    assert run.status == "published", run.error
+    report = service.get_report(migration.migration_id, run.run_id)
+    assert report is not None
+    business, category = report.tables["business"], report.tables["business_category"]
+
+    loaded = {r["_ingest_id"] for r in _rows(spark, business.path)}
+    rows = _rows(spark, category.path)
+    # every loaded category row belongs to a loaded business occurrence
+    assert {r["_ingest_id"] for r in rows} <= loaded
+    # G2: the duplicate fx_biz_0007 occurrence's Sandwiches, which the kept one lacks, is gone
+    assert {r["category"] for r in rows if r["business_id"] == "fx_biz_0007"} == {"Coffee & Tea"}
+    # G1: the out-of-range business is quarantined, and its categories are quarantined with it
+    raw_of = {r["_ingest_id"]: r["_raw"] for r in _rows(spark, report.tables["bronze"].path)}
+    assert category.quarantine is not None
+    cascaded = [
+        r
+        for r in _rows(spark, category.quarantine.path)
+        if "fx_biz_stars_high" in (raw_of[r["_ingest_id"]] or "")
+    ]
+    assert cascaded and all(r["_rule_ids"] == ["parent_quarantined:business"] for r in cascaded)
+    assert category.parent_quarantined and category.parent_deduplicated
+
+    # G2's audit trail: each discarded category row of the duplicate occurrence is logged with
+    # its position and the business occurrence kept instead, apart from ordinary duplicates
+    (kept,) = [r for r in _rows(spark, business.path) if r["business_id"] == "fx_biz_0007"]
+    (repeat,) = kept["_merged_ingest_ids"]
+    assert category.dedup_log is not None
+    logged = [r for r in _rows(spark, category.dedup_log.path) if r["_ingest_id"] == repeat]
+    assert {r["category"] for r in logged} >= {"Sandwiches"}
+    for r in logged:
+        assert r["_disposition"] == "parent_deduplicated:business"
+        assert r["_retained_ingest_id"] == kept["_ingest_id"]
+        assert r["_src_pos"] is not None
+    assert category.dedup_log.reasons.get("parent_deduplicated:business") == len(
+        [r for r in _rows(spark, category.dedup_log.path) if r["_disposition"] != "duplicate"]
+    )
+    assert category.dedup_log.row_count == category.deduplicated
+    # the business duplicates themselves are ordinary ones, kept against their first occurrence
+    assert business.dedup_log is not None
+    assert set(business.dedup_log.reasons) == {"duplicate"}
+    business_log = {r["_ingest_id"]: r for r in _rows(spark, business.dedup_log.path)}
+    assert business_log[repeat]["_retained_ingest_id"] == kept["_ingest_id"]
+
+    # gold counts exactly the loaded rows: nothing a parent's disposition removed
+    gold = {
+        r["category"]: r["businesses"]
+        for r in _rows(spark, report.tables["business_by_category"].path)
+    }
+    assert gold == dict(Counter(r["category"] for r in rows))
+
+
+def _orders_with_customers(tmp_path: Path, item_refs_customer: bool) -> Path:
+    """The nested orders spec with a `customer` root entity, keyed on the order's source
+    system, which every record repeats: most records' customer rows are duplicates. `order`
+    references it root to root; with `item_refs_customer`, so does `order_item`."""
+    spec = json.loads(ORDERS_SPEC.read_text())
+    entities = spec["design"]["entities"]
+    entities.append(
+        {
+            "name": "customer",
+            "description": "One row per source system.",
+            "row_source": {"kind": "root"},
+            "grain": "one row per source system",
+            "primary_key": ["customer_id"],
+            "dedup": {"keep": "first_by_src_ordinal", "keys": None},
+            "foreign_keys": [],
+            "columns": [{"name": "customer_id", "type": "string", "nullable": False}],
+        }
+    )
+    by_name = {e["name"]: e for e in entities}
+    by_name["order"]["foreign_keys"] = [
+        {
+            "name": "fk_order_customer",
+            "columns": ["source_system"],
+            "ref_entity": "customer",
+            "ref_columns": ["customer_id"],
+        }
+    ]
+    m006 = next(m for m in spec["mappings"] if m["mapping_id"] == "m-006")
+    spec["mappings"].append({**m006, "mapping_id": "m-013", "target": "customer.customer_id"})
+    if item_refs_customer:
+        by_name["order_item"]["columns"].append({"name": "customer_id", "type": "string"})
+        by_name["order_item"]["foreign_keys"].append(
+            {
+                "name": "fk_item_customer",
+                "columns": ["customer_id"],
+                "ref_entity": "customer",
+                "ref_columns": ["customer_id"],
+            }
+        )
+        spec["mappings"].append({**m006, "mapping_id": "m-014", "target": "order_item.customer_id"})
+    path = tmp_path / f"orders_customers_{item_refs_customer}.json"
+    path.write_text(json.dumps(spec))
+    return path
+
+
+def test_a_new_orders_items_never_follow_a_deduplicated_customer_it_references(tmp_path, spark):
+    """A foreign key is not ownership (ADR-0022): `order` references `customer` root to
+    root, so a repeat customer changes no order and no order item."""
+    from dma.service import open_service
+
+    def items(spec: Path, where: Path):
+        service = open_service(_config(where, dev_spec=spec), env_file=None)
+        migration, _, run = _run(service, ORDERS)
+        assert run.status == "published", run.error
+        report = service.get_report(migration.migration_id, run.run_id)
+        assert report is not None
+        return report, sorted(
+            (r["order_id"], r["sku"], r["_src_pos"])
+            for r in _rows(spark, report.tables["order_item"].path)
+        )
+
+    _, alone = items(ORDERS_SPEC, tmp_path / "alone")
+    report, with_customers = items(_orders_with_customers(tmp_path, False), tmp_path / "with")
+
+    customer = report.tables["customer"]
+    assert customer.status == "published" and customer.deduplicated == 18  # 20 records, 2 systems
+    assert report.tables["order"].deduplicated == 0
+    assert with_customers == alone and alone
+    item = report.tables["order_item"]
+    assert item.dedup_log is not None and "parent_deduplicated:order" not in item.dedup_log.reasons
+
+
+def test_an_exploded_entity_whose_foreign_keys_reach_two_roots_is_refused(tmp_path):
+    """Before ADR-0022 was narrowed, `order_item` would have followed both `order` and
+    `customer`, and a repeat customer discarded a new order's items. Now readiness refuses
+    the spec instead of guessing which root the record is an occurrence of."""
+    from dma.service import SpecNotReady, open_service
+
+    spec = _orders_with_customers(tmp_path, True)
+    service = open_service(_config(tmp_path / "svc", dev_spec=spec), env_file=None)
+    migration, batch = service.start_migration("e2e", paths=[ORDERS])
+    assert batch is not None
+    service.use_dev_spec(migration.migration_id, batch.batch_id)
+    with pytest.raises(SpecNotReady) as refused:
+        service.run_pipeline(migration.migration_id, batch.batch_id)
+    assert any(
+        f.startswith(
+            "entity order_item: its foreign keys reach more than one root entity (customer, order)"
+        )
+        for f in refused.value.findings
+    )

@@ -191,3 +191,32 @@ def test_a_report_from_before_issue_9_keeps_its_failure_text():
 
     old = TableReport.model_validate({"layer": "silver", "status": "failed", "error": "boom"})
     assert old.reason == "boom"
+
+
+def test_a_report_from_before_the_dedup_log_still_loads_and_a_new_one_reads_it():
+    from dma.service import TableReport
+
+    old = TableReport.model_validate(
+        {"layer": "silver", "status": "published", "quarantined": 2, "deduplicated": 1}
+    )
+    assert (old.dedup_log, old.parent_quarantined, old.parent_deduplicated) == (None, None, None)
+    new = TableReport.model_validate(
+        {
+            "layer": "silver",
+            "status": "published",
+            "deduplicated": 3,
+            "parent_deduplicated": 2,
+            "dedup_log": {
+                "path": "staging/dedup_log/item",
+                "row_count": 3,
+                "reasons": {"duplicate": 1, "parent_deduplicated:order": 2},
+            },
+        }
+    )
+    assert new.dedup_log is not None
+    assert (new.parent_deduplicated, new.dedup_log.path, new.dedup_log.row_count) == (
+        2,
+        "staging/dedup_log/item",
+        3,
+    )
+    assert new.dedup_log.reasons == {"duplicate": 1, "parent_deduplicated:order": 2}

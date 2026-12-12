@@ -100,6 +100,16 @@ class QuarantineReport(_Model):
     reasons: dict[str, int] = {}  # rows per rule id; a row failing two rules counts twice
 
 
+class DedupLogReport(_Model):
+    """Every row dedup discarded (ADR-0022). Reports written before it have none."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    path: str | None = None
+    row_count: int = 0
+    reasons: dict[str, int] = {}  # rows per disposition: duplicate, parent_deduplicated:<owner>
+
+
 class TableReport(_Model):
     """One table of a run, as the generated package's `report.json` describes it."""
 
@@ -118,10 +128,15 @@ class TableReport(_Model):
     transform_failed: int | None = None
     quarantined: int | None = None
     deduplicated: int | None = None
+    # of those, rows that followed their owner's row (ADR-0022); owned entities only.
+    # parent_quarantined is part of quarantined, parent_deduplicated part of deduplicated
+    parent_quarantined: int | None = None
+    parent_deduplicated: int | None = None
     filtered: int | None = None  # gold: source rows left after its filters
     loaded: int | None = None
     rules: tuple[RuleResult, ...] = ()
     quarantine: QuarantineReport | None = None
+    dedup_log: DedupLogReport | None = None
 
 
 class LedgerReport(_Model):

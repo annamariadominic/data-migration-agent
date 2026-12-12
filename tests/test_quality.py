@@ -280,6 +280,14 @@ def test_the_ledger_check_finds_unclosed_counts_and_unreconciled_totals(spark):
         f"ledger invariant 3: the ledger counts {quarantined} quarantined rows for business, "
         f"but its quarantine table has {quarantined - 1}",
     ]
+    deduplicated = result.dedup_log.count()
+    assert deduplicated == result.counts["deduplicated"] > 0
+    assert quality.check_ledger(
+        result.ledger, parsed, "business", loaded, quarantined, deduplicated - 1
+    ) == [
+        f"ledger invariant 3: the ledger counts {deduplicated} deduplicated rows for business, "
+        f"but its dedup log table has {deduplicated - 1}",
+    ]
 
 
 # --- exploded entities --------------------------------------------------------------------------
@@ -297,7 +305,8 @@ def _parsed_orders(spark, records):
     schema = "_raw string, _parse_error string, _ingest_id string, _src_ordinal bigint, "
     schema += "_batch_id string, _run_id string"
     bronze = spark.createDataFrame(rows, schema)
-    parsed_schema = "id string, items array<struct<sku:string,qty:string>>, tags string"
+    parsed_schema = "id string, items array<struct<sku:string,qty:string>>, tags string, "
+    parsed_schema += "region string, total string, labels array<string>"
     return bronze.withColumn(
         "_parsed",
         F.when(F.col("_parse_error").isNull(), F.from_json("_raw", parsed_schema)),
@@ -459,3 +468,388 @@ def test_release_unpersists_what_the_build_cached(spark):
     result.release()
 
     assert not any(df.is_cached for df in result.cached)
+
+
+# --- parent-disposition propagation (#45 G1, #46 G2, ADR-0022) -------------------------------
+#
+# `order` is a root entity (one row per record); `order_item` and `order_label` explode arrays
+# of the same record and are owned by `order`: `order_label` through `order_item`.
+
+
+def _order_plan(keys=("id",)):
+    """The owner: deduplicated on `keys`, each not null; a `total` that is not a number fails
+    its cast step and quarantines the record's order row."""
+    from pyspark.sql import functions as F
+
+    def steps(df):
+        return (
+            df.withColumn("_m-101_s0", F.col("_parsed")["id"])
+            .withColumn("_m-102_s0", F.col("_parsed")["region"])
+            .withColumn("_m-103_s0", F.col("_parsed")["total"])
+            .withColumn("_m-103_s1", ops.cast(F.col("_m-103_s0"), to="bigint"))
+        )
+
+    return quality.EntityPlan(
+        name="order",
+        steps=steps,
+        columns=(
+            quality.OutputColumn("id", "string", F.col("_m-101_s0")),
+            quality.OutputColumn("region", "string", F.col("_m-102_s0")),
+            quality.OutputColumn("total", "bigint", F.col("_m-103_s1")),
+        ),
+        checks=(
+            quality.StepCheck(
+                "transform_failed:m-103:cast",
+                "total",
+                F.col("_m-103_s0").isNotNull() & F.col("_m-103_s1").isNull(),
+            ),
+        ),
+        row_rules=tuple(
+            quality.Rule(f"r-1{n}", "not_null", key, "quarantine", quality.not_null(F.col(key)))
+            for n, key in enumerate(keys)
+        ),
+        table_rules=(),
+        primary_key=keys,
+        dedup_keys=keys,
+    )
+
+
+def _label_plan():
+    """Exploded from `labels`, a sibling array; its foreign key is to `order_item`, an
+    exploded entity, so its owner is `order`. No dedup policy."""
+    from pyspark.sql import functions as F
+
+    def steps(df):
+        return df.withColumn("_m-201_s0", F.col("_parsed")["id"]).withColumn(
+            "_m-202_s0", F.col("_elem")
+        )
+
+    return quality.EntityPlan(
+        name="order_label",
+        steps=steps,
+        columns=(
+            quality.OutputColumn("order_id", "string", F.col("_m-201_s0")),
+            quality.OutputColumn("label", "string", F.col("_m-202_s0")),
+        ),
+        checks=(),
+        row_rules=(),
+        table_rules=(),
+        primary_key=("order_id", "label"),
+        dedup_keys=None,
+        row_source=quality.ExplodeSource(array=F.col("_parsed")["labels"]),
+        owner="order",
+    )
+
+
+OWNED = [
+    {"id": "a", "items": [{"sku": "s1", "qty": "1"}, {"sku": "s2", "qty": "2"}]},
+    {"id": None, "items": [{"sku": "s1", "qty": "1"}, {"sku": None, "qty": "1"}]},  # order bad
+    {"id": "a", "items": [{"sku": "s1", "qty": "5"}, {"sku": "s3", "qty": "1"}]},  # repeat of a
+    "{truncated",
+    {"id": "e", "items": None},
+    {"id": "a", "items": []},  # another repeat of a, with nothing to discard
+]
+
+
+def _owner(order: quality.EntityResult) -> quality.OwnerDispositions:
+    return quality.OwnerDispositions("order", order.ledger, order.silver)
+
+
+def _owned(spark, records=OWNED, order_keys=("id",), **changes):
+    """`order_item` built after its owner `order`, as the generated pipeline orders them."""
+    parsed = _parsed_orders(spark, records)
+    order = quality.build_entity(_order_plan(order_keys), parsed)
+    plan = dataclasses.replace(_item_plan(), owner="order", **changes)
+    return parsed, order, quality.build_entity(plan, parsed, _owner(order))
+
+
+def _closes(result, parsed, table="order_item"):
+    """Every ledger invariant holds against the three tables the build gives."""
+    log = result.dedup_log.count()
+    assert result.counts["deduplicated"] == log
+    counts = (result.silver.count(), result.quarantine.count(), log)
+    assert quality.check_ledger(result.ledger, parsed, table, *counts) == []
+
+
+def _log(result):
+    return sorted(
+        (r["_ingest_id"], r["_src_pos"], r["_disposition"], r["_retained_ingest_id"], r["sku"])
+        for r in result.dedup_log.collect()
+    )
+
+
+def _outcomes(result):
+    return {r["ingest_id"]: r["outcome"] for r in result.ledger.collect()}
+
+
+def test_a_quarantined_owner_row_quarantines_its_records_child_rows(spark):
+    parsed, _, result = _owned(spark)
+
+    quarantine = sorted(
+        (r["_ingest_id"], r["_src_pos"], r["_rule_ids"]) for r in result.quarantine.collect()
+    )
+    assert quarantine == [
+        ("id1", 0, ["parent_quarantined:order"]),
+        # already quarantined for its own reason: one row, its own ids first, the cascade added
+        ("id1", 1, ["r-001", "parent_quarantined:order"]),
+        ("id3", None, ["parse_error"]),  # a parse error stays one row per entity
+    ]
+    reason = next(r["_reason"] for r in result.quarantine.collect() if r["_src_pos"] == 0)
+    assert reason == "parent_quarantined:order: its order row in this record is quarantined"
+    ledger = {r["ingest_id"]: r.asDict() for r in result.ledger.collect()}
+    assert (ledger["id1"]["quarantined_rows"], ledger["id1"]["outcome"]) == (2, "all_quarantined")
+    # the null-keyed owner's children were quarantined, so no null key reaches silver
+    assert result.failures == []
+    # both counted once as quarantined; parent_quarantined is part of that count, not added
+    assert (result.counts["quarantined"], result.counts["parent_quarantined"]) == (3, 2)
+    _closes(result, parsed)
+
+
+def test_child_rows_of_a_discarded_occurrence_are_logged_against_the_kept_one(spark):
+    parsed, _, result = _owned(spark)
+
+    silver = {(r["order_id"], r["sku"]): r for r in result.silver.collect()}
+    # s3 only the repeat has: no key collision, yet it goes with its occurrence
+    assert set(silver) == {("a", "s1"), ("a", "s2")}
+    assert silver[("a", "s1")]["_ingest_id"] == "id0"
+    # the repeat's s1 shares a key with id0's but is not merged into it: it never joined a
+    # key group, so _merged_ingest_ids only ever names ordinary duplicates
+    assert silver[("a", "s1")]["_merged_ingest_ids"] == []
+    # the dedup log names each discarded row, its position, why, and the occurrence kept
+    assert _log(result) == [
+        ("id2", 0, "parent_deduplicated:order", "id0", "s1"),
+        ("id2", 1, "parent_deduplicated:order", "id0", "s3"),
+    ]
+    reasons = {r["_reason"] for r in result.dedup_log.collect()}
+    assert reasons == {
+        "parent_deduplicated:order: its order row in this record is a duplicate of the one "
+        "kept from ingest id id0"
+    }
+    outcomes = _outcomes(result)
+    assert (outcomes["id0"], outcomes["id2"], outcomes["id4"]) == (
+        "all_loaded",
+        "all_deduplicated",
+        "none_expected",
+    )
+    assert outcomes["id5"] == "none_expected"  # an empty array in a discarded occurrence
+    assert (result.counts["deduplicated"], result.counts["parent_deduplicated"]) == (2, 2)
+    _closes(result, parsed)
+
+
+def test_a_child_entity_without_dedup_still_logs_what_follows_its_discarded_owner(spark):
+    parsed, _, result = _owned(spark, dedup_keys=None)
+
+    assert sorted((r["order_id"], r["sku"]) for r in result.silver.collect()) == [
+        ("a", "s1"),
+        ("a", "s2"),
+    ]
+    assert "_merged_ingest_ids" not in result.silver.columns
+    assert result.failures == []  # the repeat's s1 no longer collides with the first
+    assert _log(result) == [
+        ("id2", 0, "parent_deduplicated:order", "id0", "s1"),
+        ("id2", 1, "parent_deduplicated:order", "id0", "s3"),
+    ]
+    assert result.counts["deduplicated"] == result.counts["parent_deduplicated"] == 2
+    _closes(result, parsed)
+
+
+def test_duplicate_elements_of_one_kept_record_are_ordinary_duplicates(spark):
+    records = [{"id": "a", "items": [{"sku": "s1", "qty": "1"}, {"sku": "s1", "qty": "2"}]}]
+    parsed, _, result = _owned(spark, records)
+
+    (row,) = result.silver.collect()
+    assert (row["qty"], row["_merged_ingest_ids"]) == (1, [])
+    assert _log(result) == [("id0", 1, "duplicate", "id0", "s1")]
+    (logged,) = result.dedup_log.collect()
+    assert logged["_reason"] == (
+        "duplicate: its key (order_id, sku) is held by the row kept from ingest id id0"
+    )
+    assert (result.counts["deduplicated"], result.counts["parent_deduplicated"]) == (1, 0)
+    _closes(result, parsed)
+
+
+def test_an_ordinary_duplicate_is_told_apart_from_a_parent_induced_discard(spark):
+    """Keyed on sku alone, a new order's item can duplicate another order's: that is child
+    dedup, and the row kept is that other order's, not this record's owner's."""
+    records = [
+        {"id": "a", "items": [{"sku": "s1", "qty": "1"}]},
+        {"id": "b", "items": [{"sku": "s1", "qty": "2"}]},  # a new order; s1 again
+        {"id": "a", "items": [{"sku": "s1", "qty": "3"}]},  # a repeat of order a
+    ]
+    parsed, _, result = _owned(spark, records, primary_key=("sku",), dedup_keys=("sku",))
+
+    (row,) = result.silver.collect()
+    assert (row["_ingest_id"], row["_merged_ingest_ids"]) == ("id0", ["id1"])
+    assert _log(result) == [
+        ("id1", 0, "duplicate", "id0", "s1"),
+        ("id2", 0, "parent_deduplicated:order", "id0", "s1"),
+    ]
+    assert (result.counts["deduplicated"], result.counts["parent_deduplicated"]) == (2, 1)
+    _closes(result, parsed)
+
+
+def test_a_valid_repeat_of_a_quarantined_first_occurrence_is_kept_with_its_children(spark):
+    records = [
+        {"id": "a", "total": "lots", "items": [{"sku": "s1", "qty": "1"}]},  # total fails
+        {"id": "a", "total": "5", "items": [{"sku": "s1", "qty": "1"}, {"sku": "s2", "qty": "1"}]},
+    ]
+    parsed, order, result = _owned(spark, records)
+
+    # dedup runs on survivors, so the valid repeat is the one occurrence kept, not a duplicate
+    assert _outcomes(order) == {"id0": "all_quarantined", "id1": "all_loaded"}
+    assert sorted((r["_ingest_id"], r["sku"]) for r in result.silver.collect()) == [
+        ("id1", "s1"),
+        ("id1", "s2"),
+    ]
+    assert [r["_rule_ids"] for r in result.quarantine.collect()] == [["parent_quarantined:order"]]
+    assert result.dedup_log.count() == 0
+    _closes(result, parsed)
+
+
+def test_an_owner_with_a_composite_key_decides_by_record_not_by_key_values(spark):
+    records = [
+        {"id": "a", "region": "x", "items": [{"sku": "s1", "qty": "1"}]},
+        {"id": "a", "region": "y", "items": [{"sku": "s2", "qty": "1"}]},  # another order
+        {"id": "a", "region": None, "items": [{"sku": "s3", "qty": "1"}]},  # null key part
+        {"id": "a", "region": "x", "items": [{"sku": "s4", "qty": "1"}]},  # repeat of the first
+    ]
+    parsed, order, result = _owned(spark, records, order_keys=("id", "region"))
+
+    assert _outcomes(order) == {
+        "id0": "all_loaded",
+        "id1": "all_loaded",
+        "id2": "all_quarantined",
+        "id3": "all_deduplicated",
+    }
+    assert sorted(r["sku"] for r in result.silver.collect()) == ["s1", "s2"]
+    assert [(r["sku"], r["_rule_ids"]) for r in result.quarantine.collect()] == [
+        ("s3", ["parent_quarantined:order"])
+    ]
+    assert _log(result) == [("id3", 0, "parent_deduplicated:order", "id0", "s4")]
+    _closes(result, parsed)
+
+
+def test_an_exploded_siblings_own_quarantine_never_reaches_rows_its_owner_owns(spark):
+    """`order_label` and `order_item` are both owned by `order`. The order's dispositions
+    reach the labels; the item's own quarantine (a null sku) does not. The runtime takes the
+    owner as given: resolving it through an exploded parent is `dma.spec.rules.owner`'s job,
+    tested in test_codegen.py."""
+    records = [
+        {"id": "a", "items": [{"sku": None, "qty": "1"}], "labels": ["gift", "rush"]},
+        {"id": "a", "items": [{"sku": "s1", "qty": "1"}], "labels": ["gift"]},  # repeat of a
+        {"id": None, "items": [], "labels": ["rush"]},  # quarantined order
+    ]
+    parsed, order, items = _owned(spark, records)
+    labels = quality.build_entity(_label_plan(), parsed, _owner(order))
+
+    assert [r["_rule_ids"] for r in items.quarantine.collect() if r["_ingest_id"] == "id0"] == [
+        ["r-001"]
+    ]
+    assert sorted((r["_ingest_id"], r["label"]) for r in labels.silver.collect()) == [
+        ("id0", "gift"),
+        ("id0", "rush"),
+    ]
+    assert [(r["_ingest_id"], r["_rule_ids"]) for r in labels.quarantine.collect()] == [
+        ("id2", ["parent_quarantined:order"])
+    ]
+    logged = [
+        (r["_ingest_id"], r["_disposition"], r["_retained_ingest_id"], r["label"])
+        for r in labels.dedup_log.collect()
+    ]
+    assert logged == [("id1", "parent_deduplicated:order", "id0", "gift")]
+    _closes(labels, parsed, "order_label")
+
+
+def test_a_failed_pre_transform_row_follows_its_quarantined_owner_too(spark):
+    from pyspark.sql import functions as F
+
+    tags = F.col("_parsed")["tags"]
+    source = quality.ExplodeSource(
+        array=ops.parse_embedded(tags, "json", "array<struct<sku:string,qty:string>>"),
+        input=tags,
+        reason="transform_failed:row_source:parse_embedded",
+    )
+    parsed, _, result = _owned(spark, [{"id": None, "tags": "not json"}], row_source=source)
+
+    (row,) = result.quarantine.collect()
+    assert row["_rule_ids"] == [
+        "transform_failed:row_source:parse_embedded",
+        "parent_quarantined:order",
+    ]
+    _closes(result, parsed)
+
+
+def _broken(order, spark, how):
+    """The owner's build, with its ledger or silver broken one way."""
+    from pyspark.sql import functions as F
+
+    ledger, silver = order.ledger, order.silver
+    first = F.col("ingest_id") == "id0"
+    if how == "missing":
+        ledger = ledger.where(~first)
+    elif how == "wrong_table":
+        ledger = ledger.withColumn("target_table", F.lit("customer"))
+    elif how == "repeated":
+        ledger = ledger.unionByName(ledger.where(first))
+    elif how == "contradictory":
+        ledger = ledger.unionByName(
+            ledger.where(first).withColumn("outcome", F.lit("all_quarantined"))
+        )
+    elif how == "mixed":
+        ledger = ledger.withColumn("outcome", F.when(first, "mixed").otherwise(F.col("outcome")))
+    elif how == "null_outcome":
+        ledger = ledger.withColumn("outcome", F.when(~first, F.col("outcome")))
+    elif how == "null_run":
+        ledger = ledger.withColumn("run_id", F.when(~first, F.col("run_id")))
+    elif how == "other_run":
+        ledger = ledger.withColumn("run_id", F.when(first, "run-2").otherwise(F.col("run_id")))
+    elif how == "no_retained":
+        silver = silver.withColumn("_merged_ingest_ids", F.array().cast("array<string>"))
+    return quality.OwnerDispositions("order", ledger, silver)
+
+
+@pytest.mark.parametrize(
+    ("how", "record", "problem", "failing"),
+    [
+        ("missing", "id0", "it has no ledger row", 2),
+        ("wrong_table", "id0", "it has no ledger row", 6),  # no record has a row for order
+        ("repeated", "id0", "it has 2 ledger rows", 2),
+        ("contradictory", "id0", "it has 2 ledger rows", 2),
+        ("mixed", "id0", "its ledger outcome is mixed, not a root row's", 2),
+        ("null_outcome", "id0", "its ledger outcome is <null>, not a root row's", 2),
+        ("other_run", "id0", "its ledger row is from run run-2", 2),
+        ("null_run", "id0", "its ledger row is from run <null>", 2),
+        ("no_retained", "id2", "it was deduplicated, but no kept row merges it", 2),
+    ],
+)
+def test_an_owner_disposition_that_is_missing_or_invalid_fails_the_table(
+    spark, how, record, problem, failing
+):
+    parsed = _parsed_orders(spark, OWNED)
+    order = quality.build_entity(_order_plan(), parsed)
+    plan = dataclasses.replace(_item_plan(), owner="order")
+    result = quality.build_entity(plan, parsed, _broken(order, spark, how))
+
+    unknown = [r for r in result.quarantine.collect() if r["_ingest_id"] == record]
+    assert len(unknown) == 2  # never loaded as if its owner's row were
+    assert all(r["_rule_ids"][-1] == "parent_unknown:order" for r in unknown)
+    assert unknown[0]["_reason"].endswith(
+        f"parent_unknown:order: no valid disposition for its order row in this record: {problem}"
+    )
+    assert record not in {r["_ingest_id"] for r in result.silver.collect()}
+    assert result.dedup_log.where(f"_ingest_id = '{record}'").count() == 0
+    (failure,) = result.failures
+    assert failure.startswith(
+        f"parent_unknown:order: {failing} rows' records have no valid disposition"
+    )
+    _closes(result, parsed)
+
+
+def test_an_entity_refuses_to_build_without_its_owners_build_or_with_another(spark):
+    parsed = _parsed_orders(spark, OWNED)
+    order = quality.build_entity(_order_plan(), parsed)
+
+    with pytest.raises(ValueError, match="order_item needs the dispositions of its owner order"):
+        quality.build_entity(dataclasses.replace(_item_plan(), owner="order"), parsed)
+    with pytest.raises(ValueError, match="order_item is owned by no entity, not order"):
+        quality.build_entity(_item_plan(), parsed, _owner(order))

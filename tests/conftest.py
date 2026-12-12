@@ -103,6 +103,15 @@ def spark():
     session.stop()
 
 
+@pytest.fixture(autouse=True)
+def _released_spark_cache(request):
+    """Unpersist what a test cached in the shared session, as the generated runner releases
+    each build: frames left cached across hundreds of tests slow every later query."""
+    yield
+    if "spark" in request.fixturenames:
+        request.getfixturevalue("spark").catalog.clearCache()
+
+
 @pytest.fixture
 def hand_written_spec() -> dict:
     """A minimal hand-written spec: only the P0-thin fields, everything else defaulted."""

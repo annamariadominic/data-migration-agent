@@ -3,6 +3,7 @@
 import streamlit as st
 
 from dma.service import ServiceError, SpecNotReady
+from dma.service.models import TableReport
 from dma.ui.common import get_service, pick_migration, spec_label
 
 service = get_service()
@@ -99,6 +100,14 @@ def _count(value: int | None) -> str:
     return "" if value is None else f"{value:,}"
 
 
+def _with_parent(t: TableReport) -> str:
+    """Rows quarantined or deduplicated because their owner's row in the record was
+    (ADR-0022); part of the quarantined and deduplicated counts, not added to them."""
+    if t.parent_quarantined is None and t.parent_deduplicated is None:
+        return ""
+    return f"{t.parent_quarantined or 0:,} quarantined, {t.parent_deduplicated or 0:,} deduplicated"
+
+
 st.table(
     [
         {
@@ -110,6 +119,7 @@ st.table(
             "transform failed": _count(t.transform_failed),
             "quarantined": _count(t.quarantined),
             "deduplicated": _count(t.deduplicated),
+            "with parent": _with_parent(t),
             "filtered": _count(t.filtered),
         }
         for name, t in report.tables.items()
@@ -154,6 +164,11 @@ for name, table in report.tables.items():
             st.table([{"reason": k, "rows": f"{v:,}"} for k, v in quarantine.reasons.items()])
         else:
             st.caption("Nothing was quarantined.")
+        dedup_log = table.dedup_log
+        if dedup_log is not None and dedup_log.reasons:
+            st.markdown(f"**Discarded by dedup** · {dedup_log.row_count:,} rows")
+            st.table([{"disposition": k, "rows": f"{v:,}"} for k, v in dedup_log.reasons.items()])
+            st.caption(f"Each row, with the occurrence kept instead: `{dedup_log.path}`")
 
 for name, table in report.tables.items():
     if table.status != "published" or table.row_count is None:

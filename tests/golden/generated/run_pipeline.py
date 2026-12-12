@@ -107,10 +107,15 @@ def _run(
     parsed = silver.parse(written, parse_schema)
     published: dict[str, DataFrame] = {}
     ledgers: list[DataFrame] = []
+    # each published entity's ledger and silver: an owned entity's rows follow them
+    built: dict[str, quality.OwnerDispositions] = {}
     results: list[quality.EntityResult | aggregate.GoldResult] = []
     try:
         for name in silver.ORDER:
-            missing = [p for p in silver.PARENTS[name] if p not in published]
+            owner = silver.OWNER[name]
+            # an owner precedes its entity through its parents; it is named too, to be explicit
+            needs = dict.fromkeys([*silver.PARENTS[name], *([owner] if owner else [])])
+            missing = [p for p in needs if p not in published]
             if name in blocked_by_drift:
                 blocked(name, "silver", blocked_by_drift[name])
                 continue
@@ -118,9 +123,13 @@ def _run(
                 blocked(name, "silver", f"{', '.join(missing)} did not publish")
                 continue
             try:
-                result = quality.build_entity(silver.PLANS[name](), parsed)
+                # only a published owner's build is passed: its ledger passed every invariant
+                result = quality.build_entity(
+                    silver.PLANS[name](), parsed, built[owner] if owner else None
+                )
                 results.append(result)
                 quarantine, q_summary = write(name, "quarantine", result.quarantine)
+                dedup_log, d_summary = write(name, "dedup_log", result.dedup_log)
                 # written before the ledger check so invariant 3 counts the tables as written
                 silver_table, s_summary = write(name, "silver", result.silver)
                 breaches = quality.check_ledger(
@@ -129,6 +138,7 @@ def _run(
                     name,
                     silver_rows=s_summary["row_count"],
                     quarantine_rows=q_summary["row_count"],
+                    dedup_log_rows=d_summary["row_count"],
                 )
                 ledgers.append(result.ledger)
                 entry = {
@@ -136,6 +146,7 @@ def _run(
                     **result.counts,
                     "rules": result.rules,
                     "quarantine": {**q_summary, "reasons": _reason_counts(quarantine)},
+                    "dedup_log": {**d_summary, "reasons": _disposition_counts(dedup_log)},
                 }
                 failures = result.failures + breaches
                 if failures:
@@ -143,6 +154,7 @@ def _run(
                     tables[name] = {**entry, "status": "failed", "reason": "; ".join(failures)}
                     continue
                 published[name] = silver_table
+                built[name] = quality.OwnerDispositions(name, result.ledger, silver_table)
                 tables[name] = {**entry, **s_summary, "status": "published"}
             except Exception as exc:
                 fail(name, "silver", exc)
@@ -186,6 +198,12 @@ def _reason_counts(quarantine: DataFrame) -> dict[str, int]:
     """Quarantined rows per rule id; a row that failed two rules counts under both."""
     counted = quarantine.select(F.explode("_rule_ids").alias("rule")).groupBy("rule").count()
     return {r["rule"]: r["count"] for r in counted.orderBy("rule").collect()}
+
+
+def _disposition_counts(dedup_log: DataFrame) -> dict[str, int]:
+    """Discarded rows per disposition: `duplicate`, or `parent_deduplicated:<owner>`."""
+    counted = dedup_log.groupBy("_disposition").count()
+    return {r["_disposition"]: r["count"] for r in counted.orderBy("_disposition").collect()}
 
 
 def _write_ledger(
