@@ -367,8 +367,9 @@ def test_an_exploded_entity_reaching_two_roots_is_refused_not_guessed():
         "keys must lead to exactly one root entity, directly or through exploded entities "
         "(ADR-0022)",
     ]
-    with pytest.raises(ValueError, match="more than one root entity"):
-        owner(entities[2], entities)
+    for ambiguous in entities[2:]:
+        with pytest.raises(ValueError, match="more than one root entity"):
+            owner(ambiguous, entities)
 
 
 def test_the_generated_plan_names_its_owning_parents():
