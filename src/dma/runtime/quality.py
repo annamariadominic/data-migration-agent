@@ -306,6 +306,8 @@ def build_entity(
     else:
         dedup_log = with_parent
     survivors = survivors.cache()
+    # the ledger, its checks, the log's write and its count all read it: derive it once
+    dedup_log = dedup_log.cache()
 
     # 7. table rules, the primary key's uniqueness first
     table_rules = list(plan.table_rules)
@@ -359,11 +361,12 @@ def build_entity(
                 f"disposition from their owner {plan.owner}; its ledger or silver does not "
                 "match this run's records"
             )
-    ledger = _ledger(plan.name, parsed, expected, survivors, quarantine, dedup_log)
+    # cached: the ledger checks take several jobs, and an owned entity joins it again
+    ledger = _ledger(plan.name, parsed, expected, survivors, quarantine, dedup_log).cache()
     silver = survivors.select(
         *names, *meta, *(["_merged_ingest_ids"] if plan.dedup_keys is not None else [])
     )
-    cached = (judged, survivors, *([base] if base is not None else []))
+    cached = (judged, survivors, dedup_log, ledger, *([base] if base is not None else []))
     return EntityResult(
         silver, quarantine, ledger, counts, results, failures, dedup_log=dedup_log, cached=cached
     )
