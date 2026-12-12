@@ -652,13 +652,8 @@ def _agent_spec(
     note = f"run {report.status}" + (f" ({'; '.join(unpublished)})" if unpublished else "")
     # the denominator is the tables the agent's spec generated: name the intended gold it did
     # not, so publication is never read as full coverage of the design
-    rejected = sorted(r.table.name for r in approved.design.rejected_gold if r.table is not None)
-    omitted = (
-        f"; of the design's gold, not generated: {', '.join(rejected)} (they read columns no "
-        "runnable mapping fills)"
-        if rejected
-        else ""
-    )
+    rejected = sorted(r.name for r in approved.design.rejected_gold)
+    omitted = f"; of the design's gold, not generated: {', '.join(rejected)}" if rejected else ""
     run.add(
         "agent_spec.tables",
         "Tables the agent spec's run published",
