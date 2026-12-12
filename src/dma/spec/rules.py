@@ -149,8 +149,8 @@ def foreign_key_findings(entities: Sequence[Entity]) -> list[str]:
         findings.append("entities' foreign keys form a cycle")
     if not findings:
         for entity in entities:
-            if isinstance(entity.row_source, RootRowSource):
-                continue
+            if isinstance(entity.row_source, RootRowSource) or not entity.foreign_keys:
+                continue  # an exploded entity with no foreign key is the design check's finding
             roots = _reachable_roots(entity, entities)
             if len(roots) != 1:
                 findings.append(_ownership_finding(entity, roots))
