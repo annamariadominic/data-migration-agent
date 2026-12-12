@@ -1,11 +1,11 @@
 # Evaluation: eval/yelp, profile fixture
 
-- Run: `20261211T194451Z-01ba1e15`, canonical, LLM outputs: provider
+- Run: `20261212T155939Z-4ecb5668`, canonical, LLM outputs: provider
 - Source: `yelp_like_50.jsonl` (sha256 `a02752f63f13…`)
 - Golden records: `golden_records.yaml` (sha256 `533b5490f764…`)
 - Freeze: `3469e589851b…`
-- Commit: `6f75218850cf6c9eea92cf414aec7095eeecc894`
-- Run at: 2026-12-11T19:44:51.308631+00:00 to 2026-12-11T19:56:15.656596+00:00
+- Commit: `33d45e7b1c15eb626436d3d74cb1c192953005f5`
+- Run at: 2026-12-12T15:59:39.793596+00:00 to 2026-12-12T16:14:20.069892+00:00
 - Review: assisted mode; policy: automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted
 - Cache mode: replay_only; table format: delta
 - Models: L4 anthropic/claude-sonnet-5-5 → claude-sonnet-5-5, L5 openai/gpt-6.2-sol → gpt-6.2-sol
@@ -23,7 +23,7 @@ evidence score is a heuristic, not a calibrated probability.
 | Error recall | 10 of 10 | replayed provider (5) | simulated (oracle review), assisted mode; a missing mapping is an unflagged error |
 | Flag precision | 10 of 20 | replayed provider (5) | simulated (oracle review), assisted mode; a missing mapping is an unflagged error |
 | Agent spec: mappings approved as proposed, of all its mappings | 15 of 20 | replayed provider (3) | 15 approved as proposed, 0 blocked and rejected, 5 marked unsupported by L4, 0 labelled columns with no mapping; automated approval, not human review |
-| Tables the agent spec's run published | 6 of 6 | replayed provider (3) | run published |
+| Tables the agent spec's run published | 6 of 6 | replayed provider (3) | run published; of the design's gold, not generated: business_by_city_state (they read columns no runnable mapping fills) |
 | Golden-record cells, agent spec (automated approval) | 109 of 113 | replayed provider (3) | run published |
 | Golden-record rows accounted for, agent spec (automated approval) | 22 of 22 | replayed provider (3) | run published |
 | Tables the reference pipeline published | 7 of 7 | no LLM | run published; a table it did not publish leaves its rows unscored as misses |
