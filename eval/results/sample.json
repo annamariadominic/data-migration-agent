@@ -1,14 +1,14 @@
 {
   "cache_mode": "replay_only",
   "code_hashes": {
-    "agent": "322fd2257e8c0435",
-    "faults": "5b8568b1dae9bcb5",
-    "reference": "5b8568b1dae9bcb5"
+    "agent": "c2771682f71fcc59",
+    "faults": "348750b00f945e4d",
+    "reference": "348750b00f945e4d"
   },
-  "commit": "6f75218850cf6c9eea92cf414aec7095eeecc894",
-  "detail": "20261211T194451Z-6bac1fe7-sample.detail.json",
+  "commit": "d81f80ca417a9022d772954aeac39a708493e4f2",
+  "detail": "20261212T163013Z-0ead6b6a-sample.detail.json",
   "dirty": false,
-  "finished_at": "2026-12-11T19:57:14.695532Z",
+  "finished_at": "2026-12-12T16:43:59.690604Z",
   "freeze_sha256": "3469e589851b6919800b28a12cc4f8babf9092dd06203782529bbdbe8b3ee637",
   "golden_file": "golden_records.yaml",
   "golden_sha256": "36abc5a8269bff47ddcef97fc763e70a7119c93fd7271a06fe95ecb6a1a266ea",
@@ -78,7 +78,7 @@
       },
       "denominator": 4,
       "id": "agent_spec.tables",
-      "note": "run published",
+      "note": "run published; of the design's gold, not generated: business_by_city_state, business_by_state, open_business_by_state (they read columns no runnable mapping fills)",
       "numerator": 4,
       "reason": "",
       "status": "measured",
@@ -263,7 +263,7 @@
   "provenance": "provider",
   "review_mode": "assisted",
   "review_policy": "automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted",
-  "run_id": "20261211T194451Z-6bac1fe7",
+  "run_id": "20261212T163013Z-0ead6b6a",
   "runtime": {
     "delta-spark": "4.0.1",
     "dma": "0.1.0",
@@ -275,11 +275,11 @@
   "source_file": "yelp_academic_dataset_business.sample2000.seed42.jsonl",
   "source_sha256": "c3dbbc2a7c0e66ad8349e5a748b12b0f39f01395c863d77414366cedf3b70468",
   "specs": {
-    "agent_approved": "75b2ed1548faa91c7ba656467631747a9f6033bfcd53af02bc2817e1cb9535be",
-    "agent_draft": "75894cc93ae8d489cff558574e856f45bee556830c26ea687b7251c0e80bfeff",
-    "reference": "44c6ebff2eb71b24ed2153ffcb43f739d1b366a85d17a5d2bdc57cdd9913a403"
+    "agent_approved": "939a89ee67fcbf3d0969f293863b768afa8acf5516404f2cb7496da59f6d2e3a",
+    "agent_draft": "7b691aa8c0d00320408792ed781bf2e67e0100644c8b79432b1028efa5efe27a",
+    "reference": "0536f8ae89043f98e09266c3e9eb4320a012dd7fd6c38abb4830fc7af278fefa"
   },
-  "started_at": "2026-12-11T19:44:51.291701Z",
+  "started_at": "2026-12-12T16:30:13.306419Z",
   "suite": "eval/yelp",
   "table_format": "delta",
   "version": 2
