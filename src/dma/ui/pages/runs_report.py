@@ -101,7 +101,8 @@ def _count(value: int | None) -> str:
 
 
 def _with_parent(t: TableReport) -> str:
-    """Rows quarantined or deduplicated because their owning parent row was (ADR-0022)."""
+    """Rows quarantined or deduplicated because their owner's row in the record was
+    (ADR-0022); part of the quarantined and deduplicated counts, not added to them."""
     if t.parent_quarantined is None and t.parent_deduplicated is None:
         return ""
     return f"{t.parent_quarantined or 0:,} quarantined, {t.parent_deduplicated or 0:,} deduplicated"
@@ -163,6 +164,11 @@ for name, table in report.tables.items():
             st.table([{"reason": k, "rows": f"{v:,}"} for k, v in quarantine.reasons.items()])
         else:
             st.caption("Nothing was quarantined.")
+        dedup_log = table.dedup_log
+        if dedup_log is not None and dedup_log.reasons:
+            st.markdown(f"**Discarded by dedup** · {dedup_log.row_count:,} rows")
+            st.table([{"disposition": k, "rows": f"{v:,}"} for k, v in dedup_log.reasons.items()])
+            st.caption(f"Each row, with the occurrence kept instead: `{dedup_log.path}`")
 
 for name, table in report.tables.items():
     if table.status != "published" or table.row_count is None:
