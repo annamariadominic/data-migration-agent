@@ -729,9 +729,11 @@ def test_an_owner_with_a_composite_key_decides_by_record_not_by_key_values(spark
     _closes(result, parsed)
 
 
-def test_dispositions_chain_through_an_exploded_parent_but_its_own_never_propagates(spark):
-    """`order_label` reaches `order` through `order_item`. The order's dispositions reach
-    the labels; the item's own quarantine (a null sku) does not."""
+def test_an_exploded_siblings_own_quarantine_never_reaches_rows_its_owner_owns(spark):
+    """`order_label` and `order_item` are both owned by `order`. The order's dispositions
+    reach the labels; the item's own quarantine (a null sku) does not. The runtime takes the
+    owner as given: resolving it through an exploded parent is `dma.spec.rules.owner`'s job,
+    tested in test_codegen.py."""
     records = [
         {"id": "a", "items": [{"sku": None, "qty": "1"}], "labels": ["gift", "rush"]},
         {"id": "a", "items": [{"sku": "s1", "qty": "1"}], "labels": ["gift"]},  # repeat of a
@@ -795,6 +797,10 @@ def _broken(order, spark, how):
         )
     elif how == "mixed":
         ledger = ledger.withColumn("outcome", F.when(first, "mixed").otherwise(F.col("outcome")))
+    elif how == "null_outcome":
+        ledger = ledger.withColumn("outcome", F.when(~first, F.col("outcome")))
+    elif how == "null_run":
+        ledger = ledger.withColumn("run_id", F.when(~first, F.col("run_id")))
     elif how == "other_run":
         ledger = ledger.withColumn("run_id", F.when(first, "run-2").otherwise(F.col("run_id")))
     elif how == "no_retained":
@@ -810,7 +816,9 @@ def _broken(order, spark, how):
         ("repeated", "id0", "it has 2 ledger rows", 2),
         ("contradictory", "id0", "it has 2 ledger rows", 2),
         ("mixed", "id0", "its ledger outcome is mixed, not a root row's", 2),
+        ("null_outcome", "id0", "its ledger outcome is <null>, not a root row's", 2),
         ("other_run", "id0", "its ledger row is from run run-2", 2),
+        ("null_run", "id0", "its ledger row is from run <null>", 2),
         ("no_retained", "id2", "it was deduplicated, but no kept row merges it", 2),
     ],
 )

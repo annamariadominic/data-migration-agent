@@ -552,12 +552,19 @@ def _owner_problem() -> Column:
         .when(
             ~F.col("_owner_run_id").eqNullSafe(F.col("_run_id"))
             | ~F.col("_owner_run_id_max").eqNullSafe(F.col("_run_id")),
-            F.concat(F.lit("its ledger row is from run "), F.col("_owner_run_id")),
+            F.concat(
+                F.lit("its ledger row is from run "),
+                F.coalesce(F.col("_owner_run_id").cast("string"), F.lit("<null>")),
+            ),
         )
         .when(
             ~F.coalesce(outcome.isin(*ROOT_OUTCOMES), F.lit(False))
             | ~outcome.eqNullSafe(F.col("_owner_outcome_max")),
-            F.concat(F.lit("its ledger outcome is "), outcome, F.lit(", not a root row's")),
+            F.concat(
+                F.lit("its ledger outcome is "),
+                F.coalesce(outcome.cast("string"), F.lit("<null>")),
+                F.lit(", not a root row's"),
+            ),
         )
         .when(
             (outcome == "all_deduplicated") & F.col("_parent_retained").isNull(),
