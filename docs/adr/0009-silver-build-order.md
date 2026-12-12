@@ -6,4 +6,4 @@ Accepted · 2026-12-07
 
 **Why.** Duplicates are either explicitly deduplicated and counted or fail the table; never silently resolved.
 
-**Amendment (2026-12-11).** Steps 5 and 6 also carry an exploded row's owning parent row's disposition in the same record: quarantined with it, or discarded with it (ADR-0022).
+**Amendment (2026-12-11, narrowed 2026-12-12).** Steps 5 and 6 also carry the disposition of an exploded row's owner, the one root entity its foreign keys lead to, from the owner's row in the same record (ADR-0022). The row is quarantined with that row, or discarded with it outside any key group; it is quarantined as `parent_unknown:<owner>`, failing the table, when the owner left no valid disposition for the record. An exploded entity has exactly one owner, so no precedence between owners arises: a design whose exploded entity reaches two roots is refused. Step 6 writes every discarded row to the entity's dedup log.

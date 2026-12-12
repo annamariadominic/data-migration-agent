@@ -16,13 +16,18 @@ roadmap items that address them are plan tickets T27 to T52.
   the full batch, which also has to fit the local Spark session.
 - **JSON Lines only.** `json_array` and `json_document` record formats are P0-full (T29).
 - **Record dispositions are not referential integrity.** The ledger proves every record was
-  loaded, quarantined, deduplicated or excluded. An exploded row follows its owning parent row
-  in the same record (ADR-0022), but foreign keys are not enforced beyond that. A root entity
+  loaded, quarantined, deduplicated or excluded. An exploded row follows its owner's row in
+  the same record (ADR-0022), but foreign keys are not enforced beyond that. A root entity
   with a foreign key to another root (for example `review` → `user`) keeps its own disposition,
   and so does a row under an exploded parent whose own row was quarantined or deduplicated. A
   loaded row there may reference a parent that did not load. The ledger also does not prove
   that a loaded value is semantically right. Golden records and the gold check measure
   correctness on small samples only.
+- **One owner per exploded entity.** A design whose exploded entity's foreign keys lead to two
+  root entities (an order's items that also reference the order's customer) is refused: a
+  foreign key does not say which root the record is an occurrence of. Such a design must drop
+  the extra foreign key or model the reference on the owner, until the spec can name the owner
+  explicitly (#58).
 
 ## Confidence and review
 
