@@ -480,8 +480,10 @@ REGISTRY: dict[str, RegisteredOperator] = {
             lossy=True,
             intentional_null=False,
             catalogue=(
-                "Parse a string that holds JSON or a Python literal into the Spark type `ddl`; "
-                "a string that does not parse fails, and keys `ddl` leaves out are reported."
+                "Parse a string that holds JSON or a Python literal into the Spark type `ddl`, "
+                "a struct, array or scalar: ddl `string` reads the quoted literal u'free' as "
+                "free, ddl `boolean` reads True; a null literal (None, null) is null. A string "
+                "that does not parse fails, and keys `ddl` leaves out are reported."
             ),
             example={
                 "op": "parse_embedded",

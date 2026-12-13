@@ -37,7 +37,7 @@ from dma.spec.operators import OperatorCall, chain_type
 from dma.spec.paths import ELEMENT, SpecPath, from_record_root
 
 MAX_REPAIRS = 2
-PROMPT = "mapping/v1"
+PROMPT = "mapping/v2"
 PROFILE_SLICE_BUDGET = 120
 """Profile lines per entity. Every hinted path is shown whatever the budget; the other eligible
 paths are all shown when they fit beside them, and ranked against the columns when they do

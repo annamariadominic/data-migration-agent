@@ -336,8 +336,8 @@ def test_an_evaluation_scores_the_fixture_then_replays_through_the_cli(config_pa
     )
 
     assert first.prompt_versions == {
-        "L2": "design/v3",
-        "L4": "mapping/v1",
+        "L2": "design/v4",
+        "L4": "mapping/v2",
         "L5": "verification/v2",
     }
     assert len(first.commit) == 40 and first.freeze_sha256 and first.scoring_sha256
