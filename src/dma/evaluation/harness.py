@@ -1,8 +1,8 @@
 """The evaluation harness (plan T25, §Evaluation, ADR-0021): the agent measured against the
 frozen reference suite and a non-LLM baseline, through the service like any migration.
 
-One evaluation makes three migrations in the workspace, named `eval <profile> ...`, and
-keeps four experiments apart, because they measure different things:
+One evaluation makes four migrations in the workspace, named `eval <profile> ...`, and
+keeps five experiments apart, because they measure different things:
 
 1. Fixed target, structural (`fixed_target.*`, `review.*`): the source batch, an objective
    written for the evaluation, the reference design frozen in L2's place
@@ -22,6 +22,16 @@ keeps four experiments apart, because they measure different things:
 4. Faults (`faults.*`): the source with the seeded faults injected into records the clean run
    loaded, run with the same spec; each injected record's outcome checked, and every record no
    fault touched compared with its clean-run rows.
+5. Agent design, end to end (`design.*`, `coverage.*`, `e2e.*`; ADR-0025): L2 designs the
+   silver layer itself from the source and an evaluation objective that names no reference
+   decision (L2 never sees the reference design), its data checks run (a failure is recorded,
+   then overridden so the rest can be measured), L4 and L5 map it, and the draft goes through
+   `AGENT_REVIEW_POLICY` and runs. L3 does not run: gold is not under test. Reference columns
+   are matched to the agent's by semantic identity (`scoring.correspond`): design quality
+   counts the matches and their types over the reference columns the profile can fill, source
+   coverage reports reads and dispositions (exclusions included), and golden records are
+   scored on the agent's rows renamed to reference names, a column with no match missing
+   every cell it names. Experiments 1 and 2 fix the design; this one does not.
 
 Inputs: the suite always verifies against its freeze record, inside `run_evaluation`, whoever
 calls it. Frozen inputs (`default_inputs` without overrides) must also be the frozen sample
@@ -56,7 +66,11 @@ from dma import __version__
 from dma import runtime as dma_runtime
 from dma.agent.mapping import PROFILE_SLICE_BUDGET, candidate_count, slice_paths
 from dma.evaluation import scoring
-from dma.evaluation.benchmark import executable_spec, load_prerequisites
+from dma.evaluation.benchmark import (
+    BenchmarkPrerequisites,
+    executable_spec,
+    load_prerequisites,
+)
 from dma.evaluation.faults import apply_drift, inject_faults
 from dma.evaluation.freeze import (
     DATA_DIR_PREFIX,
@@ -86,10 +100,12 @@ from dma.evaluation.results import (
     write_results,
 )
 from dma.evaluation.scoring import (
+    Correspondence,
     Observed,
     ObservedRow,
     Score,
     name_baseline,
+    score_design,
     score_drift,
     score_faults,
     score_gold,
@@ -98,10 +114,14 @@ from dma.evaluation.scoring import (
     score_spec,
     score_unaffected,
     simulated_review,
+    source_coverage,
+    translate_observed,
+    without_columns,
 )
+from dma.evaluation.scoring import correspond as correspond_design
 from dma.llm.client import LLMOutputInvalid
 from dma.service import Service
-from dma.service.errors import ServiceError
+from dma.service.errors import DesignInvalid, ServiceError
 from dma.service.models import DriftReport, RunReport, RunSummary
 from dma.spec.contract import ContractPath, ContractTypes
 from dma.spec.gold import RejectedGold
@@ -132,6 +152,19 @@ OBJECTIVE = ObjectiveDraft(
 )
 """Written for the evaluation, after the reference design's gold (D8); it names no critical
 field, so mandatory review condition 2 never fires in the fixed-target run."""
+E2E_OBJECTIVE = OBJECTIVE.model_copy(
+    update={
+        "statement": (
+            "End-to-end evaluation: describe businesses, their ratings, reviews, openness and "
+            "categories by state and city."
+        )
+    }
+)
+"""The end-to-end experiment's objective: the same questions, no reference decision in it."""
+E2E_OVERRIDE_REASON = (
+    "end-to-end evaluation: failed data checks are recorded (e2e.design_checks) and overridden "
+    "so the agent's design can still be mapped, run and scored"
+)
 
 
 class EvaluationError(RuntimeError):
@@ -433,6 +466,9 @@ def _evaluate(
         service, run, fixed, batch_fixed, draft, suite, golden, unsupported, l4, work, rows_timeout
     )
 
+    # 5. the agent's own design, end to end (ADR-0025); numbered as in the docstring
+    design_log = _agent_design(service, run, inputs, suite, pre, golden, work, rows_timeout)
+
     # 3. reference pipeline: golden records, gold aggregates, drift
     pipeline = _migration(service, f"eval {inputs.profile} pipeline", inputs.source)
     (batch,) = service.list_batches(pipeline)
@@ -556,8 +592,8 @@ def _evaluate(
         review_policy=AGENT_REVIEW_POLICY,
         scoring_sha256=_sha256(Path(scoring.__file__)),
         cache_mode=config.cache_mode,
-        models=_models(config, log),
-        prompt_versions=_prompts(log),
+        models=_models(config, log + design_log),
+        prompt_versions=_prompts(log + design_log),
         table_format=config.table_format,
         runtime=_runtime(),
         specs=run.specs,
@@ -607,6 +643,58 @@ def _agent_spec(
     )
     title = "Golden-record cells, agent spec (automated approval)"
     rows_title = "Golden-record rows accounted for, agent spec (automated approval)"
+    executed = _approve_and_run(
+        service, migration_id, batch_id, draft, golden, work / "agent", rows_timeout
+    )
+    if isinstance(executed, str):
+        run.not_executable("golden_agent.cells", title, executed)
+        run.not_executable("golden_agent.rows", rows_title, executed)
+        return
+    run.specs["agent_approved"] = _spec_sha(executed.approved)
+    run.code_hashes["agent"] = executed.code_hash
+    scored = score_golden(golden, suite.design.design, executed.ids, executed.observed)
+    # the denominator is the tables the agent's spec generated: name the intended gold it did
+    # not, so publication is never read as full coverage of the design
+    omitted = omitted_gold_note(executed.approved.design.rejected_gold)
+    run.add(
+        "agent_spec.tables",
+        "Tables the agent spec's run published",
+        _publication(executed.report),
+        calls=calls,
+        note=executed.note + omitted,
+    )
+    run.add("golden_agent.cells", title, scored.cells, calls=calls, note=executed.note)
+    run.add("golden_agent.rows", rows_title, scored.rows, calls=calls, note=executed.note)
+
+
+@dataclass(frozen=True)
+class _Executed:
+    """A draft approved under `AGENT_REVIEW_POLICY` and run, with the rows it gave the golden
+    records."""
+
+    approved: MigrationSpec
+    report: RunReport
+    code_hash: str
+    ids: Mapping[RecordOccurrence, str]
+    observed: Observed
+    note: str
+
+
+def _approve_and_run(
+    service: Service,
+    migration_id: str,
+    batch_id: str,
+    draft: MigrationSpec,
+    golden: GoldenRecords,
+    work: Path,
+    rows_timeout: float,
+) -> _Executed | str:
+    """The draft through `AGENT_REVIEW_POLICY` (every mapping validity allows approved as
+    proposed, every blocked one rejected), approved and run; the golden records' rows read
+    from what it published. The reason instead, when the service refuses approval or the run,
+    or the run publishes no silver: never a score."""
+    blocked = [m.mapping_id for m in draft.mappings if m.review.status == "blocked"]
+    approvable = [m.mapping_id for m in draft.mappings if m.mapping_id not in blocked]
     try:
         state = service.review_state(migration_id)
         service.approve_mappings(migration_id, approvable, who=WHO, expected=state.revision)
@@ -628,51 +716,195 @@ def _agent_spec(
             note=AGENT_REVIEW_POLICY,
         )
     except ServiceError as exc:
-        reason = f"the service refused approval: {exc}"
-        run.not_executable("golden_agent.cells", title, reason)
-        run.not_executable("golden_agent.rows", rows_title, reason)
-        return
-    run.specs["agent_approved"] = _spec_sha(approved)
+        return f"the service refused approval: {exc}"
     try:
         summary, report = _run(service, migration_id, batch_id)
     except ServiceError as exc:
-        reason = f"the run was refused: {exc}"
-        run.not_executable("golden_agent.cells", title, reason)
-        run.not_executable("golden_agent.rows", rows_title, reason)
-        return
-    run.code_hashes["agent"] = summary.code_hash or ""
+        return f"the run was refused: {exc}"
     problems = _infrastructure_problems(summary, report)
     published = report is not None and any(
         t.layer == "silver" and t.status == "published" for t in report.tables.values()
     )
     if report is None or problems or not published:
-        reason = "the generated pipeline did not run: " + "; ".join(
+        return "the generated pipeline did not run: " + "; ".join(
             problems or ["it published no silver table"]
         )
-        run.not_executable("golden_agent.cells", title, reason)
-        run.not_executable("golden_agent.rows", rows_title, reason)
-        return
     ids = resolve_in_batch(
         [r.occurrence for r in golden.records], service.workspace.batch_dir(migration_id, batch_id)
     )
-    observed, _ = _observed(
-        service, report, sorted(set(ids.values())), work / "agent", rows_timeout
-    )
-    scored = score_golden(golden, suite.design.design, ids, observed)
+    observed, _ = _observed(service, report, sorted(set(ids.values())), work, rows_timeout)
     unpublished = _table_problems(report)
     note = f"run {report.status}" + (f" ({'; '.join(unpublished)})" if unpublished else "")
-    # the denominator is the tables the agent's spec generated: name the intended gold it did
-    # not, so publication is never read as full coverage of the design
-    omitted = omitted_gold_note(approved.design.rejected_gold)
-    run.add(
-        "agent_spec.tables",
-        "Tables the agent spec's run published",
-        _publication(report),
-        calls=calls,
-        note=note + omitted,
+    return _Executed(approved, report, summary.code_hash or "", ids, observed, note)
+
+
+DESIGN_METRICS = (
+    ("design.columns", "Agent design: reference columns with a corresponding column"),
+    ("design.types_exact", "Agent design: reference columns matched with the reference type"),
+    (
+        "design.types_family",
+        "Agent design: reference columns matched with the reference type family",
+    ),
+)
+COVERAGE_METRICS = (
+    ("coverage.leaves_read", "Agent spec: source leaves a mapping reads"),
+    ("coverage.leaves_unmapped", "Agent spec: source leaves left unmapped"),
+    ("coverage.leaves_excluded", "Agent spec: source leaves excluded"),
+    ("coverage.leaves_unsupported", "Agent spec: source leaves marked unsupported"),
+    ("coverage.embedded_extracted", "Agent spec: embedded-structure paths whose keys it extracts"),
+    ("coverage.embedded_opaque", "Agent spec: embedded-structure paths read whole as one value"),
+    ("coverage.embedded_disposed", "Agent spec: embedded-structure paths disposed of"),
+)
+E2E_METRICS = (
+    ("e2e.design_checks", "Agent design: data checks passed, of those assessed"),
+    ("e2e.mappings", "Agent design spec: mappings approved as proposed, of all its mappings"),
+    ("e2e.tables", "Tables the agent design spec's run published"),
+    ("e2e.cells", "Golden-record cells, agent design end to end (automated approval)"),
+    ("e2e.rows", "Golden-record rows accounted for, agent design end to end"),
+)
+
+
+def design_metrics(
+    service: Service,
+    migration_id: str,
+    spec: MigrationSpec,
+    suite: ReferenceSuite,
+    pre: BenchmarkPrerequisites,
+    profile: str,
+) -> tuple[Correspondence, list[tuple[str, str, Score, str]]]:
+    """Design quality (`design.*`) and source coverage (`coverage.*`) of a spec on a
+    benchmark source, against the reference for `profile`: no LLM call, nothing written.
+    Experiment 5 uses it on the agent's draft; `dma eval design` on any saved spec."""
+    reference = executable_spec(suite, pre, profile, source=_PLACEHOLDER)
+    correspondence = correspond_design(suite.mappings, reference, spec)
+    design = score_design(correspondence)
+    skipped = len(correspondence.not_applicable)
+    denominator = (
+        "of the reference columns this source can fill"
+        + (f" ({skipped} it cannot left out)" if skipped else "")
+        + "; matched by entity, source path (L2's hints) and extracted key (L4's get_field); "
+        "a reference column with no match misses"
     )
-    run.add("golden_agent.cells", title, scored.cells, calls=calls, note=note)
-    run.add("golden_agent.rows", rows_title, scored.rows, calls=calls, note=note)
+    out = [
+        (metric_id, title, score, denominator)
+        for (metric_id, title), score in zip(
+            DESIGN_METRICS, (design.columns, design.types_exact, design.types_family), strict=True
+        )
+    ]
+    contract = service.get_contract(migration_id, spec.source.contract_id)
+    profiled = service.get_profile(migration_id, spec.source.contract_id)
+    embedded = {p.path for p in profiled.paths if p.embedded is not None}
+    coverage = source_coverage(spec, contract.fields, embedded)
+    for metric_id, title in COVERAGE_METRICS:
+        key = metric_id.removeprefix("coverage.")
+        what = "embedded-structure paths in the profile" if "embedded" in key else "contract leaves"
+        note = f"of the {what}; reported, not scored right or wrong (detail lists each)"
+        out.append((metric_id, title, coverage[key], note))
+    return correspondence, out
+
+
+def _agent_design(
+    service: Service,
+    run: _Run,
+    inputs: EvaluationInputs,
+    suite: ReferenceSuite,
+    pre: BenchmarkPrerequisites,
+    golden: GoldenRecords,
+    work: Path,
+    rows_timeout: float,
+) -> list[dict]:
+    """Experiment 5: the agent designs, maps and runs; its design, coverage and output are
+    scored against the reference by semantic identity. Returns the migration's call log.
+
+    A design L2 cannot make valid (`DesignInvalid`, its own behaviour) leaves every metric
+    here not executable, with the findings; a provider failure fails the evaluation, as in
+    experiment 1. Each metric's note says what its denominator is."""
+    migration = _migration(service, f"eval {inputs.profile} agent design", inputs.source)
+    service.confirm_objective(migration, E2E_OBJECTIVE, confirmed_by=WHO)
+
+    def nothing(reason: str, metrics=DESIGN_METRICS + COVERAGE_METRICS + E2E_METRICS) -> None:
+        for metric_id, title in metrics:
+            run.not_executable(metric_id, title, reason)
+
+    try:
+        version = service.design_silver(migration)
+    except DesignInvalid as exc:
+        log = service.workspace.read_llm_calls(migration)
+        _require_answers(log)
+        nothing(f"L2 gave no valid design: {exc}")
+        return log
+    checks = service.check_design(migration, version.design_version)
+    assessed = [c for c in checks.checks if c.status != "not_assessed"]
+    passed = [c for c in assessed if c.status == "passed"]
+    run.add(
+        "e2e.design_checks",
+        E2E_METRICS[0][1],
+        Score(
+            len(passed),
+            len(assessed),
+            tuple(f"{c.entity} {c.check} {c.target}: {c.detail}" for c in checks.failures),
+        ),
+        note=f"{len(checks.checks) - len(assessed)} not assessed; "
+        + ("failed, overridden under the evaluation policy" if checks.status == "failed" else "")
+        + ("passed" if checks.status == "passed" else ""),
+    )
+    if checks.status == "failed":
+        service.override_design(
+            migration, version.design_version, reason=E2E_OVERRIDE_REASON, who=WHO
+        )
+    draft = service.map_design(migration)
+    run.specs["agent_design_draft"] = _spec_sha(draft)
+    log = service.workspace.read_llm_calls(migration)
+    _require_answers(log)
+    l2, l4, both = _calls(log, {"L2"}), _calls(log, {"L4"}), _calls(log, {"L2", "L4", "L5"})
+    mapped = _calls(log, {"L2", "L4"})
+
+    correspondence, measured = design_metrics(service, migration, draft, suite, pre, inputs.profile)
+    for metric_id, title, score, note in measured:
+        calls = l2 if metric_id.startswith("coverage.leaves") else mapped
+        run.add(metric_id, title, score, calls=calls, note=note)
+    (batch,) = service.list_batches(migration)
+
+    blocked = sum(1 for m in draft.mappings if m.review.status == "blocked")
+    marked = sum(1 for m in draft.mappings if m.unsupported is not None)
+    runnable = len(draft.mappings) - blocked - marked
+    run.add(
+        "e2e.mappings",
+        E2E_METRICS[1][1],
+        Score(runnable, len(draft.mappings)),
+        calls=l4,
+        note=f"{blocked} blocked and rejected, {marked} marked unsupported by L4; "
+        "automated approval, not human review",
+    )
+    executed = _approve_and_run(
+        service, migration, batch.batch_id, draft, golden, work / "agent_design", rows_timeout
+    )
+    if isinstance(executed, str):
+        nothing(executed, E2E_METRICS[2:])
+        return log
+    run.specs["agent_design_approved"] = _spec_sha(executed.approved)
+    run.code_hashes["agent_design"] = executed.code_hash
+    translated = translate_observed(executed.observed, correspondence)
+    applicable, removed = without_columns(golden, correspondence.not_applicable)
+    scored = score_golden(applicable, suite.design.design, executed.ids, translated)
+    extra = correspondence.unmatched_agent_entities
+    note = executed.note + (
+        f"; agent entities with no reference counterpart, not scored: {', '.join(extra)}"
+        if extra
+        else ""
+    )
+    if removed:
+        note += f"; {removed} cells of columns this source cannot fill not scored"
+    run.add("e2e.tables", E2E_METRICS[2][1], _publication(executed.report), calls=both, note=note)
+    run.add(
+        "e2e.cells",
+        E2E_METRICS[3][1],
+        scored.cells,
+        calls=both,
+        note=note + "; agent rows renamed to reference names, compared in reference types",
+    )
+    run.add("e2e.rows", E2E_METRICS[4][1], scored.rows, calls=both, note=note)
+    return log
 
 
 _PLACEHOLDER = Source(source_id="evaluation", contract_id="evaluation", schema_fingerprint="-")
