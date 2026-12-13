@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
@@ -36,11 +36,12 @@ from dma.evaluation.reference import (
     class_matches,
 )
 from dma.service.models import DriftReport
+from dma.spec.contract import ContractPath
 from dma.spec.gold import GoldFilter, GoldMeasure, GoldTable
 from dma.spec.models import Entity, ExplodeRowSource, MigrationSpec, QualityRule, TargetDesign
 from dma.spec.models import Mapping as SpecMapping
-from dma.spec.operators import Cast, chain_type
-from dma.spec.paths import ELEMENT, SpecPath
+from dma.spec.operators import Cast, GetField, chain_type
+from dma.spec.paths import ELEMENT, SpecPath, from_record_root
 
 
 @dataclass(frozen=True)
@@ -774,3 +775,321 @@ def simulated_review(
         Score(caught, len(errors), tuple(missed)),
         Score(caught, len(flags), tuple(false_flags)),
     )
+
+
+# --- the agent's own design (ADR-0025, change 1) -----------------------------------------------
+#
+# A reference column and an agent column correspond by semantic identity: corresponding
+# entities (root to root, an exploded entity to the one exploding the same path), the same
+# source path, and the same extracted key (the `get_field` path of the column's chain). The
+# key tells apart several columns taken from one embedded structure; an agent column that reads
+# such a structure but extracts no key ("opaque") matches no keyed reference column. The
+# agent's path is L2's (its `source_hints`); its key is L4's (the design records no keys).
+
+
+INTEGRAL = frozenset({"tinyint", "smallint", "int", "bigint"})
+
+
+def type_family(kind: str) -> str:
+    """Integral, fractional, or the type itself (string, boolean, date, timestamp), element by
+    element for arrays: `double` and `decimal(2,1)` share a family, `string` and `boolean` do
+    not."""
+    if array := re.fullmatch(r"array<(.+)>", kind):
+        return f"array<{type_family(array[1])}>"
+    if kind in INTEGRAL:
+        return "integral"
+    if kind in ("float", "double") or kind.startswith("decimal"):
+        return "fractional"
+    return kind
+
+
+def extracted_key(chain: Sequence[object]) -> tuple[str, ...]:
+    """The key path a chain reads out of a structure: every `get_field` path, in order."""
+    return tuple(key for call in chain if isinstance(call, GetField) for key in call.path)
+
+
+@dataclass(frozen=True)
+class ColumnMatch:
+    """One reference column and the agent column that corresponds to it, if any (`why` says
+    why none does)."""
+
+    reference: str  # entity.column, reference names
+    reference_type: str
+    key: tuple[str, ...]
+    agent: str | None = None  # entity.column, agent names
+    agent_type: str | None = None
+    why: str = ""
+
+
+@dataclass(frozen=True)
+class Correspondence:
+    """The agent's design read against the reference: entities, then one match per reference
+    column the profile can fill. A reference column the profile cannot fill (a benchmark
+    `unsupported`, or a `no_match` label) is left out of every denominator and named."""
+
+    entities: Mapping[str, str]  # reference entity -> agent entity
+    matches: tuple[ColumnMatch, ...]
+    not_applicable: Mapping[str, str] = field(default_factory=dict)  # target -> why
+    unmatched_agent_entities: tuple[str, ...] = ()
+
+
+def _signature(entity: Entity) -> tuple[str, ...]:
+    source = entity.row_source
+    return ("explode", str(source.path)) if isinstance(source, ExplodeRowSource) else ("root",)
+
+
+def _accepted_paths(label: ReferenceMapping) -> frozenset[str]:
+    """The source paths a column may read to correspond to `label`: the label's first path and
+    each alternative's (whatever the source types: matching does not judge the chain)."""
+    firsts = [label.source_paths, *(a.source_paths for a in label.alternatives)]
+    return frozenset(str(paths[0]) for paths in firsts if paths)
+
+
+def correspond(
+    labels: ReferenceMappings, reference: MigrationSpec, agent: MigrationSpec
+) -> Correspondence:
+    """Match `agent` (its design and its mappings' chains) against `reference`, the benchmark's
+    executable spec for the profile (the reference design, and a chain or `unsupported` per
+    label)."""
+    ref_mappings = {m.target: m for m in reference.mappings}
+    agent_mappings = {m.target: m for m in agent.mappings}
+    dispositions = agent.source_dispositions
+    labelled = {label.target: label for label in labels.mappings}
+
+    def agent_key(target: str) -> tuple[str, ...]:
+        mapping = agent_mappings.get(target)
+        if mapping is None or mapping.unsupported is not None:
+            return ()
+        return extracted_key(mapping.transform)
+
+    wanted: list[tuple[Entity, str, frozenset[str], tuple[str, ...], str]] = []
+    not_applicable: dict[str, str] = {}
+    for entity in reference.design.entities:
+        for column in entity.columns:
+            target = f"{entity.name}.{column.name}"
+            label = labelled.get(target)
+            mapping = ref_mappings.get(target)
+            if label is None or label.no_match:
+                not_applicable[target] = "no source (no_match label)"
+            elif mapping is None or mapping.unsupported is not None:
+                why = mapping.unsupported if mapping is not None else None
+                not_applicable[target] = why or "no reference mapping"
+            else:
+                key = extracted_key(mapping.transform)
+                wanted.append((entity, column.name, _accepted_paths(label), key, column.type))
+
+    def matches_in(agent_entity: Entity | None, want) -> ColumnMatch:
+        entity, name, paths, key, kind = want
+        base = ColumnMatch(reference=f"{entity.name}.{name}", reference_type=kind, key=key)
+        if agent_entity is None:
+            return replace(base, why=f"no agent entity reads rows like {entity.name}")
+        candidates = []
+        reads_path = []
+        for column in agent_entity.columns:
+            target = f"{agent_entity.name}.{column.name}"
+            if not paths & {str(h) for h in column.source_hints}:
+                continue
+            got = agent_key(target)
+            if got == key:
+                candidates.append(column)
+            else:
+                reads_path.append(f"{column.name} extracts {_key_text(got)}")
+        if candidates:
+            best = min(
+                candidates,
+                key=lambda c: (c.type != kind, type_family(c.type) != type_family(kind), c.name),
+            )
+            return replace(base, agent=f"{agent_entity.name}.{best.name}", agent_type=best.type)
+        if reads_path:
+            why = f"wants key {_key_text(key)}; " + "; ".join(reads_path)
+        else:
+            why = f"no column reads {' or '.join(sorted(paths))}" + _disposed(
+                dispositions, paths, entity
+            )
+        return replace(base, why=why)
+
+    entity_map: dict[str, str] = {}
+    matches: list[ColumnMatch] = []
+    for entity in reference.design.entities:
+        mine = [w for w in wanted if w[0] is entity]
+        candidates = [e for e in agent.design.entities if _signature(e) == _signature(entity)]
+        best_entity, best = None, [matches_in(None, w) for w in mine]
+        for candidate in sorted(candidates, key=lambda e: e.name):
+            tried = [matches_in(candidate, w) for w in mine]
+            if best_entity is None or sum(m.agent is not None for m in tried) > sum(
+                m.agent is not None for m in best
+            ):
+                best_entity, best = candidate, tried
+        if best_entity is not None:
+            entity_map[entity.name] = best_entity.name
+        matches += best
+    used = set(entity_map.values())
+    return Correspondence(
+        entities=entity_map,
+        matches=tuple(matches),
+        not_applicable=not_applicable,
+        unmatched_agent_entities=tuple(
+            sorted(e.name for e in agent.design.entities if e.name not in used)
+        ),
+    )
+
+
+def _key_text(key: tuple[str, ...]) -> str:
+    return ".".join(key) if key else "no key"
+
+
+def _disposed(dispositions: Sequence, paths: frozenset[str], entity: Entity) -> str:
+    """Why a path nobody reads went unread, when a disposition says so."""
+    explode = entity.row_source.path if isinstance(entity.row_source, ExplodeRowSource) else None
+    for path in sorted(paths):
+        segments = from_record_root(SpecPath.parse(path), explode).segments
+        for d in dispositions:
+            if segments[: len(d.path.segments)] == d.path.segments:
+                return f" ({d.path} {d.status}: {d.reason})"
+    return ""
+
+
+@dataclass(frozen=True)
+class DesignScore:
+    """Design quality, one denominator for all three: the reference columns the profile can
+    fill. A reference column with no corresponding agent column misses in each."""
+
+    columns: Score
+    types_exact: Score
+    types_family: Score
+
+
+def score_design(correspondence: Correspondence) -> DesignScore:
+    matches = correspondence.matches
+    total = len(matches)
+    missing = tuple(f"{m.reference}: {m.why}" for m in matches if m.agent is None)
+    exact = tuple(
+        f"{m.reference}: want {m.reference_type}, got {m.agent} {m.agent_type}"
+        for m in matches
+        if m.agent is not None and m.agent_type != m.reference_type
+    )
+    family = tuple(
+        f"{m.reference}: want {type_family(m.reference_type)}, got {m.agent} {m.agent_type}"
+        for m in matches
+        if m.agent is not None and type_family(m.agent_type or "") != type_family(m.reference_type)
+    )
+    return DesignScore(
+        Score(total - len(missing), total, missing),
+        Score(total - len(missing) - len(exact), total, missing + exact),
+        Score(total - len(missing) - len(family), total, missing + family),
+    )
+
+
+_CONTAINERS = frozenset({"struct", "array"})
+
+
+def source_coverage(
+    spec: MigrationSpec, fields: Sequence[ContractPath], embedded: Collection[str]
+) -> dict[str, Score]:
+    """How the spec covers the source: reported, not scored right or wrong.
+
+    `leaves_*`: of the contract's leaves, those read by a mapping and those under each
+    disposition status (the spec's completed dispositions, each with its reason in the
+    detail). `embedded_*`: of the paths whose strings hold a structure (`embedded`, from the
+    profile), those whose keys a mapping extracts, those read as one opaque value, and those
+    disposed of. An exclusion is never hidden: it is counted here whatever it did to
+    `design.*`."""
+    leaves = [f.path for f in fields if f.type not in _CONTAINERS]
+    by_status: dict[str, list[str]] = {"unmapped": [], "excluded": [], "unsupported": []}
+    disposed: dict[str, object] = {}
+    for leaf in leaves:
+        segments = SpecPath.parse(leaf).segments
+        for d in spec.source_dispositions:
+            if segments[: len(d.path.segments)] == d.path.segments:
+                by_status[d.status].append(f"{leaf}: {d.reason}")
+                disposed[leaf] = d
+                break
+    read = [leaf for leaf in leaves if leaf not in disposed]
+    total = len(leaves)
+    out = {"leaves_read": Score(len(read), total)}
+    for status, detail in by_status.items():
+        out[f"leaves_{status}"] = Score(len(detail), total, tuple(detail))
+
+    keyed: dict[str, list[str]] = {}
+    opaque: dict[str, list[str]] = {}
+    mappings = {m.target: m for m in spec.mappings}
+    for entity in spec.design.entities:
+        explode = (
+            entity.row_source.path if isinstance(entity.row_source, ExplodeRowSource) else None
+        )
+        for column in entity.columns:
+            target = f"{entity.name}.{column.name}"
+            mapping = mappings.get(target)
+            key = () if mapping is None or mapping.unsupported else extracted_key(mapping.transform)
+            for hint in column.source_hints:
+                path = str(from_record_root(hint, explode))
+                if path in embedded:
+                    (keyed if key else opaque).setdefault(path, []).append(target)
+    paths = sorted(embedded)
+    extracted = [p for p in paths if p in keyed]
+    as_one = [
+        f"{p}: read whole by {', '.join(opaque[p])}"
+        for p in paths
+        if p in opaque and p not in keyed
+    ]
+    gone = [
+        f"{p}: {disposed[p].status}: {disposed[p].reason}"  # type: ignore[attr-defined]
+        for p in paths
+        if p not in keyed and p not in opaque and p in disposed
+    ]
+    out["embedded_extracted"] = Score(len(extracted), len(paths))
+    out["embedded_opaque"] = Score(len(as_one), len(paths), tuple(as_one))
+    out["embedded_disposed"] = Score(len(gone), len(paths), tuple(gone))
+    return out
+
+
+def translate_observed(observed: Observed, correspondence: Correspondence) -> Observed:
+    """The agent run's rows under reference names, for golden-record scoring: each reference
+    entity takes its corresponding agent entity's rows, holding only the columns that
+    correspond (a reference column with none is absent, so its golden cells miss). Agent
+    entities with no reference counterpart are left out (`unmatched_agent_entities`)."""
+    renames: dict[str, dict[str, str]] = {}
+    for m in correspondence.matches:
+        if m.agent is None:
+            continue
+        ref_entity, ref_column = m.reference.split(".", 1)
+        agent_entity, agent_column = m.agent.split(".", 1)
+        if correspondence.entities.get(ref_entity) == agent_entity:
+            renames.setdefault(ref_entity, {})[agent_column] = ref_column
+    out: dict[str, dict[str, list[ObservedRow]]] = {}
+    for ref_entity, agent_entity in correspondence.entities.items():
+        names = renames.get(ref_entity, {})
+        out[ref_entity] = {
+            ingest_id: [
+                ObservedRow(
+                    row.disposition,
+                    {names[k]: v for k, v in row.values.items() if k in names},
+                    row.rule_ids,
+                )
+                for row in rows
+            ]
+            for ingest_id, rows in observed.get(agent_entity, {}).items()
+        }
+    return out
+
+
+def without_columns(golden: GoldenRecords, targets: Collection[str]) -> tuple[GoldenRecords, int]:
+    """`golden` with every cell of these columns (`entity.column`) made don't care, and how
+    many cells that took out: for columns the source cannot fill, which an agent design may
+    rightly leave out, so their expected nulls are not scored as its misses."""
+    removed = 0
+    records = []
+    for record in golden.records:
+        expected = {}
+        for entity, rows in record.expected.items():
+            kept = []
+            for row in rows:
+                values = dict(row.values)
+                for column, value in row.values.items():
+                    if f"{entity}.{column}" in targets and value != DONT_CARE:
+                        values[column] = DONT_CARE
+                        removed += row.disposition != "deduplicated"  # a dropped row's values
+                kept.append(row.model_copy(update={"values": values}))  # were never scored
+            expected[entity] = tuple(kept)
+        records.append(record.model_copy(update={"expected": expected}))
+    return golden.model_copy(update={"records": tuple(records)}), removed
