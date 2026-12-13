@@ -104,6 +104,7 @@ from dma.service import Service
 from dma.service.errors import ServiceError
 from dma.service.models import DriftReport, RunReport, RunSummary
 from dma.spec.contract import ContractPath, ContractTypes
+from dma.spec.gold import RejectedGold
 from dma.spec.models import ExplodeRowSource, MigrationSpec, Source, TargetDesign
 from dma.spec.objective import ObjectiveDraft
 from dma.spec.paths import from_record_root
@@ -662,8 +663,7 @@ def _agent_spec(
     note = f"run {report.status}" + (f" ({'; '.join(unpublished)})" if unpublished else "")
     # the denominator is the tables the agent's spec generated: name the intended gold it did
     # not, so publication is never read as full coverage of the design
-    rejected = sorted(r.name for r in approved.design.rejected_gold)
-    omitted = f"; of the design's gold, not generated: {', '.join(rejected)}" if rejected else ""
+    omitted = omitted_gold_note(approved.design.rejected_gold)
     run.add(
         "agent_spec.tables",
         "Tables the agent spec's run published",
@@ -937,6 +937,17 @@ def _coverage_note(
             f"hold: {'; '.join(absent)}"
         )
     return note
+
+
+def omitted_gold_note(rejected_gold: Sequence[RejectedGold]) -> str:
+    """The design's gold tables the agent's spec did not generate, each with the findings it
+    was rejected for (L3's validation, or a silver column no runnable mapping fills)."""
+    if not rejected_gold:
+        return ""
+    named = sorted((r.name, "; ".join(r.findings) or "no finding recorded") for r in rejected_gold)
+    return "; of the design's gold, not generated: " + ", ".join(
+        f"{name} ({why})" for name, why in named
+    )
 
 
 def _tokens_note(log: list[dict], stage: str) -> str:

@@ -19,6 +19,7 @@ from dma.evaluation.harness import (
     candidate_coverage,
     check_inputs,
     default_inputs,
+    omitted_gold_note,
     run_evaluation,
     unshown_labels,
 )
@@ -273,3 +274,17 @@ def test_candidate_coverage_counts_only_labels_the_contract_can_show():
     wide = [_Field(f"attributes.`A{n:03d}`", "string") for n in range(400)] + fields[1:]
     _, note = candidate_coverage(design, labels, wide)
     assert "ranked past the budget of 120" in note
+
+
+def test_the_omitted_gold_note_gives_each_table_its_own_findings():
+    from dma.spec.gold import RejectedGold
+
+    l3 = RejectedGold(proposal={"name": "by_city"}, findings=("unknown column city",))
+    unfilled = RejectedGold(proposal={"name": "by_state"}, findings=("reads state, unfilled",))
+    bare = RejectedGold(proposal={"name": "open_by_state"})
+    note = omitted_gold_note([unfilled, l3, bare])
+    assert note == (
+        "; of the design's gold, not generated: by_city (unknown column city), "
+        "by_state (reads state, unfilled), open_by_state (no finding recorded)"
+    )
+    assert omitted_gold_note([]) == ""
