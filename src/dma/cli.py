@@ -932,3 +932,49 @@ def eval_run(
                 + "): written apart from the committed results"
             )
         typer.echo(f"\nresults: {written.json}\nfailing examples: {written.detail}")
+
+
+@eval_app.command("design")
+def eval_design(
+    migration_id: str,
+    profile: Annotated[
+        str, typer.Option(help="The benchmark profile the migration's source is.")
+    ] = "sample",
+    spec_version: Annotated[
+        int | None, typer.Option(help="Spec version (default: the latest).")
+    ] = None,
+    suite: Annotated[
+        Path | None, typer.Option(help="The frozen reference suite (default: eval_suite).")
+    ] = None,
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Score a saved spec's design and source coverage against the reference suite, by
+    semantic identity (ADR-0025): no LLM call, nothing written. For a migration whose source
+    is a benchmark profile's source; not a benchmark result."""
+    from dma.evaluation.benchmark import load_prerequisites
+    from dma.evaluation.harness import PREREQUISITES, design_metrics
+    from dma.evaluation.reference import load_suite
+
+    with _service(config) as service:
+        suite_dir = suite or service.settings.config.eval_suite
+        if suite_dir is None:
+            typer.echo("error: no suite: pass --suite or set eval_suite in dma.yaml", err=True)
+            raise typer.Exit(1)
+        pre = load_prerequisites((suite_dir / PREREQUISITES).read_text(encoding="utf-8"))
+        if profile not in pre.profiles:
+            known = ", ".join(sorted(pre.profiles))
+            typer.echo(f"error: no benchmark profile {profile!r}; known: {known}", err=True)
+            raise typer.Exit(1)
+        spec = service.get_spec(migration_id, spec_version)
+        _, measured = design_metrics(
+            service, migration_id, spec, load_suite(suite_dir), pre, profile
+        )
+        typer.echo(
+            f"{migration_id} spec v{spec.spec_version:03d} ({spec.status}), profile {profile}"
+        )
+        typer.echo("\n| Metric | Result | Note |\n| --- | --- | --- |")
+        for _, title, score, note in measured:
+            typer.echo(f"| {title} | {score.numerator} of {score.denominator} | {note} |")
+        for metric_id, _, score, _ in measured:
+            for failure in score.failures:
+                typer.echo(f"{metric_id}: {failure}")
