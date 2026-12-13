@@ -7,7 +7,7 @@ import streamlit as st
 
 from dma.service import ServiceError
 from dma.spec.objective import Framing, MigrationObjective, ObjectiveDraft
-from dma.ui.common import get_service, pick_migration
+from dma.ui.common import batch_readiness, get_service, pick_migration, show_design_blocked
 
 service = get_service()
 
@@ -109,6 +109,12 @@ batch_id = st.selectbox(
 )
 
 st.subheader("Frame the objective")
+# Provisional UI guardrail (dma.ui.source_readiness): L1 is not offered on a batch past the
+# path limit.
+readiness = batch_readiness(migration_id, batch_id)
+too_wide = readiness is not None and not readiness.ai_design_ready
+if readiness is not None and too_wide:
+    show_design_blocked(readiness)
 text = st.text_area(
     "Objective text",
     value=migration.objective_text or "",
@@ -141,7 +147,12 @@ def _poll(migration_id: str, job_id: str) -> None:
     st.rerun()
 
 
-if st.button("Frame objective", key="frame", type="primary", disabled=job_key in st.session_state):
+if st.button(
+    "Frame objective",
+    key="frame",
+    type="primary",
+    disabled=job_key in st.session_state or too_wide,
+):
     try:
         job = service.start_frame_objective(migration_id, batch_id, text)
     except ServiceError as error:

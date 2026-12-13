@@ -5,7 +5,7 @@ import json
 import streamlit as st
 
 from dma.service import ServiceError
-from dma.ui.common import get_service
+from dma.ui.common import batch_readiness, get_service, show_readiness
 
 service = get_service()
 
@@ -38,14 +38,12 @@ except ServiceError as error:
     st.error(str(error))
     st.stop()
 
-batch = batches[batch_id]
-cols = st.columns(4)
-cols[0].metric("Records", f"{batch.record_count:,}")
-cols[1].metric("Parse errors", f"{batch.parse_error_count:,}")
-cols[2].metric("Design sample", f"{profile.record_count:,}")
-cols[3].metric("Paths", f"{len(profile.paths):,}")
+readiness = batch_readiness(migration_id, batch_id)
+if readiness is not None:
+    show_readiness(readiness)
 st.caption(
-    f"Schema fingerprint `{profile.schema_fingerprint}` · profile `{profile.profile_id}`"
+    f"Design sample {profile.record_count:,} records"
+    f" · schema fingerprint `{profile.schema_fingerprint}` · profile `{profile.profile_id}`"
     f" (profiler v{profile.profiler_version}, sample size {profile.sample_size:,},"
     f" seed {profile.seed}, top {profile.top_k})"
 )

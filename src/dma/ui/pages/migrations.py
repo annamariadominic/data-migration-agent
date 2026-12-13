@@ -3,11 +3,40 @@
 import streamlit as st
 
 from dma.service import ServiceError, Upload
-from dma.ui.common import get_service
+from dma.ui.common import batch_readiness, get_service, show_readiness
+from dma.ui.source_readiness import MAX_SOURCE_PATHS
+
+# What the system does today, checked against the code: keep in step with docs/LIMITATIONS.md.
+SUPPORTED = (
+    "JSONL and NDJSON files, one JSON record per line",
+    "Nested objects, and arrays exploded into child tables",
+    "Automated schema discovery and statistical profiling",
+    "AI-assisted silver and gold table design",
+    "PySpark pipeline generation",
+    "Data quality checks, with failing rows quarantined",
+    "Confidence-scored mapping review and human approval",
+)
+LIMITATIONS = (
+    "Very wide source schemas may exceed the current AI processing budget "
+    f"(AI design is offered up to {MAX_SOURCE_PATHS:,} structural paths)",
+    "Arrays nested inside other arrays cannot be exploded into rows",
+    "Transformations are limited to the supported operator registry",
+    "AI-generated designs and mappings may need human correction",
+    "This application is a proof of concept",
+)
 
 service = get_service()
 
 st.title("Migrations")
+
+with st.container(border=True, key="capabilities"):
+    supported, limited = st.columns(2)
+    with supported:
+        st.markdown("**:material/check_circle: What it supports**")
+        st.markdown("\n".join(f"- {item}" for item in SUPPORTED))
+    with limited:
+        st.markdown("**:material/info: Current limitations**")
+        st.markdown("\n".join(f"- {item}" for item in LIMITATIONS))
 
 with st.container(border=True):
     st.subheader("New migration")
@@ -57,6 +86,10 @@ with st.container(border=True):
                         f" {batch.parse_error_count:,} parse errors."
                     )
                 st.success(message)
+                if batch is not None:
+                    readiness = batch_readiness(migration.migration_id, batch.batch_id)
+                    if readiness is not None:
+                        show_readiness(readiness)
             except ServiceError as error:
                 st.error(str(error))
 
