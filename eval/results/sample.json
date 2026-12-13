@@ -1,14 +1,14 @@
 {
-  "cache_mode": "replay_only",
+  "cache_mode": "prefer_cache",
   "code_hashes": {
-    "agent": "c2771682f71fcc59",
-    "faults": "348750b00f945e4d",
-    "reference": "348750b00f945e4d"
+    "agent": "8d7e695a4584fe97",
+    "faults": "c13e44ef5024cfb7",
+    "reference": "c13e44ef5024cfb7"
   },
-  "commit": "d81f80ca417a9022d772954aeac39a708493e4f2",
-  "detail": "20261212T163013Z-0ead6b6a-sample.detail.json",
-  "dirty": false,
-  "finished_at": "2026-12-12T16:43:59.690604Z",
+  "commit": "aee513d416e78e01b54682bdd678f14e9676e985",
+  "detail": "20261213T132016Z-88083e8a-sample.detail.json",
+  "dirty": true,
+  "finished_at": "2026-12-13T13:31:39.954539Z",
   "freeze_sha256": "3469e589851b6919800b28a12cc4f8babf9092dd06203782529bbdbe8b3ee637",
   "golden_file": "golden_records.yaml",
   "golden_sha256": "36abc5a8269bff47ddcef97fc763e70a7119c93fd7271a06fe95ecb6a1a266ea",
@@ -16,15 +16,25 @@
   "metrics": [
     {
       "calls": {
-        "replayed provider": 2
+        "replayed provider": 3
       },
       "denominator": 20,
       "id": "fixed_target.agent",
-      "note": "L4 draft spec: path and operator names, not parameters; blocked counts as none; 9 of 20 labels have source paths L4 was not shown (profile slice capped at 40 paths, no design hints): rm-002 (business.name): name; rm-004 (business.city): city; rm-005 (business.state): state; rm-006 (business.postal_code): postal_code; rm-007 (business.latitude): latitude; rm-008 (business.longitude): longitude; rm-009 (business.stars): stars; rm-010 (business.review_count): review_count; rm-011 (business.is_open): is_open",
-      "numerator": 6,
+      "note": "L4 draft spec: path and operator names, not parameters; blocked counts as none; L4 tokens: 38426 in, 2971 out over 3 calls",
+      "numerator": 10,
       "reason": "",
       "status": "measured",
       "title": "Fixed-target mapping accuracy (structural), agent"
+    },
+    {
+      "calls": {},
+      "denominator": 20,
+      "id": "fixed_target.candidate_coverage",
+      "note": "no design hints; profile slice paths per entity: business 56, business_category 56 (budget 120, ranked against the columns past it)",
+      "numerator": 20,
+      "reason": "",
+      "status": "measured",
+      "title": "Fixed-target candidate coverage: labels whose source paths L4 was shown"
     },
     {
       "calls": {},
@@ -38,67 +48,67 @@
     },
     {
       "calls": {
-        "replayed provider": 4
+        "replayed provider": 5
       },
-      "denominator": 14,
+      "denominator": 10,
       "id": "review.error_recall",
       "note": "simulated (oracle review), assisted mode; a missing mapping is an unflagged error",
-      "numerator": 14,
+      "numerator": 10,
       "reason": "",
       "status": "measured",
       "title": "Error recall"
     },
     {
       "calls": {
-        "replayed provider": 4
+        "replayed provider": 5
       },
       "denominator": 20,
       "id": "review.flag_precision",
       "note": "simulated (oracle review), assisted mode; a missing mapping is an unflagged error",
-      "numerator": 14,
+      "numerator": 10,
       "reason": "",
       "status": "measured",
       "title": "Flag precision"
     },
     {
       "calls": {
-        "replayed provider": 2
+        "replayed provider": 3
       },
       "denominator": 20,
       "id": "agent_spec.mappings",
-      "note": "11 approved as proposed, 0 blocked and rejected, 9 marked unsupported by L4, 0 labelled columns with no mapping; automated approval, not human review",
-      "numerator": 11,
+      "note": "20 approved as proposed, 0 blocked and rejected, 0 marked unsupported by L4, 0 labelled columns with no mapping; automated approval, not human review",
+      "numerator": 20,
       "reason": "",
       "status": "measured",
       "title": "Agent spec: mappings approved as proposed, of all its mappings"
     },
     {
       "calls": {
-        "replayed provider": 2
+        "replayed provider": 3
       },
-      "denominator": 4,
+      "denominator": 7,
       "id": "agent_spec.tables",
-      "note": "run published; of the design's gold, not generated: business_by_city_state, business_by_state, open_business_by_state (they read columns no runnable mapping fills)",
-      "numerator": 4,
+      "note": "run published",
+      "numerator": 7,
       "reason": "",
       "status": "measured",
       "title": "Tables the agent spec's run published"
     },
     {
       "calls": {
-        "replayed provider": 2
+        "replayed provider": 3
       },
       "denominator": 359,
       "id": "golden_agent.cells",
       "note": "run published",
-      "numerator": 268,
+      "numerator": 357,
       "reason": "",
       "status": "measured",
       "title": "Golden-record cells, agent spec (automated approval)"
     },
     {
       "calls": {
-        "replayed provider": 2
+        "replayed provider": 3
       },
       "denominator": 67,
       "id": "golden_agent.rows",
@@ -263,7 +273,7 @@
   "provenance": "provider",
   "review_mode": "assisted",
   "review_policy": "automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted",
-  "run_id": "20261212T163013Z-0ead6b6a",
+  "run_id": "20261213T132016Z-88083e8a",
   "runtime": {
     "delta-spark": "4.0.1",
     "dma": "0.1.0",
@@ -275,11 +285,11 @@
   "source_file": "yelp_academic_dataset_business.sample2000.seed42.jsonl",
   "source_sha256": "c3dbbc2a7c0e66ad8349e5a748b12b0f39f01395c863d77414366cedf3b70468",
   "specs": {
-    "agent_approved": "939a89ee67fcbf3d0969f293863b768afa8acf5516404f2cb7496da59f6d2e3a",
-    "agent_draft": "7b691aa8c0d00320408792ed781bf2e67e0100644c8b79432b1028efa5efe27a",
-    "reference": "0536f8ae89043f98e09266c3e9eb4320a012dd7fd6c38abb4830fc7af278fefa"
+    "agent_approved": "4e2d096da193e7d8b0bac8c905ee82b1585ca642a66404727d786d2ec11f364a",
+    "agent_draft": "e8754ca102ccdd668bc9dc87d9268329f30173ff1cc9634d81d54a3305688802",
+    "reference": "5be23f0f2a5da69fde0604ea639801e0550953c09ef5f9f649fa4126267897a5"
   },
-  "started_at": "2026-12-12T16:30:13.306419Z",
+  "started_at": "2026-12-13T13:20:16.996267Z",
   "suite": "eval/yelp",
   "table_format": "delta",
   "version": 2
