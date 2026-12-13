@@ -17,8 +17,9 @@ scoring", ADR-0018).
 - **Routing** in assisted mode: `blocked` stays blocked (spec validity, no score); any
   mandatory condition gives `needs_review`; a score of at least
   `provisional_accept_min_score` with the verifier, signature and transform all assessed
-  gives `provisionally_accepted`; anything else `needs_review`. Strict mode sends every
-  mapping that is not blocked to `needs_review`.
+  and target quality `clean` (ADR-0025: the outputs are clean values, a second axis that
+  never enters the score) gives `provisionally_accepted`; anything else `needs_review`.
+  Strict mode sends every mapping that is not blocked to `needs_review`.
 - **Review priority** is a separate ranking of where attention pays off: blocked first,
   then mandatory items by criticality (impact), then the rest by (100 - score) x impact.
 - **Refinements**: a confident mapping whose transform fails on a small, patterned subset
@@ -229,6 +230,18 @@ def _pct(share: float) -> str:
 
 
 def refinement(mapping: Mapping, column: Column, scoring: Scoring) -> str | None:
+    """A failure-pattern refinement, else what the target-quality findings suggest (ADR-0025),
+    unless a person accepted the column as it is."""
+    found = _failure_refinement(mapping, column, scoring)
+    if found is not None:
+        return found
+    quality = mapping.evidence.representation if mapping.evidence is not None else None
+    if quality is not None and quality.level == "issues" and quality.accepted is None:
+        return "target quality: " + "; ".join(quality.findings)
+    return None
+
+
+def _failure_refinement(mapping: Mapping, column: Column, scoring: Scoring) -> str | None:
     """A suggested change when the transform fails on a small, patterned subset of the data:
     `null_if` for placeholder strings (not for a column that cannot hold nulls: those rows
     need a decision instead), or another `parse_timestamp` format for date-like values. Only
@@ -312,6 +325,21 @@ def route(
             reviewer="assisted_routing",
             note=f"not assessed: {', '.join(missing)}; provisional acceptance needs the "
             "verifier, signature and transform assessed",
+        )
+    quality = evidence.representation
+    if quality is None or quality.level != "clean":
+        level = "not assessed" if quality is None else quality.level.replace("_", " ")
+        why = (
+            ""
+            if quality is None
+            else ": " + ("; ".join(quality.findings) if quality.findings else quality.detail)
+        )
+        accepted = f" (accepted raw: {quality.accepted})" if quality and quality.accepted else ""
+        return Review(
+            status="needs_review",
+            reviewer="assisted_routing",
+            note=f"target quality {level}{accepted}{why}; provisional acceptance needs clean "
+            "values",
         )
     if evidence.score < scoring.provisional_accept_min_score:
         return Review(

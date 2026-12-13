@@ -227,6 +227,18 @@ def status_text(m: Mapping) -> str:
     return m.review.status
 
 
+def target_quality_text(m: Mapping) -> str:
+    """Target quality (ADR-0025), shown beside the score and never part of it: `clean`,
+    `issues`, `issues (accepted: <reason> (<who>))` or `not assessed`, with no evidence or
+    evidence from before ADR-0025 read as not assessed."""
+    quality = m.evidence.representation if m.evidence is not None else None
+    if quality is None:
+        return "not assessed"
+    if quality.level == "issues" and quality.accepted is not None:
+        return f"issues (accepted: {quality.accepted})"
+    return quality.level.replace("_", " ")
+
+
 def evidence_lines(m: Mapping) -> list[str]:
     source = ", ".join(str(p) for p in m.source_paths) or "-"
     lines = [f"{m.mapping_id}  {m.target} <- {source}  {status_text(m)}"]
@@ -234,6 +246,13 @@ def evidence_lines(m: Mapping) -> list[str]:
     if evidence is None:
         return [*lines, "  no evidence"]
     lines.append(f"  score {evidence.score} (a heuristic, not a probability), {m.coverage_text}")
+    quality = evidence.representation
+    lines.append(
+        f"  target quality: {target_quality_text(m)}"
+        + ("" if quality is None else f": {quality.detail}")
+    )
+    if quality is not None:
+        lines.extend(f"    {finding}" for finding in quality.findings)
     for name, signal in evidence.signals.items():
         level = signal.level or "not assessed"
         lines.append(f"  {name}: {level}, {signal.points} points: {signal.detail}")

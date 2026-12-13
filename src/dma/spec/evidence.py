@@ -139,6 +139,28 @@ class Verification(StrictModel):
     """The L5 call's cache entry; whether it was live or replayed is in the call log."""
 
 
+class Representation(StrictModel):
+    """Target quality (ADR-0025), a second axis beside the evidence score and never part of
+    it: whether the column's executed outputs are clean values or still spell the source.
+
+    `clean`: assessed and nothing found. `issues`: assessed, with `findings`. `not_assessed`:
+    too few outputs, no outputs (not run), or a column type the measures do not cover; never
+    shown as clean. `accepted` holds the design decision's reason and who when a person
+    accepted the column with its source representation (`accept_raw`)."""
+
+    level: Literal["clean", "issues", "not_assessed"]
+    detail: str
+    findings: tuple[str, ...] = ()
+    counts: dict[str, int] = {}
+    accepted: str | None = None
+
+    @model_validator(mode="after")
+    def _findings_match_the_level(self) -> Self:
+        if (self.level == "issues") != bool(self.findings):
+            raise ValueError("an issues level, and only that, lists its findings")
+        return self
+
+
 class Evidence(StrictModel):
     signals: Signals
     sample: SampleStats | None = None
@@ -148,6 +170,8 @@ class Evidence(StrictModel):
     candidates: tuple[Candidate, ...] = ()
     verification: Verification | None = None
     pairs: tuple[SamplePair, ...] = ()
+    representation: Representation | None = None
+    """None in evidence gathered before ADR-0025: read as not assessed."""
 
     @model_validator(mode="after")
     def _facet_scores(self) -> Self:
@@ -181,7 +205,7 @@ class MandatoryReason(StrictModel):
 
 
 EVIDENCE_ALGORITHMS = {
-    "sample_execute": "mappings/2",
+    "sample_execute": "mappings/3",  # 3: representation counts (ADR-0025)
     "candidate_search": "one-step/2",
     "pair_selection": "weighted/2",
 }

@@ -302,6 +302,19 @@ def mapping_measurements(spec, requests, **changes) -> dict:
                 for n in range(25)
             ],
             "candidates": [{**c, "outputs": 40, "facets": {}} for c in request["candidates"]],
+            # outputs v0..v24 are plain strings: clean target quality for a string column
+            "representation": (
+                {
+                    "strings": 40,
+                    "quoted": 0,
+                    "null_literal": 0,
+                    "boolean_literal": 0,
+                    "number": 0,
+                    "leading_zero": 0,
+                }
+                if column.type == "string"
+                else None
+            ),
         } | changes.get(mid, {})
     return out
 

@@ -10,7 +10,14 @@ from design_helpers import FIELDS, frozen_design
 
 from dma.config import load_config
 from dma.service import routing
-from dma.spec.evidence import Evidence, SamplePair, SampleStats, Signal, Signals
+from dma.spec.evidence import (
+    Evidence,
+    Representation,
+    SamplePair,
+    SampleStats,
+    Signal,
+    Signals,
+)
 from dma.spec.models import MigrationSpec
 from dma.spec.objective import CriticalField, KeyQuestion, MigrationObjective
 
@@ -44,8 +51,12 @@ def scoring(config_path):
     return load_config(config_path, env_file=None).config.scoring
 
 
-def _evidence(failed=0, failures=(), nulls=None, **levels) -> Evidence:
-    """Evidence at the best level of every signal but those given; None is not assessed."""
+CLEAN = Representation(level="clean", detail="100 outputs measured")
+
+
+def _evidence(failed=0, failures=(), nulls=None, representation=CLEAN, **levels) -> Evidence:
+    """Evidence at the best level of every signal but those given; None is not assessed.
+    Target quality is clean unless `representation` says otherwise."""
     signals = {}
     for name, best in BEST.items():
         level = levels.get(name, best)
@@ -65,6 +76,7 @@ def _evidence(failed=0, failures=(), nulls=None, **levels) -> Evidence:
             nulls_introduced=failed if nulls is None else nulls,
         ),
         pairs=pairs,
+        representation=representation,
     )
 
 
@@ -452,3 +464,38 @@ def test_points_that_rise_as_evidence_weakens_or_exceed_100_are_refused(scoring)
     )
     with pytest.raises(ValidationError, match="above 100"):
         type(scoring).model_validate(over)
+
+
+# --- target quality (ADR-0025) -----------------------------------------------------------------
+
+
+QUOTED = ("40% of outputs are still quoted literals (u'x', 'x'): parse_embedded ...",)
+
+
+def test_target_quality_issues_never_provisionally_accept_and_suggest_a_fix(scoring):
+    issues = Representation(level="issues", detail="100 outputs measured", findings=QUOTED)
+    mapping = _assess(_spec(_evidence(representation=issues)), scoring)
+    assert mapping.score == 100, "target quality never enters the score"
+    assert mapping.review.status == "needs_review"
+    assert "target quality issues" in (mapping.review.note or "")
+    assert mapping.refinement == "target quality: " + QUOTED[0]
+
+
+def test_unassessed_target_quality_is_never_read_as_clean(scoring):
+    for quality in (
+        None,
+        Representation(level="not_assessed", detail="12 non-null outputs, fewer than 30"),
+    ):
+        mapping = _assess(_spec(_evidence(representation=quality)), scoring)
+        assert mapping.review.status == "needs_review"
+        assert "target quality not assessed" in (mapping.review.note or "")
+
+
+def test_accepted_raw_is_shown_and_suggests_nothing(scoring):
+    accepted = Representation(
+        level="issues", detail="100 outputs measured", findings=QUOTED, accepted="as sent (anna)"
+    )
+    mapping = _assess(_spec(_evidence(representation=accepted)), scoring)
+    assert mapping.review.status == "needs_review"
+    assert "accepted raw: as sent (anna)" in (mapping.review.note or "")
+    assert mapping.refinement is None

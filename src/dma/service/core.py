@@ -1192,6 +1192,8 @@ class Service:
             for result in results:
                 verified.update(result.verified)
                 unverified.update(result.missing)
+        embedded = frozenset(p.path for p in profile.paths if p.embedded is not None)
+        accepted = self._accepted_raw(migration_id, record)
         mappings = []
         for m in spec.mappings:
             if m not in runnable:
@@ -1208,11 +1210,25 @@ class Service:
                 unverified=unverified.get(m.mapping_id, ""),
                 pairs=pairs[m.mapping_id],
                 scoring=scoring,
+                embedded=embedded,
+                accepted=accepted.get(m.target),
             )
             mappings.append(m.model_copy(update={"evidence": gathered}))
         return MigrationSpec.from_json(
             spec.model_copy(update={"mappings": tuple(mappings)}).to_json()
         )
+
+    def _accepted_raw(self, migration_id: str, record: DesignVersion) -> dict[str, str]:
+        """`entity.column` -> "reason (who)" for each column the design decision accepted
+        with its source representation (ADR-0025)."""
+        decision = design_validation.load_decision(
+            self.workspace, migration_id, record.design_version
+        )
+        if decision is None:
+            return {}
+        return {
+            f"{a.entity}.{a.column}": f"{a.reason} ({decision.who})" for a in decision.accept_raw
+        }
 
     def _validation_sample(
         self,

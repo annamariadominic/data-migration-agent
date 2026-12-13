@@ -135,6 +135,12 @@ class Scoring(_Strict):
     """Review priority, for all three impact fields: (100 - score) x impact; keys and
     relationships, then business-critical fields, then the rest."""
     refinement_max_failed_share: Share = 0.1
+    representation_issue_min: Share = 0.02
+    """Representation (ADR-0025): more than this share of a string column's outputs still
+    quoted, or still the text None or null, is an issue."""
+    representation_encoded_min: Share = 0.95
+    """Representation: at least this share of boolean literals (or, for a measure or flag,
+    numbers without leading zeros) in a string column is an issue for the design."""
     """A refinement is suggested only when at most this share of non-null inputs failed."""
     l5_pairs_per_mapping: int
     l5_max_failure_pairs: int

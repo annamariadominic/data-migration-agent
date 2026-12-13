@@ -263,3 +263,20 @@ def test_frequency_weighted_groups_reach_beyond_the_most_frequent(spark):
     assert "4" in first[:5] and "3" in first[:20]  # frequent values come early
     assert sum(1 for v in first if v not in ("4", "3")) >= 190  # rare values are reachable
     assert draw("7:m-002") != first
+
+
+@pytest.mark.spark
+def test_representation_counts_how_string_outputs_spell_their_source(spark):
+    from dma.jobs.sample_execute import _representation
+
+    values = ["u'free'", "'no'", "None", "True", "False", "042", "17", "4.5", "plain", None]
+    frame = spark.createDataFrame([(v,) for v in values], "_out string")
+    assert _representation(frame, "_out") == {
+        "strings": 9,
+        "quoted": 2,
+        "null_literal": 1,
+        "boolean_literal": 2,
+        "number": 3,
+        "leading_zero": 1,
+    }
+    assert _representation(spark.createDataFrame([(1,)], "_out bigint"), "_out") is None

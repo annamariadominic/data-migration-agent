@@ -53,6 +53,7 @@ from dma.spec.contract import ContractPath, ContractTypes
 from dma.spec.evidence import (
     Candidate,
     Evidence,
+    Representation,
     SamplePair,
     SampleStats,
     Signal,
@@ -65,6 +66,7 @@ from dma.spec.models import Column, Entity, ExplodeRowSource, Mapping, Migration
 from dma.spec.operators import (
     Cast,
     OperatorCall,
+    ParseEmbedded,
     ParseTimestamp,
     SplitToArray,
     ToBoolean,
@@ -635,6 +637,8 @@ def mapping_evidence(
     unverified: str,
     pairs: tuple[SamplePair, ...],
     scoring: Scoring,
+    embedded: frozenset[str] = frozenset(),
+    accepted: str | None = None,
 ) -> Evidence:
     """One mapping's evidence from what its sample execution measured (None when the job did
     not run, `not_run` saying why; a measurement with `error` when Spark could not analyse
@@ -674,7 +678,118 @@ def mapping_evidence(
         candidates=kept,
         verification=verification,
         pairs=pairs,
+        representation=representation(
+            mapping,
+            entity,
+            column,
+            stats=stats,
+            counts=None if measured is None else measured.get("representation"),
+            not_run=not_run,
+            embedded=embedded,
+            accepted=accepted,
+            scoring=scoring,
+        ),
     )
+
+
+TEXT_ROLES = frozenset({"name", "text"})
+TYPED_ROLES = frozenset({"measure", "flag"})
+
+
+def representation(
+    mapping: Mapping,
+    entity: Entity,
+    column: Column,
+    *,
+    stats: SampleStats | None,
+    counts: dict[str, int] | None,
+    not_run: str,
+    embedded: frozenset[str],
+    accepted: str | None,
+    scoring: Scoring,
+) -> Representation:
+    """Target quality from the executed outputs (ADR-0025): clean values, or outputs that
+    still spell the source. Never folded into the score; routing needs it clean."""
+    findings: list[str] = []
+    reads_embedded = [
+        str(p) for p in mapping.source_paths if str(record_root(entity, p)) in embedded
+    ]
+    first = mapping.transform[0] if mapping.transform else None
+    if reads_embedded and not isinstance(first, ParseEmbedded):
+        findings.append(
+            f"reads the embedded object at {', '.join(reads_embedded)} whole, as its source "
+            "text: parse it with parse_embedded (then get_field for a key)"
+        )
+    if stats is None:
+        return _represented(findings, f"sample execution did not run: {not_run}", {}, accepted)
+    if column.type.startswith("array"):
+        return _represented(findings, "array columns are not measured", {}, accepted)
+    outputs = stats.non_null_outputs
+    if outputs < scoring.signature_min_outputs:
+        return _represented(
+            findings,
+            f"{outputs} non-null outputs, fewer than {scoring.signature_min_outputs}",
+            {},
+            accepted,
+        )
+    if counts is None:
+        detail = f"typed {column.type}: {outputs} outputs"
+        return _represented(findings, detail, {}, accepted, assessed=True)
+    strings = counts.get("strings", 0)
+    if strings:
+
+        def share(key: str) -> float:
+            return counts.get(key, 0) / strings
+
+        issue = scoring.representation_issue_min
+        if share("quoted") > issue:
+            findings.append(
+                f"{_pct(share('quoted'))} of outputs are still quoted literals (u'x', 'x'): "
+                "parse_embedded with a string ddl, or map_values when quoted and bare mix"
+            )
+        if share("null_literal") > issue:
+            findings.append(
+                f"{_pct(share('null_literal'))} of outputs are the text None or null: "
+                "null_if, or parse_embedded, makes them null"
+            )
+        encoded = scoring.representation_encoded_min
+        if share("boolean_literal") >= encoded and column.semantic_role not in TEXT_ROLES:
+            findings.append(
+                f"{_pct(share('boolean_literal'))} of outputs are boolean literals in a string "
+                "column: the design should type it boolean"
+            )
+        if (
+            share("number") >= encoded
+            and not counts.get("leading_zero")
+            and column.semantic_role in TYPED_ROLES
+        ):
+            findings.append(
+                f"{_pct(share('number'))} of outputs are numbers in a string "
+                f"{column.semantic_role} column: the design should type it numeric"
+            )
+    detail = f"{outputs} outputs measured"
+    return _represented(findings, detail, dict(counts), accepted, assessed=True)
+
+
+def _represented(
+    findings: list[str],
+    detail: str,
+    counts: dict[str, int],
+    accepted: str | None,
+    *,
+    assessed: bool = False,
+) -> Representation:
+    if findings:
+        return Representation(
+            level="issues",
+            detail=detail,
+            findings=tuple(findings),
+            counts=counts,
+            accepted=accepted,
+        )
+    if not assessed:
+        return Representation(level="not_assessed", detail=detail, counts=counts)
+    return Representation(level="clean", detail=detail, counts=counts)
 
 
 def profile_lines(spec: MigrationSpec, mapping: Mapping, profile: SampleProfile) -> str:

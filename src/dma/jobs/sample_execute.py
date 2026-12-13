@@ -40,7 +40,7 @@ from pydantic import TypeAdapter
 from pyspark.errors import AnalysisException
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import StructType
+from pyspark.sql.types import StringType, StructType
 
 from dma.codegen import call_expr, mapping_plan, source_expr
 from dma.runtime import embedded, ops
@@ -439,9 +439,39 @@ def _measure_mapping(
         facets = _facet_shares(measured, "_out", domain, cardinality)
         grouped = measured.groupBy("_input_json", "_output_json", "_failed", "_edge").count()
         groups = _groups(grouped, seed)
+        representation = _representation(measured, "_out")
     finally:
         measured.unpersist()
-    return {**counted.asDict(), "facets": facets, "groups": groups}
+    return {
+        **counted.asDict(),
+        "facets": facets,
+        "groups": groups,
+        "representation": representation,
+    }
+
+
+QUOTED_OUTPUT = r"""^u?(?:'.*'|".*")$"""
+NUMBER_OUTPUT = r"^[+-]?(?:\d+\.?\d*|\.\d+)$"
+LEADING_ZERO_OUTPUT = r"^[+-]?0\d"
+
+
+def _representation(measured: DataFrame, name: str) -> dict[str, int] | None:
+    """How a string column's outputs still spell their source (ADR-0025): quoted literals,
+    bare null literals, boolean literals, numbers, and numbers with a leading zero (identifier
+    evidence). None for a column of any other type: its type already says what it holds."""
+    if not isinstance(measured.schema[name].dataType, StringType):
+        return None
+    out = F.col(name)
+    row = measured.select(
+        F.count(out).alias("strings"),
+        F.count(F.when(out.rlike(QUOTED_OUTPUT), 1)).alias("quoted"),
+        F.count(F.when(out.isin("None", "null"), 1)).alias("null_literal"),
+        F.count(F.when(out.isin("True", "False", "true", "false"), 1)).alias("boolean_literal"),
+        F.count(F.when(out.rlike(NUMBER_OUTPUT), 1)).alias("number"),
+        F.count(F.when(out.rlike(LEADING_ZERO_OUTPUT), 1)).alias("leading_zero"),
+    ).first()
+    assert row is not None
+    return row.asDict()
 
 
 def _groups(grouped: DataFrame, seed: str) -> list[dict[str, Any]]:
