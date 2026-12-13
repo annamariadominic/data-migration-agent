@@ -1,16 +1,16 @@
 # Evaluation: eval/yelp, profile fixture
 
-- Run: `20261213T152500Z-f68d9f49`, canonical, LLM outputs: provider
+- Run: `20261213T223027Z-c8809c0c`, canonical, LLM outputs: provider
 - Source: `yelp_like_50.jsonl` (sha256 `a02752f63f13…`)
 - Golden records: `golden_records.yaml` (sha256 `533b5490f764…`)
 - Freeze: `3469e589851b…`
-- Commit: `c1506c1a51eaea6da719e58d07b39bc00d12f317`
-- Run at: 2026-12-13T15:25:00.551503+00:00 to 2026-12-13T15:35:54.976549+00:00
+- Commit: `1ba77ec12d012e84c4628e2a6bce9526809eaa88`
+- Run at: 2026-12-13T22:30:27.031604+00:00 to 2026-12-13T22:49:09.719569+00:00
 - Review: assisted mode; policy: automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted
 - Cache mode: prefer_cache; table format: delta
-- Models: L4 anthropic/claude-sonnet-5-5 → claude-sonnet-5-5, L5 openai/gpt-6.2-sol → gpt-6.2-sol
-- Prompt versions: L4 mapping/v1, L5 verification/v2
-- Scoring rules: sha256 `121c620f4ae4…`
+- Models: L2 anthropic/claude-sonnet-5-5 → claude-sonnet-5-5, L4 anthropic/claude-sonnet-5-5 → claude-sonnet-5-5, L5 openai/gpt-6.2-sol → gpt-6.2-sol
+- Prompt versions: L2 design/v3, L4 mapping/v1, L5 verification/v2
+- Scoring rules: sha256 `ed445418e01d…`
 
 Counts, not percentages: samples are small. Structural mapping accuracy checks paths and
 operator names, not parameters; output correctness is in the golden-record metrics. The
@@ -27,6 +27,21 @@ evidence score is a heuristic, not a calibrated probability.
 | Tables the agent spec's run published | 6 of 6 | replayed provider (2) | run published; of the design's gold, not generated: business_by_city_state (gold table business_by_city_state after L4: it reads business.review_count, which no runnable mapping fills, so it would be all null) |
 | Golden-record cells, agent spec (automated approval) | 109 of 113 | replayed provider (2) | run published |
 | Golden-record rows accounted for, agent spec (automated approval) | 22 of 22 | replayed provider (2) | run published |
+| Agent design: data checks passed, of those assessed | 26 of 28 | no LLM | 1 not assessed; failed, overridden under the evaluation policy |
+| Agent design: reference columns with a corresponding column | 15 of 16 | live provider (4) | of the reference columns this source can fill (4 it cannot left out); matched by entity, source path (L2's hints) and extracted key (L4's get_field); a reference column with no match misses |
+| Agent design: reference columns matched with the reference type | 12 of 16 | live provider (4) | of the reference columns this source can fill (4 it cannot left out); matched by entity, source path (L2's hints) and extracted key (L4's get_field); a reference column with no match misses |
+| Agent design: reference columns matched with the reference type family | 15 of 16 | live provider (4) | of the reference columns this source can fill (4 it cannot left out); matched by entity, source path (L2's hints) and extracted key (L4's get_field); a reference column with no match misses |
+| Agent spec: source leaves a mapping reads | 23 of 24 | live provider (1) | of the contract leaves; reported, not scored right or wrong (detail lists each) |
+| Agent spec: source leaves left unmapped | 1 of 24 | live provider (1) | of the contract leaves; reported, not scored right or wrong (detail lists each) |
+| Agent spec: source leaves excluded | 0 of 24 | live provider (1) | of the contract leaves; reported, not scored right or wrong (detail lists each) |
+| Agent spec: source leaves marked unsupported | 0 of 24 | live provider (1) | of the contract leaves; reported, not scored right or wrong (detail lists each) |
+| Agent spec: embedded-structure paths whose keys it extracts | 0 of 1 | live provider (4) | of the embedded-structure paths in the profile; reported, not scored right or wrong (detail lists each) |
+| Agent spec: embedded-structure paths read whole as one value | 1 of 1 | live provider (4) | of the embedded-structure paths in the profile; reported, not scored right or wrong (detail lists each) |
+| Agent spec: embedded-structure paths disposed of | 0 of 1 | live provider (4) | of the embedded-structure paths in the profile; reported, not scored right or wrong (detail lists each) |
+| Agent design spec: mappings approved as proposed, of all its mappings | 24 of 25 | live provider (3) | 0 blocked and rejected, 1 marked unsupported by L4; automated approval, not human review |
+| Tables the agent design spec's run published | 3 of 3 | live provider (6) | run published; 16 cells of columns this source cannot fill not scored |
+| Golden-record cells, agent design end to end (automated approval) | 86 of 97 | live provider (6) | run published; 16 cells of columns this source cannot fill not scored; agent rows renamed to reference names, compared in reference types |
+| Golden-record rows accounted for, agent design end to end | 22 of 22 | live provider (6) | run published; 16 cells of columns this source cannot fill not scored |
 | Tables the reference pipeline published | 7 of 7 | no LLM | run published; a table it did not publish leaves its rows unscored as misses |
 | Golden-record cells, reference pipeline | 113 of 113 | no LLM | reference spec through the generated pipeline |
 | Golden-record rows accounted for, reference pipeline | 22 of 22 | no LLM | reference spec through the generated pipeline |
