@@ -22,7 +22,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from dma.agent.operators import OperatorProposal, catalogue, operator_call
+from dma.agent.operators import OperatorProposal, brief_catalogue, catalogue, operator_call
 from dma.llm import LLMClient, LLMError, LLMOutput, LLMOutputInvalid
 from dma.profile.models import SampleProfile
 from dma.spec.contract import ContractPath
@@ -44,7 +44,7 @@ from dma.spec.objective import MigrationObjective
 from dma.spec.paths import SpecPath, from_record_root
 
 MAX_REPAIRS = 2
-PROMPT = "design/v3"
+PROMPT = "design/v4"
 PRE_TRANSFORM_OPS = ("parse_embedded", "split_to_array")
 """Registry operators that can make an explode's array out of a string."""
 COLUMN_TYPES = (
@@ -170,6 +170,7 @@ def design_silver(
         ),
         "leaves": _escaped("\n".join(f.path for f in fields if f.type not in ("struct", "array"))),
         "pre_transforms": catalogue(PRE_TRANSFORM_OPS),
+        "operators": brief_catalogue(),
         "column_types": COLUMN_TYPES,
         "reserved_tables": ", ".join(RESERVED_TABLES),
         "reserved_columns": ", ".join(RESERVED_COLUMNS),

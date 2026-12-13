@@ -70,6 +70,12 @@ def catalogue(names: Iterable[str] | None = None) -> str:
     return "\n".join(lines)
 
 
+def brief_catalogue() -> str:
+    """The registry as one line per operator, what it does only: for L2, which designs the
+    columns mapping fills and needs to know what mapping can do, not how to call it."""
+    return "\n".join(f"- {name}: {REGISTRY[name].catalogue}" for name in sorted(REGISTRY))
+
+
 def _schema_type(prop: dict) -> str:
     """A JSON-schema property as a short type description."""
     if "enum" in prop:
