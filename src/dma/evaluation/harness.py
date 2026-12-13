@@ -54,7 +54,7 @@ from pathlib import Path
 
 from dma import __version__
 from dma import runtime as dma_runtime
-from dma.agent.mapping import PROFILE_SLICE_CAP, slice_paths
+from dma.agent.mapping import PROFILE_SLICE_BUDGET, slice_paths
 from dma.evaluation import scoring
 from dma.evaluation.benchmark import executable_spec, load_prerequisites
 from dma.evaluation.faults import apply_drift, inject_faults
@@ -394,8 +394,16 @@ def _evaluate(
         "Fixed-target mapping accuracy (structural), agent",
         score_spec(suite.mappings, draft, types, unsupported=unsupported),
         calls=l4,
-        note="L4 draft spec: path and operator names, not parameters; blocked counts as none"
-        + _unshown_note(suite.design.design, suite.mappings.mappings, contract.fields),
+        note="L4 draft spec: path and operator names, not parameters; blocked counts as none; "
+        + _tokens_note(log, "L4"),
+    )
+    hidden = unshown_labels(suite.design.design, suite.mappings.mappings, contract.fields)
+    labels = len(suite.mappings.mappings)
+    run.add(
+        "fixed_target.candidate_coverage",
+        "Fixed-target candidate coverage: labels whose source paths L4 was shown",
+        Score(labels - len(hidden), labels, tuple(hidden)),
+        note=_coverage_note(suite.design.design, contract.fields, hidden),
     )
     run.add(
         "fixed_target.baseline",
@@ -856,9 +864,10 @@ def _kill_group(proc: subprocess.Popen) -> None:
 def unshown_labels(
     design: TargetDesign, labels: Sequence[ReferenceMapping], fields: Sequence[ContractPath]
 ) -> list[str]:
-    """The labels whose source paths L4 was never shown: its profile slice holds the hinted
-    paths, then other compatible leaves, up to `PROFILE_SLICE_CAP`. The reference design
-    carries no hints, so on a wide source the cap decides what L4 can map."""
+    """The labels whose source paths L4 was never shown, recomputed with `slice_paths` exactly
+    as L4's prompt was built: every hinted path, then every other eligible leaf when they fit
+    in `PROFILE_SLICE_BUDGET`, else the leaves ranked against the columns. The reference
+    design carries no hints, so on a source wider than the budget the ranking decides."""
     types = ContractTypes(fields)
     entities = {e.name: e for e in design.entities}
     shown = {e.name: [p.segments for p in slice_paths(e, types)] for e in design.entities}
@@ -884,16 +893,36 @@ def _related(a: tuple, b: tuple) -> bool:
     return a[: len(b)] == b or b[: len(a)] == a
 
 
-def _unshown_note(
-    design: TargetDesign, labels: Sequence[ReferenceMapping], fields: Sequence[ContractPath]
+def _coverage_note(
+    design: TargetDesign, fields: Sequence[ContractPath], hidden: Sequence[str]
 ) -> str:
-    hidden = unshown_labels(design, labels, fields)
-    if not hidden:
-        return ""
-    return (
-        f"; {len(hidden)} of {len(labels)} labels have source paths L4 was not shown (profile "
-        f"slice capped at {PROFILE_SLICE_CAP} paths, no design hints): {'; '.join(hidden)}"
+    """What L4's profile slice held per entity, and which labels it left out (their ids and
+    paths are the suite's, not golden records)."""
+    types = ContractTypes(fields)
+    sizes = ", ".join(f"{e.name} {len(slice_paths(e, types))}" for e in design.entities)
+    note = (
+        f"no design hints; profile slice paths per entity: {sizes} (budget "
+        f"{PROFILE_SLICE_BUDGET}, ranked against the columns past it)"
     )
+    if hidden:
+        note += f"; not shown: {'; '.join(hidden)}"
+    return note
+
+
+def _tokens_note(log: list[dict], stage: str) -> str:
+    """Input and output tokens of the stage's answered calls, as the call log recorded them
+    (a replayed call carries the tokens of its recording)."""
+    answered = [r for r in log if r.get("stage") == stage and not r.get("error")]
+    known = [r for r in answered if r.get("input_tokens") is not None]
+    if not answered:
+        return f"{stage} tokens: no answered call"
+    tokens = (
+        f"{stage} tokens: {sum(r['input_tokens'] for r in known)} in, "
+        f"{sum(r.get('output_tokens') or 0 for r in known)} out over {len(answered)} calls"
+    )
+    if len(known) < len(answered):
+        tokens += f" ({len(answered) - len(known)} with tokens unknown)"
+    return tokens
 
 
 def _unaffected_note(clean: Observed, faulted: Observed) -> str:

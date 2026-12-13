@@ -240,9 +240,14 @@ def test_labels_whose_paths_fall_outside_the_l4_profile_slice_are_named():
     narrow = [_Field(p, "string") for p in roots]
     shown = unshown_labels(design, labels, narrow)
     assert not [h for h in shown if h.startswith(("rm-002 ", "rm-020 "))]  # @elem → categories
-    # 45 attribute strings sort before `name`: the 40-path slice never reaches it
+    assert "rm-004 (business.city): city" not in shown
+    # 45 attribute strings before `name` fit in the budget: nothing is left out for them
     wide = [_Field(f"attributes.`A{n:02d}`", "string") for n in range(45)] + narrow
     hidden = unshown_labels(design, labels, wide)
-    assert "rm-002 (business.name): name" in hidden
-    assert "rm-004 (business.city): city" in hidden
-    assert "rm-020 (business_category.category): @elem" in hidden  # categories is past the cap
+    assert not [h for h in hidden if h.startswith(("rm-002 ", "rm-004 ", "rm-020 "))]
+    # past the budget the slice is ranked: the root fields named like the columns stay in
+    wider = [_Field(f"attributes.`A{n:03d}`", "string") for n in range(400)] + narrow
+    hidden = unshown_labels(design, labels, wider)
+    assert not [h for h in hidden if h.startswith(("rm-002 ", "rm-004 ", "rm-005 "))]
+    # a label whose path the contract does not hold is still named
+    assert "rm-009 (business.stars): stars" in hidden
