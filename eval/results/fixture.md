@@ -1,11 +1,11 @@
 # Evaluation: eval/yelp, profile fixture
 
-- Run: `20261213T133231Z-14da57ed`, canonical, LLM outputs: provider
+- Run: `20261213T152500Z-f68d9f49`, canonical, LLM outputs: provider
 - Source: `yelp_like_50.jsonl` (sha256 `a02752f63f13…`)
 - Golden records: `golden_records.yaml` (sha256 `533b5490f764…`)
 - Freeze: `3469e589851b…`
-- Commit: `ab1bc35f3ada059dcfbe191969b22e1384f7f435`
-- Run at: 2026-12-13T13:32:31.911863+00:00 to 2026-12-13T13:41:56.219639+00:00
+- Commit: `c1506c1a51eaea6da719e58d07b39bc00d12f317`
+- Run at: 2026-12-13T15:25:00.551503+00:00 to 2026-12-13T15:35:54.976549+00:00
 - Review: assisted mode; policy: automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted
 - Cache mode: prefer_cache; table format: delta
 - Models: L4 anthropic/claude-sonnet-5-5 → claude-sonnet-5-5, L5 openai/gpt-6.2-sol → gpt-6.2-sol
@@ -19,12 +19,12 @@ evidence score is a heuristic, not a calibrated probability.
 | Metric | Result | LLM outputs | Note |
 | --- | --- | --- | --- |
 | Fixed-target mapping accuracy (structural), agent | 10 of 20 | replayed provider (2) | L4 draft spec: path and operator names, not parameters; blocked counts as none; L4 tokens: 17040 in, 2903 out over 2 calls |
-| Fixed-target candidate coverage: labels whose source paths L4 was shown | 16 of 20 | no LLM | no design hints; profile slice paths per entity: business 24, business_category 24 (budget 120, ranked against the columns past it); not shown: rm-013 (business.alcohol): attributes.`Alcohol` (not in the source contract); rm-014 (business.restaurants_delivery): attributes.`RestaurantsDelivery` (not in the source contract); rm-015 (business.outdoor_seating): attributes.`OutdoorSeating` (not in the source contract); rm-018 (business.ambience_casual): attributes.`Ambience` (not in the source contract) |
+| Fixed-target candidate coverage: labels whose source paths L4 was shown, of those the source contract holds | 16 of 16 | no LLM | no design hints; candidate paths per entity: business 24 of 24 (all shown), business_category 24 of 24 (all shown); not counted, 4 label(s) whose paths the source contract does not hold: rm-013 (business.alcohol): attributes.`Alcohol` (not in the source contract); rm-014 (business.restaurants_delivery): attributes.`RestaurantsDelivery` (not in the source contract); rm-015 (business.outdoor_seating): attributes.`OutdoorSeating` (not in the source contract); rm-018 (business.ambience_casual): attributes.`Ambience` (not in the source contract) |
 | Fixed-target mapping accuracy (structural), name baseline | 9 of 20 | no LLM | name similarity and type compatibility, fixed threshold 0.5; same scorer |
 | Error recall | 10 of 10 | replayed provider (4) | simulated (oracle review), assisted mode; a missing mapping is an unflagged error |
 | Flag precision | 10 of 20 | replayed provider (4) | simulated (oracle review), assisted mode; a missing mapping is an unflagged error |
 | Agent spec: mappings approved as proposed, of all its mappings | 15 of 20 | replayed provider (2) | 15 approved as proposed, 0 blocked and rejected, 5 marked unsupported by L4, 0 labelled columns with no mapping; automated approval, not human review |
-| Tables the agent spec's run published | 6 of 6 | replayed provider (2) | run published; of the design's gold, not generated: business_by_city_state |
+| Tables the agent spec's run published | 6 of 6 | replayed provider (2) | run published; of the design's gold, not generated: business_by_city_state (gold table business_by_city_state after L4: it reads business.review_count, which no runnable mapping fills, so it would be all null) |
 | Golden-record cells, agent spec (automated approval) | 109 of 113 | replayed provider (2) | run published |
 | Golden-record rows accounted for, agent spec (automated approval) | 22 of 22 | replayed provider (2) | run published |
 | Tables the reference pipeline published | 7 of 7 | no LLM | run published; a table it did not publish leaves its rows unscored as misses |

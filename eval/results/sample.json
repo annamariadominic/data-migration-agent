@@ -5,10 +5,10 @@
     "faults": "c13e44ef5024cfb7",
     "reference": "c13e44ef5024cfb7"
   },
-  "commit": "ab1bc35f3ada059dcfbe191969b22e1384f7f435",
-  "detail": "20261213T134202Z-695b5198-sample.detail.json",
+  "commit": "c1506c1a51eaea6da719e58d07b39bc00d12f317",
+  "detail": "20261213T153601Z-a001cff9-sample.detail.json",
   "dirty": true,
-  "finished_at": "2026-12-13T13:53:08.339015Z",
+  "finished_at": "2026-12-13T15:49:00.149792Z",
   "freeze_sha256": "3469e589851b6919800b28a12cc4f8babf9092dd06203782529bbdbe8b3ee637",
   "golden_file": "golden_records.yaml",
   "golden_sha256": "36abc5a8269bff47ddcef97fc763e70a7119c93fd7271a06fe95ecb6a1a266ea",
@@ -30,11 +30,11 @@
       "calls": {},
       "denominator": 20,
       "id": "fixed_target.candidate_coverage",
-      "note": "no design hints; profile slice paths per entity: business 56, business_category 56 (budget 120, ranked against the columns past it)",
+      "note": "no design hints; candidate paths per entity: business 56 of 56 (all shown), business_category 56 of 56 (all shown)",
       "numerator": 20,
       "reason": "",
       "status": "measured",
-      "title": "Fixed-target candidate coverage: labels whose source paths L4 was shown"
+      "title": "Fixed-target candidate coverage: labels whose source paths L4 was shown, of those the source contract holds"
     },
     {
       "calls": {},
@@ -273,7 +273,7 @@
   "provenance": "provider",
   "review_mode": "assisted",
   "review_policy": "automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted",
-  "run_id": "20261213T134202Z-695b5198",
+  "run_id": "20261213T153601Z-a001cff9",
   "runtime": {
     "delta-spark": "4.0.1",
     "dma": "0.1.0",
@@ -285,11 +285,11 @@
   "source_file": "yelp_academic_dataset_business.sample2000.seed42.jsonl",
   "source_sha256": "c3dbbc2a7c0e66ad8349e5a748b12b0f39f01395c863d77414366cedf3b70468",
   "specs": {
-    "agent_approved": "9289ba8402362dd8b3effa7e41f4b5554365a908cfc26c533051d3b8a6b04814",
-    "agent_draft": "d4e41ea644ac1fcd2077681d7a83ecaba984cc2cd55dda0b8cc09b20a00920bd",
-    "reference": "9232bad87f17592d883dd487895d372fc629a330a636473e5f24b41f15c28a1e"
+    "agent_approved": "490b64877ac31afc90e5c2e83c2c373a3f170c1b047614abd3ecd489d8512ad4",
+    "agent_draft": "77a2fbce9bb84a54d9002f744e4323529cffbdb7f4c8e4cd92077f5324968851",
+    "reference": "368765ca2f9c0aaf8256eb505a05d0717766cfdd89a15b23a93d07e25b9d15a5"
   },
-  "started_at": "2026-12-13T13:42:02.192687Z",
+  "started_at": "2026-12-13T15:36:01.621694Z",
   "suite": "eval/yelp",
   "table_format": "delta",
   "version": 2
