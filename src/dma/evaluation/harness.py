@@ -863,6 +863,7 @@ def _agent_design(
             tuple(f"{c.entity} {c.check} {c.target}: {c.detail}" for c in checks.failures),
         ),
         note=f"{len(checks.checks) - len(assessed)} not assessed; "
+        + f"{len(checks.advisories)} advisory (assessed, not passed, never blocking); "
         + ("failed, overridden under the evaluation policy" if checks.status == "failed" else "")
         + ("passed" if checks.status == "passed" else ""),
     )

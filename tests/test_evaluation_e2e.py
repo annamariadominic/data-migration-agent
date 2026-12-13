@@ -313,13 +313,18 @@ def test_an_evaluation_scores_the_fixture_then_replays_through_the_cli(config_pa
     # load instead of being quarantined: 3 dispositions. 97 - 11 = 86.
     # restaurants_price_range2 as a string still matches: every golden row expects it null.
     # the design's data checks: the fixture's planted duplicates and null key leave both
-    # primary keys under the 99% needed with dedup; recorded, then overridden by the policy
+    # primary keys under the 99% needed with dedup, and representation_fit (ADR-0025) fails
+    # the scripted design's one opaque string for the BusinessParking dict; recorded, then
+    # overridden by the policy
     checks = _metric(first, "e2e.design_checks")
-    assert [f.split(":")[0] for f in detail["e2e.design_checks"]] == [
+    assert sorted(f.split(":")[0] for f in detail["e2e.design_checks"]) == [
         "business primary_key_unique business_id",
+        "business representation_fit business_parking <- attributes.`BusinessParking`",
         "business_category primary_key_unique business_id, category",
     ]
-    assert checks.numerator == checks.denominator - 2 and "overridden" in checks.note
+    # and one advisory: restaurants_price_range2 typed string, numeric values, no role
+    assert checks.numerator == checks.denominator - 4 and "overridden" in checks.note
+    assert "1 advisory" in checks.note
     assert _counts(first, "e2e.mappings") == (16, 16)
     assert _counts(first, "e2e.cells") == (86, 97)
     misses = detail["e2e.cells"]
