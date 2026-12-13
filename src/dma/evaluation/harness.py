@@ -882,7 +882,7 @@ def unshown_labels(
             segments = from_record_root(path, explode).segments
             if any(_related(segments, seen) for seen in shown.get(name, [])):
                 continue
-            absent = not any(_related(segments, known) for known in types.flat)
+            absent = not any(known[: len(segments)] == segments for known in types.flat)
             hidden.append(f"{path} (not in the source contract)" if absent else str(path))
         if hidden:
             out.append(f"{label.id} ({label.target}): {', '.join(hidden)}")

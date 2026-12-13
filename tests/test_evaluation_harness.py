@@ -251,3 +251,7 @@ def test_labels_whose_paths_fall_outside_the_l4_profile_slice_are_named():
     assert not [h for h in hidden if h.startswith(("rm-002 ", "rm-004 ", "rm-005 "))]
     # a label whose path the contract does not hold is named, and marked so
     assert "rm-009 (business.stars): stars (not in the source contract)" in hidden
+    # a missing key under a struct the contract does hold is absent too
+    nested = [_Field("attributes", "struct"), _Field("attributes.`WiFi`", "string"), *narrow]
+    hidden = unshown_labels(design, labels, nested)
+    assert "rm-013 (business.alcohol): attributes.`Alcohol` (not in the source contract)" in hidden
