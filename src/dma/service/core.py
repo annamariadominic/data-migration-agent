@@ -30,6 +30,7 @@ from dma.llm import PROVIDER_ERRORS, LLMClient, LLMError, Transport, default_tra
 from dma.service import (
     agent_spec,
     batches,
+    deferred,
     design_validation,
     designs,
     evidence,
@@ -79,6 +80,7 @@ from dma.service.readiness import readiness_findings
 from dma.service.representation_fit import representation_fit
 from dma.spec.design import (
     AcceptRaw,
+    DeferredCheck,
     DesignAttempt,
     DesignCheckReport,
     DesignDecision,
@@ -1193,7 +1195,7 @@ class Service:
                 verified.update(result.verified)
                 unverified.update(result.missing)
         embedded = frozenset(p.path for p in profile.paths if p.embedded is not None)
-        accepted = self._accepted_raw(migration_id, record)
+        accepted = self._accepted_raw(migration_id, record.design_version)
         mappings = []
         for m in spec.mappings:
             if m not in runnable:
@@ -1218,12 +1220,10 @@ class Service:
             spec.model_copy(update={"mappings": tuple(mappings)}).to_json()
         )
 
-    def _accepted_raw(self, migration_id: str, record: DesignVersion) -> dict[str, str]:
+    def _accepted_raw(self, migration_id: str, design_version: int) -> dict[str, str]:
         """`entity.column` -> "reason (who)" for each column the design decision accepted
         with its source representation (ADR-0025)."""
-        decision = design_validation.load_decision(
-            self.workspace, migration_id, record.design_version
-        )
+        decision = design_validation.load_decision(self.workspace, migration_id, design_version)
         if decision is None:
             return {}
         return {
@@ -1589,6 +1589,21 @@ class Service:
                 return entry
         return None
 
+    def deferred_checks(
+        self, migration_id: str, spec: MigrationSpec | None = None
+    ) -> tuple[DeferredCheck, ...]:
+        """The design checks left to mapping time, with their status against `spec` (the
+        latest version by default): open, resolved by parse evidence, or unresolved, and who
+        acknowledged an unresolved one (ADR-0025)."""
+        spec = spec if spec is not None else self.get_spec(migration_id)
+        version = spec.design.design_version
+        return deferred.deferred_checks(
+            spec,
+            design_validation.load_checks(self.workspace, migration_id, version),
+            self._accepted_raw(migration_id, version),
+            self.settings.config.scoring,
+        )
+
     def _final_findings(
         self, migration_id: str, spec: MigrationSpec, unsaved: Sequence[ApprovalEntry]
     ) -> list[str]:
@@ -1596,6 +1611,7 @@ class Service:
         configured review mode), then validation (readiness on the pinned batch as if
         approved, and a compiling package). A check that cannot run is itself a reason."""
         findings = review.approval_findings(spec, unsaved, self.settings.config.review_mode)
+        findings += deferred.deferred_findings(self.deferred_checks(migration_id, spec))
         try:
             approved = MigrationSpec.model_validate({**spec.model_dump(), "status": "approved"})
             migration = self.get_migration(migration_id)

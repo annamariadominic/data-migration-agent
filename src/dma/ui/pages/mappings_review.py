@@ -305,6 +305,30 @@ def _queue_row(item) -> dict:
 # LLM text (reasons, refinements) echoes source data: st.dataframe only.
 st.dataframe([_queue_row(item) for item in state.queue], hide_index=True)
 
+deferred = service.deferred_checks(reviewed, state.preview)
+if deferred:
+    open_ = [d for d in deferred if d.status != "resolved" and d.acknowledged is None]
+    title = f"Deferred design checks ({len(deferred)}, {len(open_)} not resolved or acknowledged)"
+    with st.expander(title, expanded=bool(open_)):
+        st.caption(
+            "Checks the design left to mapping time. Only a chain that parses the embedded "
+            "string resolves one; identity never does. Final approval waits for the rest to "
+            "be acknowledged (accept target quality, reject, or the design's accept_raw)."
+        )
+        st.dataframe(
+            [
+                {
+                    "column": d.column,
+                    "check": d.check,
+                    "status": d.status,
+                    "acknowledged": d.acknowledged or "",
+                    "detail": d.detail,
+                }
+                for d in deferred
+            ],
+            hide_index=True,
+        )
+
 with st.expander("Inspect a mapping's evidence (read-only)"):
     inspected = st.selectbox(
         "Mapping",

@@ -262,3 +262,23 @@ class GoldDesign(StrictModel):
     def to_json(self) -> str:
         data = self.model_dump(mode="json", by_alias=True)
         return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+class DeferredCheck(StrictModel):
+    """A design check the data checks left to mapping time (ADR-0025): the type of a column
+    hinted at an embedded string is only known once a chain parses it. `resolved` only when a
+    parse_embedded chain measurably parsed it; an identity or pass-through chain never
+    resolves one, however cleanly it runs. `open` until evidence exists; `unresolved` with
+    why. `acknowledged` names who or what accepted an unresolved one: the design decision's
+    accept_raw, accept_representation, or a rejection of the mapping."""
+
+    entity: str
+    check: CheckKind
+    target: str
+    column: str
+    """`entity.column`."""
+    stage: Literal["mapping"] = "mapping"
+    status: Literal["open", "resolved", "unresolved"]
+    detail: str
+    mapping_id: str | None = None
+    acknowledged: str | None = None
