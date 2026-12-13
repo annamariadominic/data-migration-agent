@@ -30,6 +30,28 @@ class Embedded(_Model):
     keys: tuple[str, ...]  # top-level keys seen in the parsed objects, sorted (capped)
 
 
+class ScalarEncoding(_Model):
+    """How a string path spells scalars (ADR-0025): shares of its non-null string values by
+    class, and the counter-evidence that a numeric-looking string is an identifier or code.
+    Evidence for a type, never proof: semantic role and these counters can overrule it."""
+
+    boolean_literal: float  # True / False / true / false
+    null_literal: float  # a bare None or null (a quoted 'none' is a value: `quoted`)
+    empty: float  # empty or whitespace only
+    quoted: float  # a whole Python or JSON string literal: u'x', 'x', "x"
+    integer: float  # digits, optionally signed
+    decimal: float  # a plain decimal or exponent number
+    leading_zero: float  # of the integer-looking values, those with a leading 0 (2+ digits)
+    fixed_width: int | None  # the one length 95%+ of the non-empty values have, if any
+    beyond_exact: bool  # an integer-looking value past 2^53 (not exact as a double)
+    mixed_quoting: bool  # a value appears both quoted and bare
+
+    @property
+    def encoded(self) -> float:
+        """The share spelled as a literal or number rather than plain text."""
+        return self.boolean_literal + self.null_literal + self.quoted + self.integer + self.decimal
+
+
 class PathProfile(_Model):
     path: str  # display form of the shared path notation (ADR-0007)
     type: str  # the contract's Spark simple type
@@ -42,6 +64,7 @@ class PathProfile(_Model):
     patterns: tuple[PatternCount, ...]  # string values only
     embedded: Embedded | None
     element_paths: tuple[str, ...]  # array paths: what one element holds
+    scalar_encoding: ScalarEncoding | None = None  # string paths (profiler v2 on)
 
 
 class CandidateKey(_Model):
@@ -95,7 +118,34 @@ def _summary_line(p: PathProfile) -> str:
         parts.append(f"embedded {p.embedded.format} ({p.embedded.share:.0%}){keys}")
     if p.element_paths:
         parts.append("elements " + ", ".join(_one_line(e) for e in p.element_paths))
+    if p.scalar_encoding is not None and p.scalar_encoding.encoded >= ENCODING_SHOWN_MIN:
+        parts.append(_encoding_text(p.scalar_encoding))
     return " | ".join(parts)
+
+
+ENCODING_SHOWN_MIN = 0.5
+"""A path's scalar encoding is shown once literals and numbers are half its values."""
+
+
+def _encoding_text(e: ScalarEncoding) -> str:
+    classes = [
+        ("boolean", e.boolean_literal),
+        ("null-literal", e.null_literal),
+        ("quoted", e.quoted),
+        ("integer", e.integer),
+        ("decimal", e.decimal),
+        ("empty", e.empty),
+    ]
+    shown = [f"{name} {_percent(share)}" for name, share in classes if share > 0]
+    if e.integer and e.leading_zero:
+        shown.append(f"leading zeros {_percent(e.leading_zero)}")
+    if e.fixed_width is not None:
+        shown.append(f"fixed width {e.fixed_width}")
+    if e.beyond_exact:
+        shown.append("beyond exact range")
+    if e.mixed_quoting:
+        shown.append("mixed quoting")
+    return "encodes " + ", ".join(shown)
 
 
 def _percent(rate: float) -> str:

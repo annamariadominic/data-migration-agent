@@ -7,6 +7,7 @@ from dma.profile.models import (
     PatternCount,
     Profile,
     SampleProfile,
+    ScalarEncoding,
     ValueCount,
 )
 from dma.profile.profiler import (
@@ -17,6 +18,7 @@ from dma.profile.profiler import (
     pattern_of,
     profile_id,
     profile_records,
+    scalar_encoding,
     validation_sample,
 )
 
@@ -30,10 +32,12 @@ __all__ = [
     "PatternCount",
     "Profile",
     "SampleProfile",
+    "ScalarEncoding",
     "ValueCount",
     "design_sample",
     "pattern_of",
     "profile_id",
     "profile_records",
+    "scalar_encoding",
     "validation_sample",
 ]

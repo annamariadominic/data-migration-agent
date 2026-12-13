@@ -13,6 +13,7 @@ import ast
 import hashlib
 import json
 import random
+import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any, NamedTuple, Protocol
@@ -23,11 +24,12 @@ from dma.profile.models import (
     PathProfile,
     PatternCount,
     SampleProfile,
+    ScalarEncoding,
     ValueCount,
 )
 from dma.spec.paths import ELEMENT, Segment, SpecPath
 
-PROFILER_VERSION = "1"
+PROFILER_VERSION = "2"  # 2: scalar_encoding (ADR-0025)
 
 CONTAINER_TYPES = frozenset({"struct", "array"})
 # Never offered as keys: a float compares badly and a boolean has two values.
@@ -192,6 +194,7 @@ def _profile_path(
         patterns=() if field.type != "string" else _patterns(strings, top_k),
         embedded=None if field.type != "string" else _embedded(strings, len(present)),
         element_paths=_element_paths(path, all_paths) if field.type == "array" else (),
+        scalar_encoding=None if field.type != "string" else scalar_encoding(strings),
     )
 
 
@@ -279,6 +282,80 @@ def _parse_embedded(text: str) -> tuple[str, Any] | None:
     except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
         return None
     return ("python_literal", value) if isinstance(value, dict | list) else None
+
+
+_BOOLEAN_LITERALS = frozenset({"True", "False", "true", "false"})
+_NULL_LITERALS = frozenset({"None", "null"})
+_QUOTED = re.compile(r"u?'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+_INTEGER = re.compile(r"[+-]?\d+")
+_DECIMAL = re.compile(r"[+-]?(?:\d+\.\d*|\.\d+|\d+(?=[eE]))(?:[eE][+-]?\d+)?")
+FIXED_WIDTH_MIN_SHARE = 0.95
+_EXACT_INTEGER = 2**53
+
+
+def scalar_encoding(strings: Sequence[str]) -> ScalarEncoding | None:
+    """How `strings` (a path's non-null string values) spell scalars. Quoted strings are
+    confirmed with ast.literal_eval, length-capped, never eval; nothing else is evaluated."""
+    if not strings:
+        return None
+    counts: Counter[str] = Counter()
+    lengths: Counter[int] = Counter()
+    leading = beyond = 0
+    quoted_inner: set[str] = set()
+    bare: set[str] = set()
+    for text in strings:
+        kind = _scalar_class(text)
+        counts[kind] += 1
+        if kind != "empty":
+            lengths[len(text)] += 1
+        if kind == "integer":
+            digits = text.lstrip("+-")
+            leading += len(digits) > 1 and digits[0] == "0"
+            beyond += abs(int(text)) > _EXACT_INTEGER
+        elif kind == "quoted":
+            inner = ast.literal_eval(text)  # _scalar_class confirmed it is a string literal
+            quoted_inner.add(inner)
+        elif kind == "plain":
+            bare.add(text)
+    n = len(strings)
+    width, most = lengths.most_common(1)[0] if lengths else (0, 0)
+    non_empty = n - counts["empty"]
+
+    def share(kind: str) -> float:
+        return round(counts[kind] / n, 4)
+
+    return ScalarEncoding(
+        boolean_literal=share("boolean_literal"),
+        null_literal=share("null_literal"),
+        empty=share("empty"),
+        quoted=share("quoted"),
+        integer=share("integer"),
+        decimal=share("decimal"),
+        leading_zero=round(leading / counts["integer"], 4) if counts["integer"] else 0.0,
+        fixed_width=width if non_empty > 1 and most / non_empty >= FIXED_WIDTH_MIN_SHARE else None,
+        beyond_exact=beyond > 0,
+        mixed_quoting=bool(quoted_inner & bare),
+    )
+
+
+def _scalar_class(text: str) -> str:
+    if not text.strip():
+        return "empty"
+    if text in _BOOLEAN_LITERALS:
+        return "boolean_literal"
+    if text in _NULL_LITERALS:
+        return "null_literal"
+    if len(text) <= LITERAL_MAX_CHARS and _QUOTED.fullmatch(text):
+        try:
+            if isinstance(ast.literal_eval(text), str):
+                return "quoted"
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            pass
+    if _INTEGER.fullmatch(text):
+        return "integer"
+    if _DECIMAL.fullmatch(text):
+        return "decimal"
+    return "plain"
 
 
 def _element_paths(
