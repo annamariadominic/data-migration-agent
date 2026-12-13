@@ -54,7 +54,7 @@ from pathlib import Path
 
 from dma import __version__
 from dma import runtime as dma_runtime
-from dma.agent.mapping import PROFILE_SLICE_CAP, slice_paths
+from dma.agent.mapping import PROFILE_SLICE_BUDGET, candidate_count, slice_paths
 from dma.evaluation import scoring
 from dma.evaluation.benchmark import executable_spec, load_prerequisites
 from dma.evaluation.faults import apply_drift, inject_faults
@@ -104,6 +104,7 @@ from dma.service import Service
 from dma.service.errors import ServiceError
 from dma.service.models import DriftReport, RunReport, RunSummary
 from dma.spec.contract import ContractPath, ContractTypes
+from dma.spec.gold import RejectedGold
 from dma.spec.models import ExplodeRowSource, MigrationSpec, Source, TargetDesign
 from dma.spec.objective import ObjectiveDraft
 from dma.spec.paths import from_record_root
@@ -394,8 +395,18 @@ def _evaluate(
         "Fixed-target mapping accuracy (structural), agent",
         score_spec(suite.mappings, draft, types, unsupported=unsupported),
         calls=l4,
-        note="L4 draft spec: path and operator names, not parameters; blocked counts as none"
-        + _unshown_note(suite.design.design, suite.mappings.mappings, contract.fields),
+        note="L4 draft spec: path and operator names, not parameters; blocked counts as none; "
+        + _tokens_note(log, "L4"),
+    )
+    coverage, coverage_note = candidate_coverage(
+        suite.design.design, suite.mappings.mappings, contract.fields
+    )
+    run.add(
+        "fixed_target.candidate_coverage",
+        "Fixed-target candidate coverage: labels whose source paths L4 was shown, of those "
+        "the source contract holds",
+        coverage,
+        note=coverage_note,
     )
     run.add(
         "fixed_target.baseline",
@@ -652,8 +663,7 @@ def _agent_spec(
     note = f"run {report.status}" + (f" ({'; '.join(unpublished)})" if unpublished else "")
     # the denominator is the tables the agent's spec generated: name the intended gold it did
     # not, so publication is never read as full coverage of the design
-    rejected = sorted(r.name for r in approved.design.rejected_gold)
-    omitted = f"; of the design's gold, not generated: {', '.join(rejected)}" if rejected else ""
+    omitted = omitted_gold_note(approved.design.rejected_gold)
     run.add(
         "agent_spec.tables",
         "Tables the agent spec's run published",
@@ -856,9 +866,11 @@ def _kill_group(proc: subprocess.Popen) -> None:
 def unshown_labels(
     design: TargetDesign, labels: Sequence[ReferenceMapping], fields: Sequence[ContractPath]
 ) -> list[str]:
-    """The labels whose source paths L4 was never shown: its profile slice holds the hinted
-    paths, then other compatible leaves, up to `PROFILE_SLICE_CAP`. The reference design
-    carries no hints, so on a wide source the cap decides what L4 can map."""
+    """The labels whose source paths L4 was never shown, recomputed with `slice_paths` exactly
+    as L4's prompt was built: every hinted path, then every other eligible leaf when they fit
+    in `PROFILE_SLICE_BUDGET`, else the leaves ranked against the columns. The reference
+    design carries no hints, so on a source wider than the budget the ranking decides. A path
+    the source contract does not hold at all is marked so: no slice could have shown it."""
     types = ContractTypes(fields)
     entities = {e.name: e for e in design.entities}
     shown = {e.name: [p.segments for p in slice_paths(e, types)] for e in design.entities}
@@ -867,33 +879,91 @@ def unshown_labels(
         name = label.target.split(".")[0]
         source = entities[name].row_source if name in entities else None
         explode = source.path if isinstance(source, ExplodeRowSource) else None
-        hidden = [
-            str(path)
-            for path in label.source_paths
-            if not any(
-                _related(from_record_root(path, explode).segments, seen)
-                for seen in shown.get(name, [])
-            )
-        ]
+        hidden = []
+        for path in label.source_paths:
+            segments = from_record_root(path, explode).segments
+            if any(_related(segments, seen) for seen in shown.get(name, [])):
+                continue
+            absent = not any(known[: len(segments)] == segments for known in types.flat)
+            hidden.append(f"{path} {ABSENT}" if absent else str(path))
         if hidden:
             out.append(f"{label.id} ({label.target}): {', '.join(hidden)}")
     return out
+
+
+ABSENT = "(not in the source contract)"
+"""Marks a label path no contract path is, or sits under: no slice could have shown it."""
 
 
 def _related(a: tuple, b: tuple) -> bool:
     return a[: len(b)] == b or b[: len(a)] == a
 
 
-def _unshown_note(
+def candidate_coverage(
     design: TargetDesign, labels: Sequence[ReferenceMapping], fields: Sequence[ContractPath]
-) -> str:
+) -> tuple[Score, str]:
+    """Of the labels whose source paths the contract holds, those L4's slice showed. A label
+    reading a path the contract lacks is left out of the count (no slice could show it) and
+    named in the note."""
     hidden = unshown_labels(design, labels, fields)
-    if not hidden:
+    absent = [h for h in hidden if ABSENT in h]
+    unshown = [h for h in hidden if ABSENT not in h]
+    reachable = len(labels) - len(absent)
+    score = Score(reachable - len(unshown), reachable, tuple(unshown))
+    return score, _coverage_note(design, fields, unshown, absent)
+
+
+def _coverage_note(
+    design: TargetDesign,
+    fields: Sequence[ContractPath],
+    unshown: Sequence[str],
+    absent: Sequence[str],
+) -> str:
+    """What L4's profile slice held per entity (all its candidate paths, or a ranked selection
+    past the budget), the labels it left out, and the labels left out of the count because
+    the source contract does not hold their paths (ids and paths are the suite's)."""
+    types = ContractTypes(fields)
+    sizes = []
+    for e in design.entities:
+        shown, total = len(slice_paths(e, types)), candidate_count(e, types)
+        how = "all shown" if shown == total else f"ranked past the budget of {PROFILE_SLICE_BUDGET}"
+        sizes.append(f"{e.name} {shown} of {total} ({how})")
+    note = f"no design hints; candidate paths per entity: {', '.join(sizes)}"
+    if unshown:
+        note += f"; not shown: {'; '.join(unshown)}"
+    if absent:
+        note += (
+            f"; not counted, {len(absent)} label(s) whose paths the source contract does not "
+            f"hold: {'; '.join(absent)}"
+        )
+    return note
+
+
+def omitted_gold_note(rejected_gold: Sequence[RejectedGold]) -> str:
+    """The design's gold tables the agent's spec did not generate, each with the findings it
+    was rejected for (L3's validation, or a silver column no runnable mapping fills)."""
+    if not rejected_gold:
         return ""
-    return (
-        f"; {len(hidden)} of {len(labels)} labels have source paths L4 was not shown (profile "
-        f"slice capped at {PROFILE_SLICE_CAP} paths, no design hints): {'; '.join(hidden)}"
+    named = sorted((r.name, "; ".join(r.findings) or "no finding recorded") for r in rejected_gold)
+    return "; of the design's gold, not generated: " + ", ".join(
+        f"{name} ({why})" for name, why in named
     )
+
+
+def _tokens_note(log: list[dict], stage: str) -> str:
+    """Input and output tokens of the stage's answered calls, as the call log recorded them
+    (a replayed call carries the tokens of its recording)."""
+    answered = [r for r in log if r.get("stage") == stage and not r.get("error")]
+    known = [r for r in answered if r.get("input_tokens") is not None]
+    if not answered:
+        return f"{stage} tokens: no answered call"
+    tokens = (
+        f"{stage} tokens: {sum(r['input_tokens'] for r in known)} in, "
+        f"{sum(r.get('output_tokens') or 0 for r in known)} out over {len(answered)} calls"
+    )
+    if len(known) < len(answered):
+        tokens += f" ({len(answered) - len(known)} with tokens unknown)"
+    return tokens
 
 
 def _unaffected_note(clean: Observed, faulted: Observed) -> str:

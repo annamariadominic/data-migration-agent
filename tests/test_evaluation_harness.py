@@ -16,8 +16,10 @@ from dma.evaluation.harness import (
     EvaluationInputs,
     _report_problems,
     _require_answers,
+    candidate_coverage,
     check_inputs,
     default_inputs,
+    omitted_gold_note,
     run_evaluation,
     unshown_labels,
 )
@@ -240,9 +242,49 @@ def test_labels_whose_paths_fall_outside_the_l4_profile_slice_are_named():
     narrow = [_Field(p, "string") for p in roots]
     shown = unshown_labels(design, labels, narrow)
     assert not [h for h in shown if h.startswith(("rm-002 ", "rm-020 "))]  # @elem → categories
-    # 45 attribute strings sort before `name`: the 40-path slice never reaches it
+    assert "rm-004 (business.city): city" not in shown
+    # 45 attribute strings before `name` fit in the budget: nothing is left out for them
     wide = [_Field(f"attributes.`A{n:02d}`", "string") for n in range(45)] + narrow
     hidden = unshown_labels(design, labels, wide)
-    assert "rm-002 (business.name): name" in hidden
-    assert "rm-004 (business.city): city" in hidden
-    assert "rm-020 (business_category.category): @elem" in hidden  # categories is past the cap
+    assert not [h for h in hidden if h.startswith(("rm-002 ", "rm-004 ", "rm-020 "))]
+    # past the budget the slice is ranked: the root fields named like the columns stay in
+    wider = [_Field(f"attributes.`A{n:03d}`", "string") for n in range(400)] + narrow
+    hidden = unshown_labels(design, labels, wider)
+    assert not [h for h in hidden if h.startswith(("rm-002 ", "rm-004 ", "rm-005 "))]
+    # a label whose path the contract does not hold is named, and marked so
+    assert "rm-009 (business.stars): stars (not in the source contract)" in hidden
+    # a missing key under a struct the contract does hold is absent too
+    nested = [_Field("attributes", "struct"), _Field("attributes.`WiFi`", "string"), *narrow]
+    hidden = unshown_labels(design, labels, nested)
+    assert "rm-013 (business.alcohol): attributes.`Alcohol` (not in the source contract)" in hidden
+
+
+def test_candidate_coverage_counts_only_labels_the_contract_can_show():
+    suite = load_suite(REPO / "eval" / "yelp")
+    design, labels = suite.design.design, suite.mappings.mappings
+    roots = ["business_id", "name", "address", "city", "state", "postal_code", "categories"]
+    fields = [_Field("attributes", "struct"), *(_Field(p, "string") for p in roots)]
+    score, note = candidate_coverage(design, labels, fields)
+    absent = unshown_labels(design, labels, fields)
+    assert absent and all("(not in the source contract)" in h for h in absent)
+    assert score.denominator == len(labels) - len(absent)
+    assert score.numerator == score.denominator  # every path the contract holds was shown
+    assert "all shown" in note and "ranked" not in note
+    assert f"not counted, {len(absent)} label(s)" in note and "not shown:" not in note
+    wide = [_Field(f"attributes.`A{n:03d}`", "string") for n in range(400)] + fields[1:]
+    _, note = candidate_coverage(design, labels, wide)
+    assert "ranked past the budget of 120" in note
+
+
+def test_the_omitted_gold_note_gives_each_table_its_own_findings():
+    from dma.spec.gold import RejectedGold
+
+    l3 = RejectedGold(proposal={"name": "by_city"}, findings=("unknown column city",))
+    unfilled = RejectedGold(proposal={"name": "by_state"}, findings=("reads state, unfilled",))
+    bare = RejectedGold(proposal={"name": "open_by_state"})
+    note = omitted_gold_note([unfilled, l3, bare])
+    assert note == (
+        "; of the design's gold, not generated: by_city (unknown column city), "
+        "by_state (reads state, unfilled), open_by_state (no finding recorded)"
+    )
+    assert omitted_gold_note([]) == ""

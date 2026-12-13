@@ -1,14 +1,14 @@
 {
-  "cache_mode": "replay_only",
+  "cache_mode": "prefer_cache",
   "code_hashes": {
-    "agent": "2391de89ef7a13a3",
-    "faults": "e8bac490c68567ca",
-    "reference": "e8bac490c68567ca"
+    "agent": "7974fe037abcef00",
+    "faults": "e14f788ffecb5d2b",
+    "reference": "e14f788ffecb5d2b"
   },
-  "commit": "33d45e7b1c15eb626436d3d74cb1c192953005f5",
-  "detail": "20261212T155939Z-4ecb5668-fixture.detail.json",
+  "commit": "c1506c1a51eaea6da719e58d07b39bc00d12f317",
+  "detail": "20261213T152500Z-f68d9f49-fixture.detail.json",
   "dirty": false,
-  "finished_at": "2026-12-12T16:14:20.069892Z",
+  "finished_at": "2026-12-13T15:35:54.976549Z",
   "freeze_sha256": "3469e589851b6919800b28a12cc4f8babf9092dd06203782529bbdbe8b3ee637",
   "golden_file": "golden_records.yaml",
   "golden_sha256": "533b5490f764272cc5ac9221c7fc2302baf9950851b800c7eeae24909787c7e1",
@@ -16,15 +16,25 @@
   "metrics": [
     {
       "calls": {
-        "replayed provider": 3
+        "replayed provider": 2
       },
       "denominator": 20,
       "id": "fixed_target.agent",
-      "note": "L4 draft spec: path and operator names, not parameters; blocked counts as none; 4 of 20 labels have source paths L4 was not shown (profile slice capped at 40 paths, no design hints): rm-013 (business.alcohol): attributes.`Alcohol`; rm-014 (business.restaurants_delivery): attributes.`RestaurantsDelivery`; rm-015 (business.outdoor_seating): attributes.`OutdoorSeating`; rm-018 (business.ambience_casual): attributes.`Ambience`",
+      "note": "L4 draft spec: path and operator names, not parameters; blocked counts as none; L4 tokens: 17040 in, 2903 out over 2 calls",
       "numerator": 10,
       "reason": "",
       "status": "measured",
       "title": "Fixed-target mapping accuracy (structural), agent"
+    },
+    {
+      "calls": {},
+      "denominator": 16,
+      "id": "fixed_target.candidate_coverage",
+      "note": "no design hints; candidate paths per entity: business 24 of 24 (all shown), business_category 24 of 24 (all shown); not counted, 4 label(s) whose paths the source contract does not hold: rm-013 (business.alcohol): attributes.`Alcohol` (not in the source contract); rm-014 (business.restaurants_delivery): attributes.`RestaurantsDelivery` (not in the source contract); rm-015 (business.outdoor_seating): attributes.`OutdoorSeating` (not in the source contract); rm-018 (business.ambience_casual): attributes.`Ambience` (not in the source contract)",
+      "numerator": 16,
+      "reason": "",
+      "status": "measured",
+      "title": "Fixed-target candidate coverage: labels whose source paths L4 was shown, of those the source contract holds"
     },
     {
       "calls": {},
@@ -38,7 +48,7 @@
     },
     {
       "calls": {
-        "replayed provider": 5
+        "replayed provider": 4
       },
       "denominator": 10,
       "id": "review.error_recall",
@@ -50,7 +60,7 @@
     },
     {
       "calls": {
-        "replayed provider": 5
+        "replayed provider": 4
       },
       "denominator": 20,
       "id": "review.flag_precision",
@@ -62,7 +72,7 @@
     },
     {
       "calls": {
-        "replayed provider": 3
+        "replayed provider": 2
       },
       "denominator": 20,
       "id": "agent_spec.mappings",
@@ -74,11 +84,11 @@
     },
     {
       "calls": {
-        "replayed provider": 3
+        "replayed provider": 2
       },
       "denominator": 6,
       "id": "agent_spec.tables",
-      "note": "run published; of the design's gold, not generated: business_by_city_state (they read columns no runnable mapping fills)",
+      "note": "run published; of the design's gold, not generated: business_by_city_state (gold table business_by_city_state after L4: it reads business.review_count, which no runnable mapping fills, so it would be all null)",
       "numerator": 6,
       "reason": "",
       "status": "measured",
@@ -86,7 +96,7 @@
     },
     {
       "calls": {
-        "replayed provider": 3
+        "replayed provider": 2
       },
       "denominator": 113,
       "id": "golden_agent.cells",
@@ -98,7 +108,7 @@
     },
     {
       "calls": {
-        "replayed provider": 3
+        "replayed provider": 2
       },
       "denominator": 22,
       "id": "golden_agent.rows",
@@ -263,7 +273,7 @@
   "provenance": "provider",
   "review_mode": "assisted",
   "review_policy": "automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted",
-  "run_id": "20261212T155939Z-4ecb5668",
+  "run_id": "20261213T152500Z-f68d9f49",
   "runtime": {
     "delta-spark": "4.0.1",
     "dma": "0.1.0",
@@ -275,11 +285,11 @@
   "source_file": "yelp_like_50.jsonl",
   "source_sha256": "a02752f63f13e7332ad79729ab48cd4756634c6529dec20d74820b921ebe46b5",
   "specs": {
-    "agent_approved": "cd80034b30ff909d18be324d32292edd0c79e74eca1510bbb6848ac0788e9e03",
-    "agent_draft": "b49644396b4936ab0e91069dbfcad6eb419907758be03f2dec4674e4764e25a1",
-    "reference": "d58583359317eb8cb9135c16a7cefc51276cd76943aa1b69cd35c4c51d557e83"
+    "agent_approved": "78aa270eb55462b0c3dd3adbcd2852c0b2ad3c73a8ef22272e006ada41d8e6b9",
+    "agent_draft": "b08bc7c2e90b2818f5e80fee815bbcfd3ed1cef3636f349b5c3b8d8ce14800b6",
+    "reference": "e7d7ce2454bb2ea9cc441f6214d8c32b194a2d81b494bb2e0ada5ede025c1419"
   },
-  "started_at": "2026-12-12T15:59:39.793596Z",
+  "started_at": "2026-12-13T15:25:00.551503Z",
   "suite": "eval/yelp",
   "table_format": "delta",
   "version": 2

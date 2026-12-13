@@ -8,7 +8,8 @@ from design_helpers import FIELDS, frozen_design, mapped, mapping_answer, untype
 
 from dma.agent.mapping import (
     MAX_REPAIRS,
-    PROFILE_SLICE_CAP,
+    PER_COLUMN_CANDIDATES,
+    PROFILE_SLICE_BUDGET,
     EntityMappings,
     map_entity,
     slice_paths,
@@ -191,7 +192,7 @@ def test_replay_reuses_the_answer_even_from_the_fallback(setup, config_path):
     assert again.attempts[0].source == "replayed" and again.attempts[0].untyped
 
 
-def test_the_profile_slice_puts_hints_first_and_is_capped():
+def test_the_profile_slice_puts_hints_first_then_every_eligible_path_that_fits():
     types = ContractTypes(FIELDS)
     order = [str(p) for p in slice_paths(ENTITIES["order"], types)]
     assert order[:4] == ["order_id", "customer.name", "placed_at", "`Meta`"]
@@ -200,26 +201,108 @@ def test_the_profile_slice_puts_hints_first_and_is_capped():
     assert tag[:2] == ["order_id", "tags"]  # the string the pre-transform splits
     item = [str(p) for p in slice_paths(ENTITIES["order_item"], types)]
     assert "items[].qty" in item
-    assert PROFILE_SLICE_CAP == 40
+    assert PROFILE_SLICE_BUDGET == 120 and PER_COLUMN_CANDIDATES == 3
 
 
-def test_every_hinted_path_is_shown_even_past_the_cap():
+def test_every_hinted_path_is_shown_even_past_the_budget():
     from dma.spec.models import Column, Entity
 
-    fields = [type(FIELDS[0])(f"f{n:02d}", "string") for n in range(50)]
+    n = PROFILE_SLICE_BUDGET + 5
+    fields = [type(FIELDS[0])(f"f{i:03d}", "string") for i in range(n + 10)]
     many = Entity.model_validate(
         {
             "name": "wide",
             "row_source": {"kind": "root"},
-            "primary_key": ["c00"],
+            "primary_key": ["c000"],
             "columns": [
-                Column(name=f"c{n:02d}", type="string", source_hints=(f"f{n:02d}",))
-                for n in range(45)
+                Column(name=f"c{i:03d}", type="string", source_hints=(f"f{i:03d}",))
+                for i in range(n)
             ],
         }
     )
     shown = [str(p) for p in slice_paths(many, ContractTypes(fields))]
-    assert shown == [f"f{n:02d}" for n in range(45)]  # all 45 hints, no extras past the cap
+    assert shown == [f"f{i:03d}" for i in range(n)]  # every hint, no extras past the budget
+
+
+def _wide_business(attributes: int):
+    """A Yelp-like contract: many nested attribute strings first, the root fields last."""
+    from dma.spec.models import Column, Entity
+
+    field = type(FIELDS[0])
+    roots = [
+        field("business_id", "string"),
+        field("name", "string"),
+        field("city", "string"),
+        field("state", "string"),
+        field("postal_code", "string"),
+        field("latitude", "double"),
+        field("longitude", "double"),
+        field("stars", "double"),
+        field("review_count", "bigint"),
+        field("is_open", "bigint"),
+        field("categories", "string"),
+    ]
+    nested = [field(f"attributes.`Attr{i:03d}`", "string") for i in range(attributes)]
+    nested.insert(attributes // 2, field("attributes.`Ambience`", "string"))
+    columns = [
+        Column(name="business_id", type="string", description="Yelp's business id"),
+        Column(name="name", type="string", description="The business's name"),
+        Column(name="city", type="string"),
+        Column(name="state", type="string", description="Two-letter state code"),
+        Column(name="postal_code", type="string"),
+        Column(name="latitude", type="double"),
+        Column(name="longitude", type="double"),
+        Column(name="stars", type="decimal(2,1)", description="Average star rating"),
+        Column(name="review_count", type="int", description="Number of reviews"),
+        Column(name="is_open", type="boolean", description="Whether the business is open"),
+        Column(name="ambience_casual", type="boolean", description="Casual ambience"),
+    ]
+    entity = Entity.model_validate(
+        {
+            "name": "business",
+            "row_source": {"kind": "root"},
+            "primary_key": ["business_id"],
+            "columns": columns,
+        }
+    )
+    return entity, nested + roots
+
+
+def test_a_wide_nested_schema_does_not_hide_the_root_fields_without_hints():
+    entity, fields = _wide_business(attributes=300)
+    shown = [str(p) for p in slice_paths(entity, ContractTypes(fields))]
+    assert len(shown) == PROFILE_SLICE_BUDGET  # wider than the budget: ranked, not all
+    for column in entity.columns:
+        assert not column.source_hints
+    for root in (
+        "business_id",
+        "name",
+        "city",
+        "state",
+        "postal_code",
+        "latitude",
+        "longitude",
+        "stars",
+        "review_count",
+        "is_open",
+    ):
+        assert root in shown, root
+    assert "attributes.`Ambience`" in shown  # a nested match deep in the contract
+    assert shown.index("attributes.`Ambience`") < shown.index("business_id")  # contract order
+
+
+def test_the_ranked_slice_is_deterministic_and_does_not_follow_contract_order():
+    entity, fields = _wide_business(attributes=300)
+    first = slice_paths(entity, ContractTypes(fields))
+    assert slice_paths(entity, ContractTypes(fields)) == first
+    reordered = slice_paths(entity, ContractTypes(list(reversed(fields))))
+    assert set(reordered) == set(first)
+
+
+def test_a_narrow_schema_shows_every_eligible_path_in_contract_order():
+    entity, fields = _wide_business(attributes=20)
+    shown = [str(p) for p in slice_paths(entity, ContractTypes(fields))]
+    assert shown == [f.path for f in fields]
 
 
 def test_typed_answers_carry_the_spec_union():

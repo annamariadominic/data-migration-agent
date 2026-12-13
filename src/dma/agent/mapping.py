@@ -18,6 +18,7 @@ in code, in entity and column order.
 from __future__ import annotations
 
 import html
+import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -31,15 +32,18 @@ from dma.llm import LLMClient, LLMOutput, LLMOutputInvalid
 from dma.llm.models import LLMResult
 from dma.profile.models import SampleProfile
 from dma.spec.contract import ContractPath, ContractTypes
-from dma.spec.models import Alternative, Entity, ExplodeRowSource, Review
+from dma.spec.models import Alternative, Column, Entity, ExplodeRowSource, Review
 from dma.spec.operators import OperatorCall, chain_type
 from dma.spec.paths import ELEMENT, SpecPath, from_record_root
 
 MAX_REPAIRS = 2
 PROMPT = "mapping/v1"
-PROFILE_SLICE_CAP = 40
-"""Profile lines per entity: every hinted path, then type-compatible ones while the slice has
-fewer than this many."""
+PROFILE_SLICE_BUDGET = 120
+"""Profile lines per entity. Every hinted path is shown whatever the budget; the other eligible
+paths are all shown when they fit beside them, and ranked against the columns when they do
+not (`slice_paths`)."""
+PER_COLUMN_CANDIDATES = 3
+"""When the eligible paths do not fit: the best-ranked paths each column is sure to see."""
 _NUMERIC = {"tinyint", "smallint", "int", "bigint", "float", "double"}
 
 
@@ -411,31 +415,158 @@ def entity_block(entity: Entity) -> str:
 
 
 def slice_paths(entity: Entity, types: ContractTypes) -> list[SpecPath]:
-    """The paths L4 sees for `entity`, from the record root: every hinted path (L4 cannot map a
-    column from a path it is not shown), then the leaves its rows can read whose type can
-    become one of its column types, up to `PROFILE_SLICE_CAP` paths in all."""
+    """The paths L4 sees for `entity`, from the record root.
+
+    Every hinted path comes first (L4 cannot map a column from a path it is not shown). The
+    other eligible paths are the leaves the entity's rows can read whose type can become one
+    of its column types. When they fit in `PROFILE_SLICE_BUDGET` beside the hints, all are
+    shown, in contract order. When they do not, each column in turn takes its next best-ranked
+    path until every column has `PER_COLUMN_CANDIDATES` (or no path is left for it), then the
+    best-ranked paths overall fill the budget; the chosen ones are shown in contract order. A
+    path ranks by `_relevance` to the column (name, description, hints, type), then by depth,
+    then by its display form, so which paths are chosen is deterministic and does not depend
+    on where they sit in the contract."""
+    explode = _explode(entity)
+    hinted = _hinted(entity, types, explode)
+    eligible = _eligible(entity, types, explode, set(hinted))
+    room = PROFILE_SLICE_BUDGET - len(hinted)
+    if len(eligible) <= room:
+        return hinted + [path for path, _ in eligible]
+    if room <= 0:
+        return hinted
+    scores = [
+        [_relevance(column, path, kind, explode) for path, kind in eligible]
+        for column in entity.columns
+    ]
+
+    names = [str(path) for path, _ in eligible]
+
+    def ranked(relevance: Sequence[float]) -> list[int]:
+        return sorted(
+            range(len(eligible)),
+            key=lambda i: (-relevance[i], _depth(eligible[i][0]), names[i]),
+        )
+
+    per_column = [ranked(row) for row in scores]
+    chosen: set[int] = set()
+    for _ in range(PER_COLUMN_CANDIDATES):
+        for candidates in per_column:
+            pick = next((i for i in candidates if i not in chosen), None)
+            if pick is not None and len(chosen) < room:
+                chosen.add(pick)
+    for i in ranked([max(col) for col in zip(*scores, strict=True)]):
+        if len(chosen) >= room:
+            break
+        chosen.add(i)
+    return hinted + [path for i, (path, _) in enumerate(eligible) if i in chosen]
+
+
+def candidate_count(entity: Entity, types: ContractTypes) -> int:
+    """How many paths `slice_paths` chooses from: the hinted ones and every eligible one. The
+    slice holds them all when this is at most `PROFILE_SLICE_BUDGET` or every one is hinted."""
+    explode = _explode(entity)
+    hinted = _hinted(entity, types, explode)
+    return len(hinted) + len(_eligible(entity, types, explode, set(hinted)))
+
+
+def _explode(entity: Entity) -> SpecPath | None:
     source = entity.row_source
-    explode = source.path if isinstance(source, ExplodeRowSource) else None
-    wanted = {c.type for c in entity.columns}
-    chosen: list[SpecPath] = []
+    return source.path if isinstance(source, ExplodeRowSource) else None
+
+
+def _hinted(entity: Entity, types: ContractTypes, explode: SpecPath | None) -> list[SpecPath]:
+    """Every column's hints from the record root, in column order, each once."""
+    hinted: list[SpecPath] = []
     for column in entity.columns:
         for hint in column.source_hints:
             path = from_record_root(hint, explode)
             if explode is not None and path.segments not in types.flat:
                 path = SpecPath(explode.segments[:-1])  # the string a pre-transform splits
-            if path not in chosen:
-                chosen.append(path)
+            if path not in hinted:
+                hinted.append(path)
+    return hinted
+
+
+def _eligible(
+    entity: Entity, types: ContractTypes, explode: SpecPath | None, hinted: set[SpecPath]
+) -> list[tuple[SpecPath, str]]:
+    """The unhinted leaves the entity's rows can read (root-readable, or under its own
+    explode) whose type can become one of its column types, in contract order."""
+    wanted = {c.type for c in entity.columns}
+    out = []
     for segments, kind in types.flat.items():
-        if len(chosen) >= PROFILE_SLICE_CAP:
-            break
         path = SpecPath(segments)
-        if path in chosen or kind in ("struct", "array"):
+        if path in hinted or kind in ("struct", "array"):
             continue
         readable = ELEMENT not in segments
         under = explode is not None and segments[: len(explode.segments)] == explode.segments
         if (readable or under) and _compatible(kind, wanted):
-            chosen.append(path)
-    return chosen
+            out.append((path, kind))
+    return out
+
+
+_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+_STOP = frozenset(
+    "a an and are as at be by for from has have in is it its of on or the this to was with"
+    " which whether each one per value values field record records".split()
+)
+
+
+def _words(text: str) -> frozenset[str]:
+    """Words of a name or a sentence: split on separators, case changes and digits."""
+    return frozenset(w.lower() for w in _WORD.findall(text)) - _STOP
+
+
+def _squashed(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _keys(path: SpecPath) -> list[str]:
+    return [s for s in path.segments if isinstance(s, str)]
+
+
+def _depth(path: SpecPath) -> int:
+    return len(path.segments)
+
+
+def _relevance(column: Column, path: SpecPath, kind: str, explode: SpecPath | None) -> float:
+    """How likely `path` is to fill `column`, from what the design says about the column and
+    the path's own names and type; never from labels or golden records.
+
+    The name match is 1 when the column's name equals the path's last key once case and
+    separators are dropped, else the share of words they have in common, over the last key
+    and over the whole path (the better of the two). Words of the column's description that
+    name the path add up to 0.5; a path beside one of the column's hints (same parent) adds
+    0.25; an exact type match adds 0.2, a numeric path for a numeric column 0.1."""
+    keys = _keys(path)
+    if not keys:
+        return 0.0
+    last = keys[-1]
+    if _squashed(column.name) == _squashed(last):
+        name = 1.0
+    else:
+        mine = _words(column.name)
+        name = max(_jaccard(mine, _words(last)), _jaccard(mine, _words(" ".join(keys))))
+    path_words = _words(" ".join(keys))
+    described = _words(column.description)
+    desc = 0.5 * len(path_words & described) / len(path_words) if path_words else 0.0
+    beside = 0.0
+    for hint in column.source_hints:
+        root = from_record_root(hint, explode)
+        if root.segments[:-1] == path.segments[:-1]:
+            beside = 0.25
+            break
+    if kind == column.type:
+        typed = 0.2
+    elif kind in _NUMERIC and column.type.split("(")[0] in _NUMERIC | {"decimal"}:
+        typed = 0.1
+    else:
+        typed = 0.0
+    return name + desc + beside + typed
+
+
+def _jaccard(a: frozenset[str], b: frozenset[str]) -> float:
+    return len(a & b) / len(a | b) if a | b else 0.0
 
 
 def _compatible(kind: str, wanted: set[str]) -> bool:

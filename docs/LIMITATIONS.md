@@ -66,13 +66,17 @@ roadmap items that address them are plan tickets T27 to T52.
   records, gold tables, faults and drift measure the generated pipeline on the benchmark's own
   chains. None of them is end-to-end design generation: the evaluation freezes the reference
   design in L2's place.
-- **Fixed-target mode shows L4 a capped profile slice with no design hints.** The reference
-  design carries no source hints, and L4 sees at most 40 profile paths, hinted ones first,
-  then the rest in order. On the Yelp sample the 38 `attributes.*` paths fill the cap, so L4
-  is never shown name, city, state, postal code, coordinates, stars, review count or
-  is_open, and marks those columns unsupported. The fixed-target note names every such
-  label; read its count as a measurement of that setup, not of L4 on an L2 design (whose
-  hints put the paths in the slice).
+- **L4's profile slice is bounded, and ranked past the bound (ADR-0023).** L4 sees every
+  hinted path, then every other eligible path when they fit in 120 profile lines; on a wider
+  source the rest are ranked against the columns by name, description, hints and type, with
+  three guaranteed per column. The ranking is a fixed heuristic: a source whose name shares
+  nothing with its column, and that the description does not name, can still be left out on
+  a source wider than the budget. Fixed-target mode runs with no design hints, so the
+  `fixed_target.candidate_coverage` metric counts, of the labels whose source paths the
+  source contract holds, those L4 was shown; it names the others, and names apart the labels
+  the contract cannot serve (on the 50-row fixture, four `attributes.*` keys it never has). Before this change a 40-path cap filled in contract order hid 9 of
+  the 20 Yelp sample labels' paths (name, city, state, postal code, coordinates, stars,
+  review count, is_open) behind 38 `attributes.*` paths.
 - **Fixed-target mode uses an objective written for the evaluation**, with no critical field,
   so mandatory review condition 2 never fires there; error recall and flag precision would
   differ under a confirmed objective with critical fields.
