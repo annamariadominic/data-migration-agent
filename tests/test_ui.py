@@ -1562,3 +1562,143 @@ def test_evaluation_marks_scripted_results_and_a_failed_later_attempt(app, confi
     assert "did not publish cleanly" in app.error[0].value
     assert "earlier run" in app.error[0].value
     assert any("Not a benchmark result" in w.value and "scripted" in w.value for w in app.warning)
+
+
+# --- Source readiness: capabilities panel and the provisional UI guardrail ----------------
+
+WIDE = [(f"f{i:04d}", "string", False) for i in range(1_001)]  # MAX_SOURCE_PATHS + 1
+WIDE_DATA = b'{"f0000": "a"}\n{"f0000": "b"}\nbad\n'
+BLOCKED = "Source schema exceeds supported complexity"
+
+
+def _titles(alerts):
+    return [a.proto.title for a in alerts]
+
+
+def test_migrations_page_states_capabilities_and_limitations(app):
+    panel = app.get_by_key("capabilities")
+    text = " ".join(m.value for m in panel.markdown)
+    for phrase in (
+        "What it supports",
+        "JSONL and NDJSON",
+        "PySpark pipeline generation",
+        "Confidence-scored mapping review and human approval",
+        "Current limitations",
+        "1,000 structural paths",
+        "Arrays nested inside other arrays",
+        "operator registry",
+        "proof of concept",
+    ):
+        assert phrase in text, phrase
+
+
+def test_profile_shows_readiness_that_passed_for_a_narrow_source(app, service, monkeypatch):
+    fields = [("a", "struct", False), ("a.b", "string", False), ("c", "bigint", False)]
+    _register_with_contract(service, monkeypatch, b'{"a": {"b": "x"}, "c": 1}\nbad\n', fields)
+    app.switch_page("pages/source_profile.py").run()
+
+    assert not app.exception and not app.error
+    metrics = {m.label: m.value for m in app.get_by_key("readiness").metric}
+    assert metrics == {
+        "Records": "2",
+        "Parse errors": "1",
+        "Source paths": "3",
+        "Source leaves": "2",
+        "AI design": "Ready",
+    }
+    assert _titles(app.success) == ["Basic readiness check passed"]
+    assert "does not guarantee" in app.success[0].value
+    assert not app.warning
+    assert "Provisional UI guardrail" in _texts(app)
+
+
+def test_profile_of_a_wide_source_says_ai_design_is_unavailable_and_keeps_the_profile(
+    app, service, monkeypatch
+):
+    _register_with_contract(service, monkeypatch, WIDE_DATA, WIDE)
+    app.switch_page("pages/source_profile.py").run()
+
+    assert not app.exception and not app.error
+    metrics = {m.label: m.value for m in app.get_by_key("readiness").metric}
+    assert metrics["Source paths"] == "1,001" and metrics["AI design"] == "Unavailable"
+    assert _titles(app.warning) == [BLOCKED]
+    assert "1,001 structural paths, exceeding the current supported limit of 1,000" in (
+        app.warning[0].value
+    )
+    assert len(app.dataframe[0].value) == 1_001  # every path is still listed
+
+
+def test_objective_framing_stays_available_for_a_narrow_source(app, framed):
+    framed([])
+    app.switch_page("pages/objective.py").run()
+    assert not app.exception
+    assert not app.button(key="frame").disabled
+    assert BLOCKED not in _titles(app.warning)
+
+
+def test_a_wide_source_cannot_start_l1_from_the_objective_page(app, service, monkeypatch):
+    m, _ = _register_with_contract(service, monkeypatch, WIDE_DATA, WIDE)
+    app.switch_page("pages/objective.py").run()
+
+    assert not app.exception
+    assert app.button(key="frame").disabled
+    assert _titles(app.warning) == [BLOCKED]
+    assert service.list_jobs(m.migration_id) == []
+
+
+def test_a_wide_source_keeps_its_confirmed_objective_on_view(app, service, monkeypatch):
+    from dma.spec.objective import ObjectiveDraft
+
+    m, _ = _register_with_contract(service, monkeypatch, WIDE_DATA, WIDE)
+    draft = ObjectiveDraft(statement="Wide things", inferred=False, key_questions=("How many?",))
+    service.confirm_objective(m.migration_id, draft)
+    app.switch_page("pages/objective.py").run()
+
+    assert not app.exception
+    assert "Confirmed objective v001" in [s.value for s in app.subheader]
+    assert app.button(key="frame").disabled
+
+
+def test_a_wide_source_cannot_start_l2_from_the_design_page(app, service, monkeypatch):
+    from dma.spec.objective import ObjectiveDraft
+
+    m, _ = _register_with_contract(service, monkeypatch, WIDE_DATA, WIDE)
+    draft = ObjectiveDraft(statement="Wide things", inferred=False, key_questions=("How many?",))
+    service.confirm_objective(m.migration_id, draft)
+    app.switch_page("pages/design.py").run()
+
+    assert not app.exception
+    assert app.button(key="design").disabled
+    assert _titles(app.warning) == [BLOCKED]
+    assert service.list_jobs(m.migration_id) == []
+
+
+def test_design_silver_stays_available_for_a_narrow_source(app, designing):
+    designing([])
+    app.switch_page("pages/design.py").run()
+    assert not app.exception
+    assert not app.button(key="design").disabled
+    assert BLOCKED not in _titles(app.warning)
+
+
+@pytest.mark.usefixtures("failing_checks")
+def test_past_the_limit_a_design_stays_on_view_but_cannot_rerun_l2(
+    app, service, designing, monkeypatch
+):
+    """A design made before the source counted as too wide: it is still shown, abandon and
+    override still work, but neither L2 button starts a call."""
+    from design_helpers import FIELDS, proposal
+
+    m, _ = designing([proposal()])
+    service.start_design_silver(m.migration_id)  # runs inline; the service is not guarded
+    jobs_before = [j.job_id for j in service.list_jobs(m.migration_id)]
+    monkeypatch.setattr("dma.ui.source_readiness.MAX_SOURCE_PATHS", len(FIELDS) - 1)
+    app.switch_page("pages/design.py").run()
+
+    assert not app.exception
+    assert app.button(key="design").disabled and app.button(key="rerun_design").disabled
+    assert not app.button(key="abandon_design").disabled
+    assert BLOCKED in _titles(app.warning)
+    entities = [t.value for t in app.dataframe if "entity" in t.value.columns]
+    assert any("order" in list(t["entity"]) for t in entities)  # the frozen design is shown
+    assert [j.job_id for j in service.list_jobs(m.migration_id)] == jobs_before

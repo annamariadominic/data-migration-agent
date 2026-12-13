@@ -15,6 +15,11 @@ roadmap items that address them are plan tickets T27 to T52.
   process; a Spark-native reader is deferred (P2, T52). The source contract is inferred from
   the full batch, which also has to fit the local Spark session.
 - **JSON Lines only.** `json_array` and `json_document` record formats are P0-full (T29).
+- **Very wide sources are not offered AI design in the UI.** A batch whose source contract has
+  more than 1,000 structural paths (`dma.ui.source_readiness.MAX_SOURCE_PATHS`) has its
+  objective framing (L1) and silver design (L2) buttons disabled; its contract, profile and
+  existing artifacts stay on view. This is a provisional UI guardrail, not a token-budget check: the service and CLI do
+  not enforce it. ADR-0024 (proposed) records why such sources fail L1 and L2 today.
 - **Record dispositions are not referential integrity.** The ledger proves every record was
   loaded, quarantined, deduplicated or excluded. An exploded row follows its owner's row in
   the same record (ADR-0022), but foreign keys are not enforced beyond that. A root entity

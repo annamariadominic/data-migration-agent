@@ -15,7 +15,7 @@ from dma.service import DesignState, Job, ServiceError
 from dma.spec.design import DesignCheck, DesignVersion, GoldDesign
 from dma.spec.models import Entity, ExplodeRowSource
 from dma.spec.objective import KeyQuestion
-from dma.ui.common import get_service, pick_migration
+from dma.ui.common import batch_readiness, get_service, pick_migration, show_design_blocked
 
 service = get_service()
 
@@ -36,6 +36,25 @@ designs = list(reversed(service.list_designs(migration_id)))  # newest first
 DESIGN_JOBS = ("design_silver", "check_design", "rerun_design", "design_gold")
 job_key = f"design_job:{migration_id}"
 version_key = f"design_version:{migration_id}"
+
+
+def _too_wide(batch_id: str | None) -> bool:
+    """Provisional UI guardrail (dma.ui.source_readiness): L2 is not offered on a batch past
+    the path limit. Shows why where the button is; the service itself does not enforce it."""
+    readiness = batch_readiness(migration_id, batch_id) if batch_id else None
+    if readiness is None or readiness.ai_design_ready:
+        return False
+    show_design_blocked(readiness)
+    return True
+
+
+def _l2_batch() -> str | None:
+    """The batch `design_silver` reads: the one the objective was framed on, or the newest
+    batch for an objective written by hand (as `Service.design_silver` picks it)."""
+    if objective is not None and objective.framing is not None:
+        return objective.framing.batch_id
+    batches = service.list_batches(migration_id)
+    return max(batches, key=lambda b: b.created_at).batch_id if batches else None
 
 
 def _badge(source: str | None) -> None:
@@ -220,7 +239,10 @@ def _data_checks(state: DesignState, migration_id: str) -> None:
     with rerun, st.container(border=True):
         st.markdown("**Re-run the design**")
         st.caption("One L2 call given the findings, changing only the affected entities.")
-        if st.button("Re-run with the findings", key="rerun_design", type="primary"):
+        too_wide = _too_wide(state.record.generation.batch_id)
+        if st.button(
+            "Re-run with the findings", key="rerun_design", type="primary", disabled=too_wide
+        ):
             _start(partial(service.start_rerun_design, migration_id, v))
     with abandon, st.container(border=True):
         st.markdown("**Abandon this design**")
@@ -330,11 +352,12 @@ with st.container(border=True):
             "version once it passes the static validator (at most two repairs)."
         )
     running = job_key in st.session_state
+    too_wide = _too_wide(_l2_batch())
     if st.button(
         "Design silver",
         key="design",
         type="primary",
-        disabled=objective is None or running,
+        disabled=objective is None or running or too_wide,
     ):
         _start(partial(service.start_design_silver, migration_id))
 
