@@ -54,7 +54,7 @@ from pathlib import Path
 
 from dma import __version__
 from dma import runtime as dma_runtime
-from dma.agent.mapping import PROFILE_SLICE_BUDGET, slice_paths
+from dma.agent.mapping import PROFILE_SLICE_BUDGET, candidate_count, slice_paths
 from dma.evaluation import scoring
 from dma.evaluation.benchmark import executable_spec, load_prerequisites
 from dma.evaluation.faults import apply_drift, inject_faults
@@ -397,13 +397,15 @@ def _evaluate(
         note="L4 draft spec: path and operator names, not parameters; blocked counts as none; "
         + _tokens_note(log, "L4"),
     )
-    hidden = unshown_labels(suite.design.design, suite.mappings.mappings, contract.fields)
-    labels = len(suite.mappings.mappings)
+    coverage, coverage_note = candidate_coverage(
+        suite.design.design, suite.mappings.mappings, contract.fields
+    )
     run.add(
         "fixed_target.candidate_coverage",
-        "Fixed-target candidate coverage: labels whose source paths L4 was shown",
-        Score(labels - len(hidden), labels, tuple(hidden)),
-        note=_coverage_note(suite.design.design, contract.fields, hidden),
+        "Fixed-target candidate coverage: labels whose source paths L4 was shown, of those "
+        "the source contract holds",
+        coverage,
+        note=coverage_note,
     )
     run.add(
         "fixed_target.baseline",
@@ -883,29 +885,57 @@ def unshown_labels(
             if any(_related(segments, seen) for seen in shown.get(name, [])):
                 continue
             absent = not any(known[: len(segments)] == segments for known in types.flat)
-            hidden.append(f"{path} (not in the source contract)" if absent else str(path))
+            hidden.append(f"{path} {ABSENT}" if absent else str(path))
         if hidden:
             out.append(f"{label.id} ({label.target}): {', '.join(hidden)}")
     return out
+
+
+ABSENT = "(not in the source contract)"
+"""Marks a label path no contract path is, or sits under: no slice could have shown it."""
 
 
 def _related(a: tuple, b: tuple) -> bool:
     return a[: len(b)] == b or b[: len(a)] == a
 
 
+def candidate_coverage(
+    design: TargetDesign, labels: Sequence[ReferenceMapping], fields: Sequence[ContractPath]
+) -> tuple[Score, str]:
+    """Of the labels whose source paths the contract holds, those L4's slice showed. A label
+    reading a path the contract lacks is left out of the count (no slice could show it) and
+    named in the note."""
+    hidden = unshown_labels(design, labels, fields)
+    absent = [h for h in hidden if ABSENT in h]
+    unshown = [h for h in hidden if ABSENT not in h]
+    reachable = len(labels) - len(absent)
+    score = Score(reachable - len(unshown), reachable, tuple(unshown))
+    return score, _coverage_note(design, fields, unshown, absent)
+
+
 def _coverage_note(
-    design: TargetDesign, fields: Sequence[ContractPath], hidden: Sequence[str]
+    design: TargetDesign,
+    fields: Sequence[ContractPath],
+    unshown: Sequence[str],
+    absent: Sequence[str],
 ) -> str:
-    """What L4's profile slice held per entity, and which labels it left out (their ids and
-    paths are the suite's, not golden records)."""
+    """What L4's profile slice held per entity (all its candidate paths, or a ranked selection
+    past the budget), the labels it left out, and the labels left out of the count because
+    the source contract does not hold their paths (ids and paths are the suite's)."""
     types = ContractTypes(fields)
-    sizes = ", ".join(f"{e.name} {len(slice_paths(e, types))}" for e in design.entities)
-    note = (
-        f"no design hints; profile slice paths per entity: {sizes} (budget "
-        f"{PROFILE_SLICE_BUDGET}, ranked against the columns past it)"
-    )
-    if hidden:
-        note += f"; not shown: {'; '.join(hidden)}"
+    sizes = []
+    for e in design.entities:
+        shown, total = len(slice_paths(e, types)), candidate_count(e, types)
+        how = "all shown" if shown == total else f"ranked past the budget of {PROFILE_SLICE_BUDGET}"
+        sizes.append(f"{e.name} {shown} of {total} ({how})")
+    note = f"no design hints; candidate paths per entity: {', '.join(sizes)}"
+    if unshown:
+        note += f"; not shown: {'; '.join(unshown)}"
+    if absent:
+        note += (
+            f"; not counted, {len(absent)} label(s) whose paths the source contract does not "
+            f"hold: {'; '.join(absent)}"
+        )
     return note
 
 

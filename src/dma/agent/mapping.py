@@ -426,16 +426,8 @@ def slice_paths(entity: Entity, types: ContractTypes) -> list[SpecPath]:
     path ranks by `_relevance` to the column (name, description, hints, type), then by depth,
     then by its display form, so which paths are chosen is deterministic and does not depend
     on where they sit in the contract."""
-    source = entity.row_source
-    explode = source.path if isinstance(source, ExplodeRowSource) else None
-    hinted: list[SpecPath] = []
-    for column in entity.columns:
-        for hint in column.source_hints:
-            path = from_record_root(hint, explode)
-            if explode is not None and path.segments not in types.flat:
-                path = SpecPath(explode.segments[:-1])  # the string a pre-transform splits
-            if path not in hinted:
-                hinted.append(path)
+    explode = _explode(entity)
+    hinted = _hinted(entity, types, explode)
     eligible = _eligible(entity, types, explode, set(hinted))
     room = PROFILE_SLICE_BUDGET - len(hinted)
     if len(eligible) <= room:
@@ -467,6 +459,32 @@ def slice_paths(entity: Entity, types: ContractTypes) -> list[SpecPath]:
             break
         chosen.add(i)
     return hinted + [path for i, (path, _) in enumerate(eligible) if i in chosen]
+
+
+def candidate_count(entity: Entity, types: ContractTypes) -> int:
+    """How many paths `slice_paths` chooses from: the hinted ones and every eligible one. The
+    slice holds them all when this is at most `PROFILE_SLICE_BUDGET` or every one is hinted."""
+    explode = _explode(entity)
+    hinted = _hinted(entity, types, explode)
+    return len(hinted) + len(_eligible(entity, types, explode, set(hinted)))
+
+
+def _explode(entity: Entity) -> SpecPath | None:
+    source = entity.row_source
+    return source.path if isinstance(source, ExplodeRowSource) else None
+
+
+def _hinted(entity: Entity, types: ContractTypes, explode: SpecPath | None) -> list[SpecPath]:
+    """Every column's hints from the record root, in column order, each once."""
+    hinted: list[SpecPath] = []
+    for column in entity.columns:
+        for hint in column.source_hints:
+            path = from_record_root(hint, explode)
+            if explode is not None and path.segments not in types.flat:
+                path = SpecPath(explode.segments[:-1])  # the string a pre-transform splits
+            if path not in hinted:
+                hinted.append(path)
+    return hinted
 
 
 def _eligible(

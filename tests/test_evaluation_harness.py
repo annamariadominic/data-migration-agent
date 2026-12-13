@@ -16,6 +16,7 @@ from dma.evaluation.harness import (
     EvaluationInputs,
     _report_problems,
     _require_answers,
+    candidate_coverage,
     check_inputs,
     default_inputs,
     run_evaluation,
@@ -255,3 +256,20 @@ def test_labels_whose_paths_fall_outside_the_l4_profile_slice_are_named():
     nested = [_Field("attributes", "struct"), _Field("attributes.`WiFi`", "string"), *narrow]
     hidden = unshown_labels(design, labels, nested)
     assert "rm-013 (business.alcohol): attributes.`Alcohol` (not in the source contract)" in hidden
+
+
+def test_candidate_coverage_counts_only_labels_the_contract_can_show():
+    suite = load_suite(REPO / "eval" / "yelp")
+    design, labels = suite.design.design, suite.mappings.mappings
+    roots = ["business_id", "name", "address", "city", "state", "postal_code", "categories"]
+    fields = [_Field("attributes", "struct"), *(_Field(p, "string") for p in roots)]
+    score, note = candidate_coverage(design, labels, fields)
+    absent = unshown_labels(design, labels, fields)
+    assert absent and all("(not in the source contract)" in h for h in absent)
+    assert score.denominator == len(labels) - len(absent)
+    assert score.numerator == score.denominator  # every path the contract holds was shown
+    assert "all shown" in note and "ranked" not in note
+    assert f"not counted, {len(absent)} label(s)" in note and "not shown:" not in note
+    wide = [_Field(f"attributes.`A{n:03d}`", "string") for n in range(400)] + fields[1:]
+    _, note = candidate_coverage(design, labels, wide)
+    assert "ranked past the budget of 120" in note
