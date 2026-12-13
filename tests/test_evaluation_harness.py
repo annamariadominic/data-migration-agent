@@ -249,5 +249,5 @@ def test_labels_whose_paths_fall_outside_the_l4_profile_slice_are_named():
     wider = [_Field(f"attributes.`A{n:03d}`", "string") for n in range(400)] + narrow
     hidden = unshown_labels(design, labels, wider)
     assert not [h for h in hidden if h.startswith(("rm-002 ", "rm-004 ", "rm-005 "))]
-    # a label whose path the contract does not hold is still named
-    assert "rm-009 (business.stars): stars" in hidden
+    # a label whose path the contract does not hold is named, and marked so
+    assert "rm-009 (business.stars): stars (not in the source contract)" in hidden

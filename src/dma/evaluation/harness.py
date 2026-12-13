@@ -867,7 +867,8 @@ def unshown_labels(
     """The labels whose source paths L4 was never shown, recomputed with `slice_paths` exactly
     as L4's prompt was built: every hinted path, then every other eligible leaf when they fit
     in `PROFILE_SLICE_BUDGET`, else the leaves ranked against the columns. The reference
-    design carries no hints, so on a source wider than the budget the ranking decides."""
+    design carries no hints, so on a source wider than the budget the ranking decides. A path
+    the source contract does not hold at all is marked so: no slice could have shown it."""
     types = ContractTypes(fields)
     entities = {e.name: e for e in design.entities}
     shown = {e.name: [p.segments for p in slice_paths(e, types)] for e in design.entities}
@@ -876,14 +877,13 @@ def unshown_labels(
         name = label.target.split(".")[0]
         source = entities[name].row_source if name in entities else None
         explode = source.path if isinstance(source, ExplodeRowSource) else None
-        hidden = [
-            str(path)
-            for path in label.source_paths
-            if not any(
-                _related(from_record_root(path, explode).segments, seen)
-                for seen in shown.get(name, [])
-            )
-        ]
+        hidden = []
+        for path in label.source_paths:
+            segments = from_record_root(path, explode).segments
+            if any(_related(segments, seen) for seen in shown.get(name, [])):
+                continue
+            absent = not any(_related(segments, known) for known in types.flat)
+            hidden.append(f"{path} (not in the source contract)" if absent else str(path))
         if hidden:
             out.append(f"{label.id} ({label.target}): {', '.join(hidden)}")
     return out
