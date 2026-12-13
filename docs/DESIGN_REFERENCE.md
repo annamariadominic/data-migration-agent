@@ -276,6 +276,7 @@ Every operator is a registered class: a name, an argument schema, input type con
 | `parse_embedded(format: json, python_literal)` | Strings that hold structures | P0 |
 | `map_values(mapping, default)` | Value normalisation through an explicit table | P0 |
 | `regex_extract(pattern, group)` | Pull a part out of a string | P0 |
+| `html_unescape` | Decode HTML character references (`&amp;`, `&#39;`) | P1 (ADR-0025) |
 | `concat(paths, sep)` | Combine fields | P0 |
 | `unit_convert(from, to)`, `date_part`, `arithmetic` | Units, dates, numeric derivations | P1 |
 | `surrogate_key(columns)` | Deterministic hash key | P1 |

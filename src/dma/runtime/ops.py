@@ -9,11 +9,13 @@ test keeps the two in step.
 
 from __future__ import annotations
 
+import html
 import re
 from collections.abc import Mapping, Sequence
 
 from pyspark.sql import Column
 from pyspark.sql import functions as F
+from pyspark.sql.types import StringType
 
 from . import embedded
 
@@ -36,6 +38,22 @@ _EDGE_WHITESPACE = r"^\s+|\s+$"
 def trim(col: Column) -> Column:
     """Strip leading and trailing whitespace: spaces, tabs, CR and LF (F.trim takes only spaces)."""
     return F.regexp_replace(col, _EDGE_WHITESPACE, "")
+
+
+_unescape_udf = None
+
+
+def html_unescape(col: Column) -> Column:
+    """HTML character references decoded (Python's html.unescape); text without one, and
+    null, pass through. A reference it does not know stays as written: it never fails."""
+    global _unescape_udf
+    if _unescape_udf is None:
+        _unescape_udf = F.udf(_unescape, StringType())
+    return _unescape_udf(col)
+
+
+def _unescape(text: str | None) -> str | None:
+    return None if text is None else html.unescape(text)
 
 
 def null_if(col: Column, values: Sequence[object]) -> Column:

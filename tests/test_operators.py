@@ -12,6 +12,7 @@ from dma.spec.operators import (
     Cast,
     Coalesce,
     GetField,
+    HtmlUnescape,
     Identity,
     MapValues,
     NullIf,
@@ -241,6 +242,25 @@ def test_trim_identity_and_null_if(spark):
         None,
     ]
     assert _run(spark, [0.0, 2.0], "double", lambda c: ops.null_if(c, [0])) == [None, 2.0]
+
+
+@pytest.mark.spark
+def test_html_unescape_decodes_references_and_passes_plain_text(spark):
+    values = ["Caf&eacute; &amp; Bar", "Joe&#39;s", "plain", "&bogus;", None]
+    assert _run(spark, values, "string", ops.html_unescape) == [
+        "Café & Bar",
+        "Joe's",
+        "plain",
+        "&bogus;",
+        None,
+    ]
+
+
+@pytest.mark.unit
+def test_html_unescape_takes_strings_only():
+    assert chain_type("string", (HtmlUnescape(),)) == ("string", [])
+    kind, reasons = chain_type("bigint", (HtmlUnescape(),))
+    assert kind is None and any("html_unescape does not accept bigint" in r for r in reasons)
 
 
 @pytest.mark.spark

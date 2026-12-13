@@ -36,6 +36,12 @@ class Trim(StrictModel):
     op: Literal["trim"] = "trim"
 
 
+class HtmlUnescape(StrictModel):
+    """Decode HTML character references (`&amp;`, `&#39;`, `&eacute;`) to the characters."""
+
+    op: Literal["html_unescape"] = "html_unescape"
+
+
 class NullIf(StrictModel):
     """Null out the listed values. Intentionally null-producing."""
 
@@ -111,6 +117,7 @@ OperatorCall = Annotated[
     Identity
     | Cast
     | Trim
+    | HtmlUnescape
     | NullIf
     | ToBoolean
     | SplitToArray
@@ -420,6 +427,19 @@ REGISTRY: dict[str, RegisteredOperator] = {
             intentional_null=False,
             catalogue="Strip leading and trailing whitespace from a string.",
             example={"op": "trim"},
+        ),
+        RegisteredOperator(
+            name="html_unescape",
+            args=HtmlUnescape,
+            accepts=_string,
+            output_type=_same,
+            lossy=False,
+            intentional_null=False,
+            catalogue=(
+                "Decode HTML character references (&amp;, &#39;, &eacute;) in a string to the "
+                "characters they stand for."
+            ),
+            example={"op": "html_unescape"},
         ),
         RegisteredOperator(
             name="null_if",
