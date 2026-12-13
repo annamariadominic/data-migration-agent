@@ -10,8 +10,9 @@ with many distinct values, digits beyond exact range) decide how much it says:
 - a `string` column over numbers fails only for a measure or flag with no counter-evidence;
   it passes, with why, for identifiers, codes, addresses and names or when counter-evidence
   holds; otherwise it is advisory (shown, never blocking);
-- a numeric column over strings with counter-evidence fails ("keep string"): the reverse rule
-  that protects zero-padded codes and barcodes;
+- a numeric column over strings with counter-evidence, or in an identifier, foreign key or
+  code role, fails ("keep string"): the reverse rule that protects zero-padded codes,
+  barcodes and classification codes;
 - a `string` column that alone reads an embedded object keeps it opaque and fails: one column
   per meaningful key, or a disposition, represents it;
 - a path with fewer than `representation_min_values` values is not assessed.
@@ -34,6 +35,9 @@ NUMERIC_PREFIXES = ("int", "bigint", "double", "float", "decimal", "smallint", "
 TEXT_ROLES = frozenset({"name", "text"})
 STRING_ROLES = frozenset({"identifier", "foreign_key", "code", "address", "name"})
 TYPED_ROLES = frozenset({"measure", "flag"})
+IDENTIFIER_ROLES = frozenset({"identifier", "foreign_key", "code"})
+"""A numeric column over a string path in one of these roles fails the reverse rule even
+without statistical counter-evidence: the role says the spelling is the value."""
 HIGH_CARDINALITY = 0.5
 """A fixed-width path whose distinct values are at least this share of its values reads as an
 identifier (barcodes, account numbers), not a small numeric scale."""
@@ -122,6 +126,12 @@ def _column(
                 "failed",
                 f"{target}: declared {kind}, but the values look like an identifier or code "
                 f"({counter}); a number would lose that: keep string",
+            )
+        if role in IDENTIFIER_ROLES:
+            return check(
+                "failed",
+                f"{target}: declared {kind} for a {role} held as text; identifiers and codes "
+                "keep their spelling: keep string",
             )
         return check("passed", f"{target}: numbers with no identifier evidence")
     if kind != "string":

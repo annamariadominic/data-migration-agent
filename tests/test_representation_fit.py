@@ -171,3 +171,14 @@ def test_an_embedded_object_kept_whole_fails_and_per_key_columns_pass():
         _column("features_vegan", "boolean", "features", "flag"),
     )
     assert per_key["features_wifi"][0] == per_key["features_vegan"][0] == "passed"
+
+
+def test_a_code_role_fails_numeric_typing_without_counter_evidence():
+    # five-digit classification codes: no leading zeros, no fixed width, many repeats
+    got = _checks(
+        _column("item_id", "string", "id", "identifier"),
+        _column("level_code", "bigint", "price_level", "code"),
+        _column("level", "int", "price_level", None),
+    )
+    assert got["level_code"][0] == "failed" and "keep string" in got["level_code"][1]
+    assert got["level"][0] == "passed"
