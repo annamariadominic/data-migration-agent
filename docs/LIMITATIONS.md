@@ -72,8 +72,9 @@ roadmap items that address them are plan tickets T27 to T52.
   three guaranteed per column. The ranking is a fixed heuristic: a source whose name shares
   nothing with its column, and that the description does not name, can still be left out on
   a source wider than the budget. Fixed-target mode runs with no design hints, so the
-  `fixed_target.candidate_coverage` metric counts the labels whose source paths L4 was shown,
-  and names the others. Before this change a 40-path cap filled in contract order hid 9 of
+  `fixed_target.candidate_coverage` metric counts, of the labels whose source paths the
+  source contract holds, those L4 was shown; it names the others, and names apart the labels
+  the contract cannot serve (on the 50-row fixture, four `attributes.*` keys it never has). Before this change a 40-path cap filled in contract order hid 9 of
   the 20 Yelp sample labels' paths (name, city, state, postal code, coordinates, stars,
   review count, is_open) behind 38 `attributes.*` paths.
 - **Fixed-target mode uses an objective written for the evaluation**, with no critical field,
