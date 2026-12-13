@@ -78,9 +78,15 @@ class DesignVersion(StrictModel):
 # --- Design data checks (contract E, ADR-0020) ------------------------------------------------
 
 CheckKind = Literal[
-    "row_source_complete", "primary_key_unique", "foreign_key_containment", "type_consistent"
+    "row_source_complete",
+    "primary_key_unique",
+    "foreign_key_containment",
+    "type_consistent",
+    "representation_fit",
 ]
-CheckStatus = Literal["passed", "failed", "not_assessed"]
+CheckStatus = Literal["passed", "failed", "advisory", "not_assessed"]
+"""`advisory` (ADR-0025): assessed, worth a look, never blocking: a numeric-looking string
+column whose role says neither measure nor identifier."""
 Coverage = Literal["complete", "partial", "none"]
 
 
@@ -145,6 +151,10 @@ class DesignCheckReport(StrictModel):
         return tuple(c for c in self.checks if c.status == "not_assessed")
 
     @property
+    def advisories(self) -> tuple[DesignCheck, ...]:
+        return tuple(c for c in self.checks if c.status == "advisory")
+
+    @property
     def assessed(self) -> int:
         return len(self.checks) - len(self.not_assessed)
 
@@ -167,6 +177,14 @@ class DesignCheckReport(StrictModel):
         return json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
+class AcceptRaw(StrictModel):
+    """One column accepted with its source representation, and why."""
+
+    entity: str
+    column: str
+    reason: str = Field(min_length=1)
+
+
 class DesignDecision(StrictModel):
     """`designs/v<NNN>.decision.json`: what the user chose after the design's data checks
     failed, written once. `rerun` names the design version the scoped L2 call produced."""
@@ -178,11 +196,16 @@ class DesignDecision(StrictModel):
     who: str
     decided_at: datetime
     rerun_design_version: int | None = Field(default=None, ge=1)
+    accept_raw: tuple[AcceptRaw, ...] = ()
+    """Columns a person accepted as they are, each with why (ADR-0025): honoured by the
+    mapping's representation evidence and the deferred checks."""
 
     @model_validator(mode="after")
     def _shape(self) -> Self:
         if self.action == "override" and not (self.reason or "").strip():
             raise ValueError("proceeding past failed data checks needs a reason")
+        if self.accept_raw and self.action != "override":
+            raise ValueError("only an override accepts columns as they are")
         if (self.action == "rerun") != (self.rerun_design_version is not None):
             raise ValueError("a rerun decision, and only one, names its new design version")
         return self

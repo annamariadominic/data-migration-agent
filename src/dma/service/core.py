@@ -76,7 +76,9 @@ from dma.service.models import (
     Upload,
 )
 from dma.service.readiness import readiness_findings
+from dma.service.representation_fit import representation_fit
 from dma.spec.design import (
+    AcceptRaw,
     DesignAttempt,
     DesignCheckReport,
     DesignDecision,
@@ -628,6 +630,7 @@ class Service:
             raws, contract, record.design, design_validation.not_assessed(profile, contract)
         )
         checks = design_validation.evaluate(record.design, measured, thresholds)
+        checks += representation_fit(record.design, profile, thresholds)
         provenance = ValidationProvenance(
             profile_id=profile.profile_id,
             seed=profile.seed,
@@ -706,13 +709,30 @@ class Service:
             self._release_decision(migration_id, version, token)
 
     def override_design(
-        self, migration_id: str, version: int, *, reason: str, who: str = "user"
+        self,
+        migration_id: str,
+        version: int,
+        *,
+        reason: str,
+        who: str = "user",
+        accept_raw: Sequence[AcceptRaw] = (),
     ) -> DesignDecision:
         """Proceed past failed data checks with a recorded reason: the spec carries
-        `validation: overridden` with the reason and who, and the run report shows it."""
-        self._refuse_unless_awaiting(self.design_state(migration_id, version))
+        `validation: overridden` with the reason and who, and the run report shows it.
+        `accept_raw` names columns accepted with their source representation, each with why
+        (ADR-0025); they must be columns of the design."""
+        state = self.design_state(migration_id, version)
+        self._refuse_unless_awaiting(state)
         if not reason.strip():
             raise DesignDecisionRefused("proceeding past failed data checks needs a reason")
+        columns = {(e.name, c.name) for e in state.record.design.entities for c in e.columns}
+        unknown = [
+            f"{a.entity}.{a.column}" for a in accept_raw if (a.entity, a.column) not in columns
+        ]
+        if unknown:
+            raise DesignDecisionRefused(
+                f"accept_raw names no column of the design: {', '.join(unknown)}"
+            )
         _, token = self._claim_decision(migration_id, version, "override", who)
         try:
             return self._decide(
@@ -721,6 +741,7 @@ class Service:
                     action="override",
                     reason=reason.strip(),
                     who=who,
+                    accept_raw=tuple(accept_raw),
                     decided_at=datetime.now(UTC),
                 ),
                 migration_id,

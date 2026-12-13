@@ -665,3 +665,50 @@ def test_a_successor_frozen_by_a_dead_rerun_is_recorded_not_designed_again(make)
     assert service.design_state(mid, 1).decision.rerun_design_version == 2
     assert [d.design_version for d in service.list_designs(mid)] == [1, 2]
     assert len(transport.requests) == 2
+
+
+# --- representation_fit and accept_raw (ADR-0025) ----------------------------------------------
+
+
+@pytest.mark.representation_fit
+def test_representation_fit_runs_with_the_data_checks_and_reports_sparse_paths(make):
+    service, mid, _, _ = make([proposal()])
+    service.design_silver(mid)
+    report = service.check_design(mid)
+    fit = [c for c in report.checks if c.check == "representation_fit"]
+    assert fit, "representation_fit runs with the data checks"
+    # the source has 5 records: fewer than representation_min_values, so nothing is claimed
+    assert {c.status for c in fit} == {"not_assessed"}
+    assert all("too sparse" in c.detail for c in fit)
+    assert report.status == "passed" and report.coverage == "partial"
+
+
+def test_an_override_records_accepted_raw_columns_that_exist(make):
+    from dma.spec.design import AcceptRaw
+
+    service, mid, _, _ = make([proposal()], counts=failing_first)
+    service.design_silver(mid)
+    service.check_design(mid)
+    with pytest.raises(DesignDecisionRefused, match="no column of the design: order.nope"):
+        service.override_design(
+            mid, 1, reason="ok", accept_raw=[AcceptRaw(entity="order", column="nope", reason="x")]
+        )
+    accepted = AcceptRaw(entity="order", column="customer_name", reason="free text as written")
+    decision = service.override_design(mid, 1, reason="ok", who="anna", accept_raw=[accepted])
+    assert decision.accept_raw == (accepted,)
+
+
+def test_only_an_override_accepts_raw_columns():
+    from datetime import UTC, datetime
+
+    from dma.spec.design import AcceptRaw
+
+    raw = (AcceptRaw(entity="e", column="c", reason="r"),)
+    with pytest.raises(ValueError, match="only an override"):
+        DesignDecision(
+            design_version=1,
+            action="abandon",
+            who="a",
+            decided_at=datetime.now(UTC),
+            accept_raw=raw,
+        )

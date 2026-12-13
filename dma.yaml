@@ -69,3 +69,5 @@ design_checks:
   fk_containment_min: 0.99
   type_contradiction_max: 0.5
   pre_transform_failure_max: 0.01
+  encoded_scalar_min: 0.95        # representation_fit (ADR-0025): starting priors
+  representation_min_values: 10

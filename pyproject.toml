@@ -43,6 +43,7 @@ markers = [
     "spark: tests that need the session-scoped Spark session",
     "e2e: subprocess tests of runnable packages (opt-in: -m e2e)",
     "live_llm: real provider API calls; costs money (opt-in: -m live_llm)",
+    "representation_fit: a unit test that keeps the representation_fit design check on",
 ]
 
 [tool.ruff]

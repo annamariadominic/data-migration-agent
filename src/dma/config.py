@@ -177,6 +177,12 @@ class DesignChecks(_Strict):
     pre_transform_failure_max: float = 0.01
     """Records whose array the explode pre-transform cannot read: their elements never become
     rows. At most this share of the records holding a value there."""
+    encoded_scalar_min: float = 0.95
+    """`representation_fit`: the share of a string path's values spelled as boolean or numeric
+    literals (with bare null literals) from which a typed column is expected (ADR-0025)."""
+    representation_min_values: int = 10
+    """`representation_fit`: fewer values in the profile sample and the check is not
+    assessed."""
 
 
 class Config(_Strict):

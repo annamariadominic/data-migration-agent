@@ -211,6 +211,12 @@ def _data_checks(state: DesignState, migration_id: str) -> None:
             "the design is unverified, not validated. Not-assessed checks do not block L3 "
             "and L4."
         )
+    if checks.advisories:
+        st.info(
+            f"{len(checks.advisories)} advisory finding(s): worth a look before mapping, "
+            "never blocking."
+        )
+        st.dataframe(_check_rows(checks.advisories), hide_index=True)
     with st.expander(f"Every check ({len(checks.checks)}, {unassessed} not assessed)"):
         st.dataframe(_check_rows(checks.checks), hide_index=True)
 

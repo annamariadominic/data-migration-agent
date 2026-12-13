@@ -45,6 +45,11 @@ def _no_spark_subprocess_outside_the_spark_tier(request, monkeypatch):
         "dma.service.evidence.run_sample_execute",
         lambda raws, edges, schema, spec, requests, scoring: mapping_measurements(spec, requests),
     )
+    # The stub stands for the Spark checks alone; representation_fit reads the profile, and
+    # on these few-record sources it would report most columns too sparse. Tests of it call
+    # it directly, or opt in at service level with the representation_fit marker.
+    if request.node.get_closest_marker("representation_fit") is None:
+        monkeypatch.setattr("dma.service.core.representation_fit", lambda *_: ())
 
 
 _TYPES = {bool: "boolean", int: "bigint", float: "double", str: "string"}
