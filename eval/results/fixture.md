@@ -1,11 +1,11 @@
 # Evaluation: eval/yelp, profile fixture
 
-- Run: `20261213T131047Z-80b90b01`, canonical, LLM outputs: provider
+- Run: `20261213T133231Z-14da57ed`, canonical, LLM outputs: provider
 - Source: `yelp_like_50.jsonl` (sha256 `a02752f63f13…`)
 - Golden records: `golden_records.yaml` (sha256 `533b5490f764…`)
 - Freeze: `3469e589851b…`
-- Commit: `aee513d416e78e01b54682bdd678f14e9676e985`
-- Run at: 2026-12-13T13:10:47.342334+00:00 to 2026-12-13T13:20:11.035584+00:00
+- Commit: `ab1bc35f3ada059dcfbe191969b22e1384f7f435`
+- Run at: 2026-12-13T13:32:31.911863+00:00 to 2026-12-13T13:41:56.219639+00:00
 - Review: assisted mode; policy: automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted
 - Cache mode: prefer_cache; table format: delta
 - Models: L4 anthropic/claude-sonnet-5-5 → claude-sonnet-5-5, L5 openai/gpt-6.2-sol → gpt-6.2-sol
@@ -19,7 +19,7 @@ evidence score is a heuristic, not a calibrated probability.
 | Metric | Result | LLM outputs | Note |
 | --- | --- | --- | --- |
 | Fixed-target mapping accuracy (structural), agent | 10 of 20 | replayed provider (2) | L4 draft spec: path and operator names, not parameters; blocked counts as none; L4 tokens: 17040 in, 2903 out over 2 calls |
-| Fixed-target candidate coverage: labels whose source paths L4 was shown | 16 of 20 | no LLM | no design hints; profile slice paths per entity: business 24, business_category 24 (budget 120, ranked against the columns past it); not shown: rm-013 (business.alcohol): attributes.`Alcohol`; rm-014 (business.restaurants_delivery): attributes.`RestaurantsDelivery`; rm-015 (business.outdoor_seating): attributes.`OutdoorSeating`; rm-018 (business.ambience_casual): attributes.`Ambience` |
+| Fixed-target candidate coverage: labels whose source paths L4 was shown | 16 of 20 | no LLM | no design hints; profile slice paths per entity: business 24, business_category 24 (budget 120, ranked against the columns past it); not shown: rm-013 (business.alcohol): attributes.`Alcohol` (not in the source contract); rm-014 (business.restaurants_delivery): attributes.`RestaurantsDelivery` (not in the source contract); rm-015 (business.outdoor_seating): attributes.`OutdoorSeating` (not in the source contract); rm-018 (business.ambience_casual): attributes.`Ambience` (not in the source contract) |
 | Fixed-target mapping accuracy (structural), name baseline | 9 of 20 | no LLM | name similarity and type compatibility, fixed threshold 0.5; same scorer |
 | Error recall | 10 of 10 | replayed provider (4) | simulated (oracle review), assisted mode; a missing mapping is an unflagged error |
 | Flag precision | 10 of 20 | replayed provider (4) | simulated (oracle review), assisted mode; a missing mapping is an unflagged error |

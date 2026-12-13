@@ -5,10 +5,10 @@
     "faults": "e14f788ffecb5d2b",
     "reference": "e14f788ffecb5d2b"
   },
-  "commit": "aee513d416e78e01b54682bdd678f14e9676e985",
-  "detail": "20261213T131047Z-80b90b01-fixture.detail.json",
+  "commit": "ab1bc35f3ada059dcfbe191969b22e1384f7f435",
+  "detail": "20261213T133231Z-14da57ed-fixture.detail.json",
   "dirty": false,
-  "finished_at": "2026-12-13T13:20:11.035584Z",
+  "finished_at": "2026-12-13T13:41:56.219639Z",
   "freeze_sha256": "3469e589851b6919800b28a12cc4f8babf9092dd06203782529bbdbe8b3ee637",
   "golden_file": "golden_records.yaml",
   "golden_sha256": "533b5490f764272cc5ac9221c7fc2302baf9950851b800c7eeae24909787c7e1",
@@ -30,7 +30,7 @@
       "calls": {},
       "denominator": 20,
       "id": "fixed_target.candidate_coverage",
-      "note": "no design hints; profile slice paths per entity: business 24, business_category 24 (budget 120, ranked against the columns past it); not shown: rm-013 (business.alcohol): attributes.`Alcohol`; rm-014 (business.restaurants_delivery): attributes.`RestaurantsDelivery`; rm-015 (business.outdoor_seating): attributes.`OutdoorSeating`; rm-018 (business.ambience_casual): attributes.`Ambience`",
+      "note": "no design hints; profile slice paths per entity: business 24, business_category 24 (budget 120, ranked against the columns past it); not shown: rm-013 (business.alcohol): attributes.`Alcohol` (not in the source contract); rm-014 (business.restaurants_delivery): attributes.`RestaurantsDelivery` (not in the source contract); rm-015 (business.outdoor_seating): attributes.`OutdoorSeating` (not in the source contract); rm-018 (business.ambience_casual): attributes.`Ambience` (not in the source contract)",
       "numerator": 16,
       "reason": "",
       "status": "measured",
@@ -273,7 +273,7 @@
   "provenance": "provider",
   "review_mode": "assisted",
   "review_policy": "automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted",
-  "run_id": "20261213T131047Z-80b90b01",
+  "run_id": "20261213T133231Z-14da57ed",
   "runtime": {
     "delta-spark": "4.0.1",
     "dma": "0.1.0",
@@ -285,11 +285,11 @@
   "source_file": "yelp_like_50.jsonl",
   "source_sha256": "a02752f63f13e7332ad79729ab48cd4756634c6529dec20d74820b921ebe46b5",
   "specs": {
-    "agent_approved": "bd5f0f6b4683893fb52ecb94d81c42f451a0eaff6b986fe63504c31050a2ec85",
-    "agent_draft": "475d3c9db979d3406ff500712c8bb2da4d38a91ce4d2ccbdc2c4642305b14d27",
-    "reference": "e4073c1f4e6d1968167985e982ccaeaac6c5d28fb6d32f79267e6d833e786dac"
+    "agent_approved": "f4d8c2bfeb7b4b4eec654b6f17e92483026e9a149608c107c8167e00cd3a2739",
+    "agent_draft": "901a16bfbc1100cc6e96f64215020312ad3587c593a4992a523af1f0a791ae25",
+    "reference": "18f68a2b4f3c638e1351692a241c55e3e2fd11ce31c64103a31c6b8c5e5ef315"
   },
-  "started_at": "2026-12-13T13:10:47.342334Z",
+  "started_at": "2026-12-13T13:32:31.911863Z",
   "suite": "eval/yelp",
   "table_format": "delta",
   "version": 2

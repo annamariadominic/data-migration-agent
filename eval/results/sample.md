@@ -1,11 +1,11 @@
 # Evaluation: eval/yelp, profile sample
 
-- Run: `20261213T132016Z-88083e8a`, canonical, LLM outputs: provider
+- Run: `20261213T134202Z-695b5198`, canonical, LLM outputs: provider
 - Source: `yelp_academic_dataset_business.sample2000.seed42.jsonl` (sha256 `c3dbbc2a7c0e…`)
 - Golden records: `golden_records.yaml` (sha256 `36abc5a8269b…`)
 - Freeze: `3469e589851b…`
-- Commit: `aee513d416e78e01b54682bdd678f14e9676e985` (with uncommitted changes)
-- Run at: 2026-12-13T13:20:16.996267+00:00 to 2026-12-13T13:31:39.954539+00:00
+- Commit: `ab1bc35f3ada059dcfbe191969b22e1384f7f435` (with uncommitted changes)
+- Run at: 2026-12-13T13:42:02.192687+00:00 to 2026-12-13T13:53:08.339015+00:00
 - Review: assisted mode; policy: automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted
 - Cache mode: prefer_cache; table format: delta
 - Models: L4 anthropic/claude-sonnet-5-5 → claude-sonnet-5-5, L5 openai/gpt-6.2-sol → gpt-6.2-sol
