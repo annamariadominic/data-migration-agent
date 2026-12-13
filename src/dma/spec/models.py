@@ -207,6 +207,9 @@ class Review(StrictModel):
     reviewer: str | None = None
     """Who set the status; `hand_written` for hand-written specs."""
     note: str | None = None
+    representation_accepted: str | None = None
+    """The justification with which a person approved the mapping despite its target-quality
+    level (`accept_representation`, ADR-0025)."""
 
 
 class Alternative(StrictModel):

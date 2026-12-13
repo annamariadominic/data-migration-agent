@@ -123,6 +123,7 @@ from dma.llm.client import LLMOutputInvalid
 from dma.service import Service
 from dma.service.errors import DesignInvalid, ServiceError
 from dma.service.models import DriftReport, RunReport, RunSummary
+from dma.service.review import flagged
 from dma.spec.contract import ContractPath, ContractTypes
 from dma.spec.gold import RejectedGold
 from dma.spec.models import ExplodeRowSource, MigrationSpec, Source, TargetDesign
@@ -695,9 +696,26 @@ def _approve_and_run(
     or the run publishes no silver: never a score."""
     blocked = [m.mapping_id for m in draft.mappings if m.review.status == "blocked"]
     approvable = [m.mapping_id for m in draft.mappings if m.mapping_id not in blocked]
+    # target quality that is not clean needs an explicit acknowledgement (ADR-0025): the
+    # policy gives one, so the agent's output is measured as proposed, never skipped
+    flagged_ids = [
+        m.mapping_id for m in draft.mappings if m.mapping_id in approvable and flagged(m)
+    ]
+    plain = [i for i in approvable if i not in flagged_ids]
     try:
-        state = service.review_state(migration_id)
-        service.approve_mappings(migration_id, approvable, who=WHO, expected=state.revision)
+        if plain:
+            service.approve_mappings(
+                migration_id, plain, who=WHO, expected=service.review_state(migration_id).revision
+            )
+        if flagged_ids:
+            service.accept_representation(
+                migration_id,
+                flagged_ids,
+                who=WHO,
+                justification="approved as proposed (evaluation policy): target quality is "
+                "measured, not corrected",
+                expected=service.review_state(migration_id).revision,
+            )
         if blocked:
             service.reject_mappings(
                 migration_id,

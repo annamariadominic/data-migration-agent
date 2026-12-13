@@ -1369,8 +1369,45 @@ class Service:
         note: str | None = None,
     ) -> ApprovalEntry:
         """Record approval of mappings of the latest spec version, as of the review
-        revision `expected`; Save review commits it."""
-        return self._record_action(migration_id, "approve", mapping_ids, who, note, expected)
+        revision `expected`; Save review commits it. Mappings whose target quality is flagged
+        (issues or not assessed, ADR-0025) are skipped and named in the entry's note: they
+        need accept_representation, with a justification. Refused when every one is."""
+        with self.workspace.lock_guard(migration_id):
+            _, _, preview = self._pending_review(migration_id)
+        by_id = {m.mapping_id: m for m in preview.mappings}
+        skipped = [i for i in mapping_ids if i in by_id and review.flagged(by_id[i])]
+        kept = [i for i in mapping_ids if i not in skipped]
+        if skipped and not kept:
+            raise ReviewRefused(
+                f"{len(skipped)} mapping(s) have target quality that is not clean "
+                f"({', '.join(skipped)}): approve them with accept_representation and a "
+                "justification"
+            )
+        if skipped:
+            said = (
+                f"skipped {len(skipped)} with target quality not clean "
+                f"({', '.join(skipped)}): they need accept_representation"
+            )
+            note = f"{note}; {said}" if note else said
+        return self._record_action(migration_id, "approve", kept, who, note, expected)
+
+    def accept_representation(
+        self,
+        migration_id: str,
+        mapping_ids: Sequence[str],
+        *,
+        who: str,
+        justification: str,
+        expected: str,
+    ) -> ApprovalEntry:
+        """Approve the named mappings despite their target quality, with the reviewer's
+        justification, recorded in the approvals log like any action (ADR-0025). Only the
+        mappings named: never all."""
+        if not justification.strip():
+            raise ReviewRefused("accepting target-quality findings needs a justification")
+        return self._record_action(
+            migration_id, "accept_representation", mapping_ids, who, justification, expected
+        )
 
     def reject_mappings(
         self,

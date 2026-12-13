@@ -80,27 +80,61 @@ def pending(
     )
 
 
+def flagged(m: Mapping) -> bool:
+    """Whether the mapping's target quality needs an explicit acknowledgement before it is
+    approved (ADR-0025): measured `issues` or `not_assessed`, unless the design decision
+    accepted the column raw. Mappings with no evidence, or evidence from before ADR-0025,
+    have no target-quality reading and are not flagged."""
+    quality = m.evidence.representation if m.evidence is not None else None
+    if quality is None or quality.level == "clean":
+        return False
+    return not (quality.level == "issues" and quality.accepted is not None)
+
+
+def unacknowledged(m: Mapping) -> bool:
+    """An approved or provisionally accepted mapping whose target-quality issues nobody
+    acknowledged, through the design's accept_raw or accept_representation."""
+    quality = m.evidence.representation if m.evidence is not None else None
+    return (
+        m.review.status in ("approved", "provisionally_accepted", "edited")
+        and quality is not None
+        and quality.level == "issues"
+        and quality.accepted is None
+        and m.review.representation_accepted is None
+    )
+
+
 def apply(spec: MigrationSpec, entries: Sequence[ApprovalEntry]) -> tuple[Mapping, ...]:
     """The spec's mappings with `entries` applied in order. Approve-all-provisional approves
-    only the mappings it lists that are still provisionally accepted when it applies; no
-    approval applies to a mapping spec validity blocked."""
+    only the mappings it lists that are still provisionally accepted when it applies; a plain
+    approval skips a mapping whose target quality is flagged (accept_representation approves
+    those, with a justification); no approval applies to a mapping spec validity blocked."""
     by_id = {m.mapping_id: m for m in spec.mappings}
     for entry in entries:
         for mapping_id in entry.mapping_ids:
             mapping = by_id[mapping_id]
             if entry.action != "reject" and mapping.invalid is not None:
                 continue  # spec validity blocks it: no review action makes it executable
+            accepted = None
             if entry.action == "approve_all_provisional":
-                if mapping.review.status != "provisionally_accepted":
+                if mapping.review.status != "provisionally_accepted" or flagged(mapping):
                     continue
                 status = "approved"
             elif entry.action == "approve":
+                if flagged(mapping):
+                    continue
                 status = "approved"
+            elif entry.action == "accept_representation":
+                status, accepted = "approved", entry.note
             else:
                 status = "rejected"
-            by_id[mapping_id] = mapping.model_copy(
-                update={"review": Review(status=status, reviewer=entry.who, note=entry.note)}
+            review = Review(
+                status=status,
+                reviewer=entry.who,
+                note=entry.note,
+                representation_accepted=accepted,
             )
+            by_id[mapping_id] = mapping.model_copy(update={"review": review})
     return tuple(by_id[m.mapping_id] for m in spec.mappings)
 
 
@@ -194,6 +228,13 @@ def approval_findings(
             f"(routed {spec.review_mode or 'without a mode'}) need explicit approval: "
             + ", ".join(provisional)
         )
+    unaccepted = [m.mapping_id for m in spec.mappings if unacknowledged(m)]
+    if unaccepted:
+        findings.append(
+            f"{len(unaccepted)} mapping(s) with target-quality issues nobody acknowledged "
+            "(accept_representation with a justification, or the design's accept_raw): "
+            + ", ".join(unaccepted)
+        )
     findings += agent_spec.execution_blockers(spec)
     return findings
 
@@ -236,6 +277,8 @@ def target_quality_text(m: Mapping) -> str:
         return "not assessed"
     if quality.level == "issues" and quality.accepted is not None:
         return f"issues (accepted: {quality.accepted})"
+    if m.review.representation_accepted is not None:
+        return f"{quality.level.replace('_', ' ')} (accepted: {m.review.representation_accepted})"
     return quality.level.replace("_", " ")
 
 

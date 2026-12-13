@@ -449,3 +449,82 @@ def test_a_damaged_approvals_log_is_refused(mapped):
     log.write_bytes(b"garbage\n" + log.read_bytes())
     with pytest.raises(ApprovalsLogDamaged):
         service.review_state(mid)
+
+
+# --- target quality (ADR-0025) -----------------------------------------------------------------
+
+
+@pytest.fixture
+def quoted_name(designed_migration, monkeypatch):
+    """Like `mapped`, but customer_name's outputs are still quoted literals: issues."""
+    from design_helpers import mapping_measurements
+
+    def measure(raws, edges, schema, spec, requests, scoring):
+        out = mapping_measurements(spec, requests)
+        for m in spec.mappings:
+            if m.target == "order.customer_name" and m.mapping_id in out:
+                out[m.mapping_id]["representation"] |= {"quoted": 30}
+        return out
+
+    monkeypatch.setattr("dma.service.evidence.run_sample_execute", measure)
+    service, mid, _ = designed_migration(ANSWERS)
+    spec = service.map_design(mid)
+    return service, mid, spec
+
+
+def test_approve_skips_flagged_target_quality_and_says_so(quoted_name):
+    service, mid, spec = quoted_name
+    (name,) = _ids(spec, "order.customer_name")
+    by_id = {m.mapping_id: m for m in spec.mappings}
+    assert by_id[name].evidence.representation.level == "issues"
+    others = [m.mapping_id for m in spec.mappings if m.review.status != "blocked"]
+    entry = service.approve_mappings(
+        mid, others, who="ana", expected=service.review_state(mid).revision
+    )
+    assert name not in entry.mapping_ids
+    assert f"skipped 1 with target quality not clean ({name})" in (entry.note or "")
+    with pytest.raises(ReviewRefused, match="accept_representation"):
+        service.approve_mappings(
+            mid, [name], who="ana", expected=service.review_state(mid).revision
+        )
+
+
+def test_accepting_target_quality_needs_a_justification_and_is_logged(quoted_name):
+    service, mid, spec = quoted_name
+    (name,) = _ids(spec, "order.customer_name")
+    with pytest.raises(ReviewRefused, match="justification"):
+        service.accept_representation(
+            mid, [name], who="ana", justification=" ", expected=service.review_state(mid).revision
+        )
+    others = [m.mapping_id for m in spec.mappings if m.review.status != "blocked"]
+    service.approve_mappings(mid, others, who="ana", expected=service.review_state(mid).revision)
+    service.accept_representation(
+        mid,
+        [name],
+        who="ana",
+        justification="the source quotes names; kept as sent",
+        expected=service.review_state(mid).revision,
+    )
+    assert service.list_approvals(mid)[-1].action == "accept_representation"
+    saved = service.save_review(mid, who="ana", expected=service.review_state(mid).revision)
+    accepted = next(m for m in saved.mappings if m.mapping_id == name)
+    assert accepted.review.status == "approved"
+    assert accepted.review.representation_accepted == "the source quotes names; kept as sent"
+    assert service.review_state(mid).final_approval_findings == ()
+
+
+def test_final_approval_refuses_unacknowledged_target_quality_issues(quoted_name):
+    from dma.service import review
+    from dma.spec.models import Review
+
+    _, _, spec = quoted_name
+    approved = spec.model_copy(
+        update={
+            "mappings": tuple(
+                m.model_copy(update={"review": Review(status="approved", reviewer="ana")})
+                for m in spec.mappings
+            )
+        }
+    )
+    findings = review.approval_findings(approved, (), "assisted")
+    assert any("target-quality issues nobody acknowledged" in f for f in findings)

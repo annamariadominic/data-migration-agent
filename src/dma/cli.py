@@ -797,6 +797,26 @@ def review_reject(
         )
 
 
+@review_app.command("accept-representation")
+def review_accept_representation(
+    migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],
+    mapping_ids: MappingIds,
+    revision: RevisionOption,
+    justification: Annotated[
+        str, typer.Option(help="Why these mappings' target quality is acceptable as it is.")
+    ],
+    who: WhoOption = "user",
+    config: ConfigOption = Path("dma.yaml"),
+) -> None:
+    """Approve mappings whose target quality is not clean, with a justification (ADR-0025)."""
+    with _service(config) as service:
+        _echo_action(
+            service.accept_representation(
+                migration_id, mapping_ids, who=who, justification=justification, expected=revision
+            )
+        )
+
+
 @review_app.command("approve-provisional")
 def review_approve_provisional(
     migration_id: Annotated[str, typer.Argument(metavar="MIGRATION")],

@@ -348,6 +348,25 @@ with st.container(border=True):
             _logged,
         )
 
+    st.caption(
+        "Approve skips mappings whose target quality is not clean. To approve those, select "
+        "them and accept their target quality with a justification: it is recorded."
+    )
+    justification = st.text_input(
+        "Justification for accepting target quality", key=f"review_justification:{scope}"
+    )
+    if st.button(
+        "Accept target quality",
+        key="review_accept_representation",
+        disabled=not ids or not justification.strip(),
+    ):
+        _submit(
+            lambda: service.accept_representation(
+                reviewed, ids, who=who, justification=justification, expected=seen
+            ),
+            _logged,
+        )
+
     st.markdown("**Pending actions**")
     if state.pending:
         st.dataframe(
@@ -372,8 +391,8 @@ with st.container(border=True):
     st.subheader("Final approval")
     st.caption(
         "Only an approved spec executes. Refused while a review action is unsaved, a mapping "
-        "needs review, a key or non-nullable column has no executable mapping, or the spec "
-        "fails validation."
+        "needs review, a mapping's target-quality issues are unacknowledged, a key or "
+        "non-nullable column has no executable mapping, or the spec fails validation."
     )
     findings = state.final_approval_findings
     if findings:

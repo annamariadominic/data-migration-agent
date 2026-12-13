@@ -12,7 +12,11 @@ from pydantic import Field, field_validator, model_validator
 from dma.spec.base import StrictModel
 from dma.spec.names import MappingId
 
-ReviewAction = Literal["approve", "reject", "approve_all_provisional", "final_approval"]
+ReviewAction = Literal[
+    "approve", "reject", "approve_all_provisional", "accept_representation", "final_approval"
+]
+"""`accept_representation` (ADR-0025) approves mappings whose target quality is not clean,
+with the reviewer's justification in `note`: an explicit acknowledgement, never a bulk one."""
 APPROVAL_ID = r"^a-\d{4,}$"
 
 
@@ -50,6 +54,8 @@ class ApprovalEntry(StrictModel):
             return self
         if not self.mapping_ids:
             raise ValueError(f"{self.action} needs at least one mapping")
+        if self.action == "accept_representation" and not (self.note or "").strip():
+            raise ValueError("accepting target-quality findings needs a justification")
         if len(set(self.mapping_ids)) != len(self.mapping_ids):
             raise ValueError(f"{self.action} names a mapping more than once")
         return self
