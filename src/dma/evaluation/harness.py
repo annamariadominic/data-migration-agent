@@ -696,10 +696,18 @@ def _approve_and_run(
     or the run publishes no silver: never a score."""
     blocked = [m.mapping_id for m in draft.mappings if m.review.status == "blocked"]
     approvable = [m.mapping_id for m in draft.mappings if m.mapping_id not in blocked]
-    # target quality that is not clean needs an explicit acknowledgement (ADR-0025): the
-    # policy gives one, so the agent's output is measured as proposed, never skipped
+    # target quality that is not clean, and a deferred design check neither resolved nor
+    # acknowledged, need an explicit acknowledgement (ADR-0025): the policy gives one, so the
+    # agent's output is measured as proposed, never skipped; the note counts both
+    deferred = [
+        d.mapping_id
+        for d in service.deferred_checks(migration_id, draft)
+        if d.status != "resolved" and d.acknowledged is None and d.mapping_id in approvable
+    ]
     flagged_ids = [
-        m.mapping_id for m in draft.mappings if m.mapping_id in approvable and flagged(m)
+        m.mapping_id
+        for m in draft.mappings
+        if m.mapping_id in approvable and (flagged(m) or m.mapping_id in deferred)
     ]
     plain = [i for i in approvable if i not in flagged_ids]
     try:
@@ -712,8 +720,8 @@ def _approve_and_run(
                 migration_id,
                 flagged_ids,
                 who=WHO,
-                justification="approved as proposed (evaluation policy): target quality is "
-                "measured, not corrected",
+                justification="approved as proposed (evaluation policy): target quality and "
+                "deferred checks are measured, not corrected",
                 expected=service.review_state(migration_id).revision,
             )
         if blocked:
@@ -753,6 +761,11 @@ def _approve_and_run(
     observed, _ = _observed(service, report, sorted(set(ids.values())), work, rows_timeout)
     unpublished = _table_problems(report)
     note = f"run {report.status}" + (f" ({'; '.join(unpublished)})" if unpublished else "")
+    if flagged_ids:
+        note += (
+            f"; the policy acknowledged {len(flagged_ids)} mapping(s) with target quality not "
+            f"clean or a deferred check unresolved ({len(set(deferred))} deferred)"
+        )
     return _Executed(approved, report, summary.code_hash or "", ids, observed, note)
 
 
