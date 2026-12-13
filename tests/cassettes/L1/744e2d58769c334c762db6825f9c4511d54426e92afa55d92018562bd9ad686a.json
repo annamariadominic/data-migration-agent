@@ -1,0 +1,201 @@
+{
+  "cost_usd": null,
+  "format": 1,
+  "identity": {
+    "input_artifact_ids": [
+      "3b8b38b6bc5f1a58",
+      "a2db50650cbb2c14"
+    ],
+    "model": "gpt-6.2-sol",
+    "output": {
+      "name": "ObjectiveCandidates",
+      "schema_sha256": "36c0924dc53ed1827da9dd026b62ef02238942b154a1b22cc1518d620d64ec5e",
+      "version": 1
+    },
+    "prompt": {
+      "name": "objective_candidates",
+      "version": 1
+    },
+    "provider": "openai",
+    "rendered_prompt_sha256": "82385a523937e59161d9fe9f09b8d8655865dc9bdf59f074f773ebfd20be958e",
+    "settings": {
+      "max_tokens": 8000,
+      "temperature": null
+    }
+  },
+  "input_tokens": 2683,
+  "key": "744e2d58769c334c762db6825f9c4511d54426e92afa55d92018562bd9ad686a",
+  "latency_ms": 18075.7581879152,
+  "origin": "provider",
+  "output": {
+    "candidates": [
+      {
+        "assumptions": [
+          "An is_open value of 1 means the business is active in the source, not necessarily open at the current time.",
+          "Use one resolved record per business_id and report records with missing or unresolved IDs separately.",
+          "Split category lists and decode HTML entities. A business may count in multiple categories, so category counts are not additive.",
+          "Parse comma-formatted review counts as integers. The median gives each qualifying business equal weight."
+        ],
+        "critical_fields": [
+          {
+            "path": "business_id",
+            "reason": "Counts each identified business once within a city and category."
+          },
+          {
+            "path": "is_open",
+            "reason": "Filters benchmarks to active listings."
+          },
+          {
+            "path": "city",
+            "reason": "Groups results by city."
+          },
+          {
+            "path": "state",
+            "reason": "Distinguishes cities with the same name across states."
+          },
+          {
+            "path": "categories",
+            "reason": "Assigns businesses to comparable category groups."
+          },
+          {
+            "path": "stars",
+            "reason": "Provides the listing-level rating used in the median."
+          },
+          {
+            "path": "review_count",
+            "reason": "Determines which businesses meet the review threshold."
+          }
+        ],
+        "key_questions": [
+          "How many distinct active businesses are listed in each city and state, by category?",
+          "Within each city and category, what is the median star rating among active businesses with at least 100 reviews, and how many businesses meet that threshold?",
+          "What share of active businesses in each city and category have at least 100 reviews?"
+        ],
+        "statement": "Build a market benchmarking dashboard that shows where active listings are concentrated and how ratings and review volume vary by city and category.",
+        "use_cases": [
+          "Market planners compare category coverage across cities.",
+          "Category managers identify rating benchmarks backed by enough reviewed listings."
+        ]
+      },
+      {
+        "assumptions": [
+          "A restaurant is a listing whose normalized category list contains the exact label Restaurants; the results do not claim to cover every dining business.",
+          "ZIP codes remain five-character strings, and price tiers 1 through 4 are ordinal labels rather than dollar amounts.",
+          "Null literals and unparseable values are unknown, not false. For the completeness metric, parking is unknown if any of the three selected flags is missing or unparseable; an explicit true flag still qualifies for the parking filter.",
+          "Completeness rates describe directory listings, not independently verified businesses."
+        ],
+        "critical_fields": [
+          {
+            "path": "name",
+            "reason": "Displays the restaurant name in directory results."
+          },
+          {
+            "path": "address",
+            "reason": "Shows the street location so users can distinguish listings with the same name."
+          },
+          {
+            "path": "postal_code",
+            "reason": "Supports ZIP-code search and completeness summaries."
+          },
+          {
+            "path": "is_open",
+            "reason": "Restricts results to listings marked active."
+          },
+          {
+            "path": "categories",
+            "reason": "Identifies listings tagged Restaurants."
+          },
+          {
+            "path": "attributes.`RestaurantsTakeOut`",
+            "reason": "Distinguishes explicit takeout availability from false or unknown."
+          },
+          {
+            "path": "attributes.`RestaurantsPriceRange2`",
+            "reason": "Supplies the reported price tier and its completeness status."
+          },
+          {
+            "path": "attributes.`WiFi`",
+            "reason": "Distinguishes free, paid, unavailable, and unknown Wi-Fi."
+          },
+          {
+            "path": "attributes.`BusinessParking`",
+            "reason": "Supplies the garage, lot, and street parking flags and indicates whether they are known."
+          }
+        ],
+        "key_questions": [
+          "Which active restaurant listings in each ZIP code explicitly offer takeout, and what price tier is reported for each?",
+          "Which of those takeout listings report free Wi-Fi and at least one of garage, lot, or street parking?",
+          "By ZIP code, what share of active restaurant listings have an unknown takeout status, price tier, Wi-Fi status, or parking status, measured separately for each field?"
+        ],
+        "statement": "Build a neighborhood dining directory that helps users find active restaurants by takeout, price tier, parking, and Wi-Fi without treating missing information as a negative answer.",
+        "use_cases": [
+          "Diners shortlist restaurants by ZIP code and practical preferences.",
+          "Directory editors find ZIP codes where missing dining details limit search results."
+        ]
+      },
+      {
+        "assumptions": [
+          "Missing hours mean no schedule was supplied; they do not establish that the business is closed that day.",
+          "Hours are local clock times; single-digit minutes such as 11:0 are accepted as 11:00. A closing time earlier than the opening time is not automatically malformed because it may indicate overnight hours.",
+          "Coverage uses all resolved active listings in each city as the denominator for every day. Records with missing or unresolved business IDs go to a separate identity review queue."
+        ],
+        "critical_fields": [
+          {
+            "path": "city",
+            "reason": "Groups coverage and verification gaps by city."
+          },
+          {
+            "path": "is_open",
+            "reason": "Limits the report to listings marked active."
+          },
+          {
+            "path": "business_id",
+            "reason": "Makes verification queue entries traceable to their source listing."
+          },
+          {
+            "path": "hours.`Monday`",
+            "reason": "Provides the Monday interval for validation."
+          },
+          {
+            "path": "hours.`Tuesday`",
+            "reason": "Provides the Tuesday interval for validation."
+          },
+          {
+            "path": "hours.`Wednesday`",
+            "reason": "Provides the Wednesday interval for validation."
+          },
+          {
+            "path": "hours.`Thursday`",
+            "reason": "Provides the Thursday interval for validation."
+          },
+          {
+            "path": "hours.`Friday`",
+            "reason": "Provides the Friday interval and the baseline for the Sunday comparison."
+          },
+          {
+            "path": "hours.`Saturday`",
+            "reason": "Provides the Saturday interval for validation."
+          },
+          {
+            "path": "hours.`Sunday`",
+            "reason": "Provides the Sunday interval and the comparison with Friday."
+          }
+        ],
+        "key_questions": [
+          "By city and day of week, what percentage of active listings have valid published hours, missing hours, or malformed hours?",
+          "Which cities have the largest percentage-point drop in valid hours coverage from Friday to Sunday among active listings?",
+          "Which active listings have no hours supplied for any day and should be queued for verification?"
+        ],
+        "statement": "Build a business-hours quality report so listing operations can prioritize schedule verification and repair before publishing hours.",
+        "use_cases": [
+          "Listing operations leads prioritize follow-up by city and day.",
+          "Data stewards distinguish missing schedules from malformed time strings."
+        ]
+      }
+    ]
+  },
+  "output_tokens": 1423,
+  "prompt_sha256": "927a1cbe408dafd029a979bd7e424eb88a222c10054ca44619c4398db5cc5450",
+  "recorded_at": "2026-12-13T22:15:45+00:00",
+  "resolved_model": "gpt-6.2-sol"
+}

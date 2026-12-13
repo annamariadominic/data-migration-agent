@@ -1,0 +1,54 @@
+{
+  "cost_usd": null,
+  "format": 1,
+  "identity": {
+    "input_artifact_ids": [
+      "3b8b38b6bc5f1a58",
+      "a2db50650cbb2c14",
+      "design:v001",
+      "sample:75d6203746e34e9ed7ff57be0de6d295b3c94369b9bdfb3506d0592a42bf1b51"
+    ],
+    "model": "gpt-6.2-sol",
+    "output": {
+      "name": "EntityVerdicts",
+      "schema_sha256": "d7d1e22ab31759264871c4056de1d72c82b48b6774caadc7a93dcf07c57c3cfd",
+      "version": 1
+    },
+    "prompt": {
+      "name": "verification",
+      "version": 2
+    },
+    "provider": "openai",
+    "rendered_prompt_sha256": "70c5914f2ad49ddbd2514bf465246271d8b5b693d355cef960f996355581f47a",
+    "settings": {
+      "max_tokens": 8000,
+      "temperature": null
+    }
+  },
+  "input_tokens": 1996,
+  "key": "fba2c9d7d7b7b5a345472efbd198bccbecb2915d922c17013316b43b1de547b3",
+  "latency_ms": 9267.323000007309,
+  "origin": "provider",
+  "output": {
+    "verdicts": [
+      {
+        "column": "business_id",
+        "explanation": "The mapping copies the parent record's business ID unchanged to each exploded category row, as shown by the repeated outputs for `fx_biz_0021` and `fx_biz_0004`.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "category",
+        "explanation": "The exploded element is the right source, and plain labels such as `Bakeries` pass through unchanged. After removing the prompt's display escaping, the shown `Breakfast & Brunch` and `Coffee & Tea` inputs contain literal ampersands, so the pairs do not test HTML-reference decoding.",
+        "issue": "none",
+        "suggestion": "Validate with an exploded label containing a literal HTML reference, such as `Coffee &amp; Tea`, and check that it becomes `Coffee & Tea`.",
+        "verdict": "uncertain"
+      }
+    ]
+  },
+  "output_tokens": 322,
+  "prompt_sha256": "8e742a986360545a9556deb6b0da5a1da3f21d3a5ce8c4968413ca84a2759e76",
+  "recorded_at": "2026-12-13T22:04:26+00:00",
+  "resolved_model": "gpt-6.2-sol"
+}

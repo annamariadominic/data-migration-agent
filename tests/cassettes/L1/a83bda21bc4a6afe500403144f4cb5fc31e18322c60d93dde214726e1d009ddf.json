@@ -1,0 +1,82 @@
+{
+  "cost_usd": null,
+  "format": 1,
+  "identity": {
+    "input_artifact_ids": [
+      "3b8b38b6bc5f1a58",
+      "a2db50650cbb2c14"
+    ],
+    "model": "gpt-6.2-sol",
+    "output": {
+      "name": "ObjectiveProposal",
+      "schema_sha256": "ca2e8fdab7704a51039d1c121cdf3215849fca818a73d539676039e790549be2",
+      "version": 1
+    },
+    "prompt": {
+      "name": "objective",
+      "version": 1
+    },
+    "provider": "openai",
+    "rendered_prompt_sha256": "298eeba8ce94a3d50f1b0ac66639a4e4410f4b008879732f1bb6fa571010ae03",
+    "settings": {
+      "max_tokens": 8000,
+      "temperature": null
+    }
+  },
+  "input_tokens": 2631,
+  "key": "a83bda21bc4a6afe500403144f4cb5fc31e18322c60d93dde214726e1d009ddf",
+  "latency_ms": 8272.927996004,
+  "origin": "provider",
+  "output": {
+    "assumptions": [
+      "Open means `is_open = 1` in the source snapshot, not open at a particular time of day.",
+      "Rating averages include both open and closed businesses and give each business equal weight.",
+      "A city is identified by its city and state together.",
+      "Categories are comma-separated memberships. After trimming whitespace and decoding HTML entities, a business contributes once to each of its categories, so category counts should not be summed to get city totals.",
+      "Records without a business ID are excluded from these metrics. If records for the same ID disagree on a field used by a metric, resolve the conflict before including that business in the affected metric."
+    ],
+    "critical_fields": [
+      {
+        "path": "business_id",
+        "reason": "Identifies distinct businesses so repeated source records do not inflate counts or give a business extra weight in rating averages."
+      },
+      {
+        "path": "city",
+        "reason": "Groups businesses for city-level comparisons."
+      },
+      {
+        "path": "state",
+        "reason": "Distinguishes cities with the same name when grouping businesses."
+      },
+      {
+        "path": "categories",
+        "reason": "Identifies the category or categories to which each business belongs."
+      },
+      {
+        "path": "stars",
+        "reason": "Provides the business rating used in the averages."
+      },
+      {
+        "path": "is_open",
+        "reason": "Identifies businesses listed as open for the open-business counts."
+      }
+    ],
+    "key_questions": [
+      "What is the average business rating in each city?",
+      "What is the average business rating in each category?",
+      "How many distinct businesses are listed as open in each city?",
+      "How many distinct businesses are listed as open in each category?",
+      "What are the average business rating and the number of distinct open businesses for each city–category combination?"
+    ],
+    "statement": "Use the migrated data to compare business ratings and counts of open businesses across cities and categories.",
+    "use_cases": [
+      "Business analysts compare average ratings for the same category across cities.",
+      "Reporting teams summarize how many businesses are listed as open by city and category.",
+      "Business stakeholders compare ratings and open-business counts side by side."
+    ]
+  },
+  "output_tokens": 490,
+  "prompt_sha256": "668de084d313193cb30843c6e1ea720de51933b1799988cab82a2fc65f03da2e",
+  "recorded_at": "2026-12-13T22:15:27+00:00",
+  "resolved_model": "gpt-6.2-sol"
+}
