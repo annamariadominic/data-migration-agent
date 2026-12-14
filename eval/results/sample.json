@@ -1,15 +1,15 @@
 {
   "cache_mode": "prefer_cache",
   "code_hashes": {
-    "agent": "8d7e695a4584fe97",
-    "agent_design": "9ef8fb775d05cf3f",
-    "faults": "c13e44ef5024cfb7",
-    "reference": "c13e44ef5024cfb7"
+    "agent": "60a2cb73b6278229",
+    "agent_design": "03593535de849246",
+    "faults": "4e60e9bc443bad6a",
+    "reference": "4e60e9bc443bad6a"
   },
-  "commit": "1ba77ec12d012e84c4628e2a6bce9526809eaa88",
-  "detail": "20261213T224917Z-0cc488a4-sample.detail.json",
-  "dirty": true,
-  "finished_at": "2026-12-13T23:11:04.080525Z",
+  "commit": "a7fe6ad8bcbda4c5e02cc14ef7f852f00935a507",
+  "detail": "20261214T012909Z-9c7eebba-sample.detail.json",
+  "dirty": false,
+  "finished_at": "2026-12-14T01:52:14.562645Z",
   "freeze_sha256": "3469e589851b6919800b28a12cc4f8babf9092dd06203782529bbdbe8b3ee637",
   "golden_file": "golden_records.yaml",
   "golden_sha256": "36abc5a8269bff47ddcef97fc763e70a7119c93fd7271a06fe95ecb6a1a266ea",
@@ -17,12 +17,12 @@
   "metrics": [
     {
       "calls": {
-        "replayed provider": 3
+        "live provider": 3
       },
       "denominator": 20,
       "id": "fixed_target.agent",
-      "note": "L4 draft spec: path and operator names, not parameters; blocked counts as none; L4 tokens: 38426 in, 2971 out over 3 calls",
-      "numerator": 10,
+      "note": "L4 draft spec: path and operator names, not parameters; blocked counts as none; L4 tokens: 42323 in, 3061 out over 3 calls",
+      "numerator": 8,
       "reason": "",
       "status": "measured",
       "title": "Fixed-target mapping accuracy (structural), agent"
@@ -49,31 +49,31 @@
     },
     {
       "calls": {
-        "replayed provider": 5
+        "live provider": 5
       },
-      "denominator": 10,
+      "denominator": 12,
       "id": "review.error_recall",
       "note": "simulated (oracle review), assisted mode; a missing mapping is an unflagged error",
-      "numerator": 10,
+      "numerator": 12,
       "reason": "",
       "status": "measured",
       "title": "Error recall"
     },
     {
       "calls": {
-        "replayed provider": 5
+        "live provider": 5
       },
       "denominator": 20,
       "id": "review.flag_precision",
       "note": "simulated (oracle review), assisted mode; a missing mapping is an unflagged error",
-      "numerator": 10,
+      "numerator": 12,
       "reason": "",
       "status": "measured",
       "title": "Flag precision"
     },
     {
       "calls": {
-        "replayed provider": 3
+        "live provider": 3
       },
       "denominator": 20,
       "id": "agent_spec.mappings",
@@ -85,7 +85,7 @@
     },
     {
       "calls": {
-        "replayed provider": 3
+        "live provider": 3
       },
       "denominator": 7,
       "id": "agent_spec.tables",
@@ -97,7 +97,7 @@
     },
     {
       "calls": {
-        "replayed provider": 3
+        "live provider": 3
       },
       "denominator": 359,
       "id": "golden_agent.cells",
@@ -109,7 +109,7 @@
     },
     {
       "calls": {
-        "replayed provider": 3
+        "live provider": 3
       },
       "denominator": 67,
       "id": "golden_agent.rows",
@@ -121,10 +121,10 @@
     },
     {
       "calls": {},
-      "denominator": 55,
+      "denominator": 133,
       "id": "e2e.design_checks",
-      "note": "6 not assessed; passed",
-      "numerator": 55,
+      "note": "34 not assessed; 0 advisory (assessed, not passed, never blocking); passed",
+      "numerator": 133,
       "reason": "",
       "status": "measured",
       "title": "Agent design: data checks passed, of those assessed"
@@ -136,7 +136,7 @@
       "denominator": 20,
       "id": "design.columns",
       "note": "of the reference columns this source can fill; matched by entity, source path (L2's hints) and extracted key (L4's get_field); a reference column with no match misses",
-      "numerator": 18,
+      "numerator": 20,
       "reason": "",
       "status": "measured",
       "title": "Agent design: reference columns with a corresponding column"
@@ -148,7 +148,7 @@
       "denominator": 20,
       "id": "design.types_exact",
       "note": "of the reference columns this source can fill; matched by entity, source path (L2's hints) and extracted key (L4's get_field); a reference column with no match misses",
-      "numerator": 14,
+      "numerator": 17,
       "reason": "",
       "status": "measured",
       "title": "Agent design: reference columns matched with the reference type"
@@ -160,7 +160,7 @@
       "denominator": 20,
       "id": "design.types_family",
       "note": "of the reference columns this source can fill; matched by entity, source path (L2's hints) and extracted key (L4's get_field); a reference column with no match misses",
-      "numerator": 17,
+      "numerator": 20,
       "reason": "",
       "status": "measured",
       "title": "Agent design: reference columns matched with the reference type family"
@@ -172,7 +172,7 @@
       "denominator": 56,
       "id": "coverage.leaves_read",
       "note": "of the contract leaves; reported, not scored right or wrong (detail lists each)",
-      "numerator": 56,
+      "numerator": 52,
       "reason": "",
       "status": "measured",
       "title": "Agent spec: source leaves a mapping reads"
@@ -196,7 +196,7 @@
       "denominator": 56,
       "id": "coverage.leaves_excluded",
       "note": "of the contract leaves; reported, not scored right or wrong (detail lists each)",
-      "numerator": 0,
+      "numerator": 4,
       "reason": "",
       "status": "measured",
       "title": "Agent spec: source leaves excluded"
@@ -220,7 +220,7 @@
       "denominator": 6,
       "id": "coverage.embedded_extracted",
       "note": "of the embedded-structure paths in the profile; reported, not scored right or wrong (detail lists each)",
-      "numerator": 0,
+      "numerator": 5,
       "reason": "",
       "status": "measured",
       "title": "Agent spec: embedded-structure paths whose keys it extracts"
@@ -232,7 +232,7 @@
       "denominator": 6,
       "id": "coverage.embedded_opaque",
       "note": "of the embedded-structure paths in the profile; reported, not scored right or wrong (detail lists each)",
-      "numerator": 6,
+      "numerator": 0,
       "reason": "",
       "status": "measured",
       "title": "Agent spec: embedded-structure paths read whole as one value"
@@ -244,7 +244,7 @@
       "denominator": 6,
       "id": "coverage.embedded_disposed",
       "note": "of the embedded-structure paths in the profile; reported, not scored right or wrong (detail lists each)",
-      "numerator": 0,
+      "numerator": 1,
       "reason": "",
       "status": "measured",
       "title": "Agent spec: embedded-structure paths disposed of"
@@ -253,10 +253,10 @@
       "calls": {
         "live provider": 2
       },
-      "denominator": 57,
+      "denominator": 82,
       "id": "e2e.mappings",
       "note": "0 blocked and rejected, 0 marked unsupported by L4; automated approval, not human review",
-      "numerator": 57,
+      "numerator": 82,
       "reason": "",
       "status": "measured",
       "title": "Agent design spec: mappings approved as proposed, of all its mappings"
@@ -280,7 +280,7 @@
       "denominator": 359,
       "id": "e2e.cells",
       "note": "run published; agent rows renamed to reference names, compared in reference types",
-      "numerator": 315,
+      "numerator": 357,
       "reason": "",
       "status": "measured",
       "title": "Golden-record cells, agent design end to end (automated approval)"
@@ -453,14 +453,14 @@
   },
   "profile": "sample",
   "prompt_versions": {
-    "L2": "design/v3",
-    "L4": "mapping/v1",
+    "L2": "design/v4",
+    "L4": "mapping/v2",
     "L5": "verification/v2"
   },
   "provenance": "provider",
   "review_mode": "assisted",
   "review_policy": "automated-v1: every mapping validity allows is approved as L4 proposed it, every blocked mapping rejected; no edits, no human or oracle review, no reference chain substituted",
-  "run_id": "20261213T224917Z-0cc488a4",
+  "run_id": "20261214T012909Z-9c7eebba",
   "runtime": {
     "delta-spark": "4.0.1",
     "dma": "0.1.0",
@@ -472,13 +472,13 @@
   "source_file": "yelp_academic_dataset_business.sample2000.seed42.jsonl",
   "source_sha256": "c3dbbc2a7c0e66ad8349e5a748b12b0f39f01395c863d77414366cedf3b70468",
   "specs": {
-    "agent_approved": "042fb4802ac07b576c1730ac5ca7f39b987612d6be6bc0decc9e44a5271579ab",
-    "agent_design_approved": "7e4ef95142220e71ec92d3861d274e965f7a3b5551235dca2b973503293109a3",
-    "agent_design_draft": "5a7b2e4a83d88d9e16de53950b99e44814a5bed18445e86a7972711d47f0a3b8",
-    "agent_draft": "bf9665c390ddff68462016ee9a9e27eba98246b3e4f062c123cc7c75f20bff6e",
-    "reference": "f1aede7329e2e3f394f78f3606c5b4aa10059a3d553a12e0a4f90949a97e7975"
+    "agent_approved": "d2635350e2fccbe83272ddfc25924cbe7ce5b4594a47561c53f9be431576ef63",
+    "agent_design_approved": "c9c723545478bbe70bfa64f84e6e8af7c25dbba6dd5f150ce374eeabb311c3a3",
+    "agent_design_draft": "ecbf8fbf879f648a502af6a0f0745140509cec2f778e343a000ef7e8814115fe",
+    "agent_draft": "4b779cb53d2176a0a66a4e522c6f865b00ddbfec2f51c8c7fad97b808474fa01",
+    "reference": "cd133edbe02e39b2d0da5a9d82cd52f327c5058c8e2fdd687ef59f1a082bf822"
   },
-  "started_at": "2026-12-13T22:49:17.549402Z",
+  "started_at": "2026-12-14T01:29:09.145917Z",
   "suite": "eval/yelp",
   "table_format": "delta",
   "version": 2
