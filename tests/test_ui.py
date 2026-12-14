@@ -448,6 +448,26 @@ def test_source_and_profile_shows_paths_nulls_embedded_strings_and_keys(app, ser
     assert {"path": "id", "rows": "one per record"} in keys
 
 
+def test_source_and_profile_shows_how_strings_spell_scalars(app, service, monkeypatch):
+    data = b"".join(
+        b'{"flag": "%s", "code": "%s"}\n' % (flag, code)
+        for flag, code in [(b"True", b"007"), (b"False", b"012"), (b"None", b"345")] * 4
+    )
+    fields = [("code", "string", False), ("flag", "string", False)]
+    _register_with_contract(service, monkeypatch, data, fields)
+    app.switch_page("pages/source_profile.py").run()
+    assert not app.exception
+    (encoding,) = _frames_with(app, "spelled as")
+    rows = {r["path"]: r for r in encoding.to_dict("records")}
+    assert rows["flag"]["spelled as"] == "boolean literal"
+    assert rows["flag"]["null literal"] == pytest.approx(1 / 3, abs=1e-4)  # shares are rounded
+    assert "leading zeros" in rows["code"]["signals"]
+    app.segmented_control(key="encoding_view").set_value("Observations").run()
+    (encoding,) = _frames_with(app, "spelled as")
+    flag = next(r for r in encoding.to_dict("records") if r["path"] == "flag")
+    assert (flag["boolean literal"], flag["null literal"]) == (8, 4)
+
+
 def test_source_data_is_never_rendered_as_markdown(app, service, monkeypatch):
     data = b'{"x": "{\\"[click](https://evil.example)\\": 1}"}\n' * 2
     _register_with_contract(service, monkeypatch, data, [("x", "string", False)])

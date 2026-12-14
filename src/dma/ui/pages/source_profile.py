@@ -5,6 +5,7 @@ import json
 import streamlit as st
 
 from dma.service import ServiceError
+from dma.ui import profile_view
 from dma.ui.common import batch_readiness, get_service, show_readiness
 
 service = get_service()
@@ -121,3 +122,74 @@ with right:
     else:
         st.caption("No path is present and unique on every row of the sample.")
     st.caption("Unique on the design sample only; the design checks confirm keys on more data.")
+
+# --- scalar encoding (ADR-0025) ---------------------------------------------------------------
+st.subheader("Scalar encoding")
+st.caption(
+    "How each string path spells its values: as boolean, null or quoted literals, numbers, or "
+    "plain text. L2 reads these to choose a column's type and whether it must be parsed; "
+    "leading zeros, a fixed width or integers past 2^53 say a number is an identifier or code."
+)
+as_counts = (
+    st.segmented_control("Show", ["Shares", "Observations"], default="Shares", key="encoding_view")
+    == "Observations"
+)
+rows = profile_view.encoding_rows(profile.paths, counts=as_counts)
+if not rows:
+    st.caption(
+        "No string path spells values as literals or numbers"
+        + (
+            "."
+            if any(p.scalar_encoding for p in profile.paths)
+            else " (or the profile predates it)."
+        )
+    )
+else:
+    number = (
+        st.column_config.NumberColumn(format="%d")
+        if as_counts
+        else st.column_config.ProgressColumn(format="percent", min_value=0.0, max_value=1.0)
+    )
+    labels = [label for _, label in profile_view.CLASSES] + ["encoded"]
+    st.dataframe(
+        rows,
+        key="scalar_encoding",
+        hide_index=True,
+        column_config={label: number for label in labels},
+    )
+
+# --- from profile to design -------------------------------------------------------------------
+designs = service.list_designs(migration_id)
+if designs:
+    latest = designs[-1]
+    links = profile_view.design_links(latest.design)
+    st.subheader("How the profile shaped the silver design")
+    st.caption(
+        f"Design v{latest.design_version:03d}: the columns L2 drew from each profiled path "
+        "(its source hints), beside what the profile saw there."
+    )
+    st.dataframe(
+        [
+            {
+                "path": p.path,
+                "profiled type": p.type,
+                "spelled as": profile_view.dominant(p.scalar_encoding) if p.scalar_encoding else "",
+                "embedded": p.embedded.format if p.embedded else "",
+                "null rate": p.null_rate,
+                "design columns": ", ".join(links.get(p.path, [])),
+            }
+            for p in profile.paths
+            if p.path in links
+        ],
+        key="profile_design",
+        hide_index=True,
+        column_config={
+            "null rate": st.column_config.ProgressColumn(
+                "null rate", format="percent", min_value=0.0, max_value=1.0
+            )
+        },
+    )
+    unused = [p.path for p in profile.paths if p.path not in links and not p.element_paths]
+    if unused:
+        with st.expander(f"{len(unused)} profiled path(s) no design column names"):
+            st.text("\n".join(unused))
