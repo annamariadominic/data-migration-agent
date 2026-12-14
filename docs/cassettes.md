@@ -93,3 +93,10 @@ Calls run in parallel append in the order they finish, so the log's line order c
 between runs; results returned to the stage are always in input order.
 
 **L5 re-recorded for `verification/v2` (#21 review).** The verifier prompt now carries each mapping's ordered source paths and the table's grain and row source, and its pairs come from the weighted draw over every value group; both change L5's cache identity, so only `tests/cassettes/L5/` was recorded again. L2, L3 and L4 cassettes are unchanged: the recorder replays L2 and L4 from theirs.
+
+**Recording order.** `test_record_the_l2_fixture_cassette` always calls L2 live and rewrites its
+answer under the same key, and L3 and L4 key on that design: running it alone leaves the L3
+and L4 cassettes unreachable. After it, record L3 and L4 too, in one run:
+`uv run pytest -m live_llm tests/test_design_cassettes.py tests/test_gold_cassettes.py tests/test_mapping_cassettes.py`.
+The L4 recorder adds new entries and never removes old ones: delete those the replay no
+longer asks for. A run without `-m` includes the live recorders.
