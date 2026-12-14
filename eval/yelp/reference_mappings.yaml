@@ -132,6 +132,13 @@ mappings:
     - map_values
     when_source_types: []
     note: 'D6a: map_values also strips the quoting'
+  - source_paths:
+    - attributes.`WiFi`
+    transform_class:
+    - parse_embedded
+    when_source_types: []
+    note: 'ADR-0025: parse_embedded with a scalar ddl reads the Python literal whole,
+      quoting and None included'
   note: ''
 - id: rm-013
   target: business.alcohol
@@ -151,6 +158,13 @@ mappings:
     - map_values
     when_source_types: []
     note: 'D6a: map_values also strips the quoting'
+  - source_paths:
+    - attributes.`Alcohol`
+    transform_class:
+    - parse_embedded
+    when_source_types: []
+    note: 'ADR-0025: parse_embedded with a scalar ddl reads the Python literal whole,
+      quoting and None included'
   note: '''none'' (serves no alcohol) stays the string none; only the bare string None becomes null'
 - id: rm-014
   target: business.restaurants_delivery
@@ -160,7 +174,14 @@ mappings:
   transform_class:
   - null_if
   - to_boolean
-  alternatives: []
+  alternatives:
+  - source_paths:
+    - attributes.`RestaurantsDelivery`
+    transform_class:
+    - parse_embedded
+    when_source_types: []
+    note: 'ADR-0025: parse_embedded with a scalar ddl reads the Python literal whole,
+      quoting and None included'
   note: ''
 - id: rm-015
   target: business.outdoor_seating
@@ -170,7 +191,14 @@ mappings:
   transform_class:
   - null_if
   - to_boolean
-  alternatives: []
+  alternatives:
+  - source_paths:
+    - attributes.`OutdoorSeating`
+    transform_class:
+    - parse_embedded
+    when_source_types: []
+    note: 'ADR-0025: parse_embedded with a scalar ddl reads the Python literal whole,
+      quoting and None included'
   note: ''
 - id: rm-016
   target: business.restaurants_price_range2

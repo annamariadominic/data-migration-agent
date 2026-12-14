@@ -1,5 +1,5 @@
 {
-  "exported_at": "2026-12-09T21:16:29+00:00",
+  "exported_at": "2026-12-14T07:30:06+00:00",
   "source_sample": {
     "file": "yelp_academic_dataset_business.sample2000.seed42.jsonl",
     "sha256": "c3dbbc2a7c0e66ad8349e5a748b12b0f39f01395c863d77414366cedf3b70468",
@@ -16,14 +16,11 @@
     "eval/yelp/drift_scenarios.yaml": "92b498227e356aca5714a0bfc251f0f5e41f6e818ef2d6dc9cebfcfe39bfafb4",
     "eval/yelp/faults.yaml": "01c09d03e65dff8f3054bb2061025f15a80fddb762b8978ba635ab0a54e221a6",
     "eval/yelp/reference_design.json": "3e78f96ed4793c37e31fedacbb3072fac6f9f3d8901cf7e345c720c8a036cd10",
-    "eval/yelp/reference_mappings.yaml": "dab7f6c51952129e918482f532503124a33efd6a965efac74a01497dae243b7f"
+    "eval/yelp/reference_mappings.yaml": "e5336348c05593fba4142aa3203590294648e4370b257d25a0848a520cf8932d"
   },
-  "corrects": "256dfcd",
+  "corrects": "4c87929",
   "corrections": [
-    "reference_design.json: business_category's explode path is written categories[] instead of categories. Readiness and code generation require the path to name the array element; the entity, its split pre-transform and its rows are unchanged.",
-    "reference_mappings.yaml: rm-010's cast alternative now carries when_source_types [string], so the existing note (cast is accepted when the source holds review_count as a string) is machine-checkable. The label (identity) and the alternative's class are unchanged. rm-012's and rm-013's alternatives gain the field's explicit default, when_source_types [] (always accepted), since the suite files write every field.",
-    "faults.yaml: f-003's expected_rule is dedup instead of unique. Its expected outcome stays deduplicated; a successful dedup is not a uniqueness-rule violation, and the model now refuses that pairing.",
-    "benchmark_prerequisites.yaml (new): the executable chains carrying out each approved transform policy, the not_null and range rules that f-001 and f-002 depend on, and the fixture profile (review_count cast; rm-013, 014, 015, 018 unsupported). Frozen with the suite.",
-    "golden_records.yaml (data_dir, both suites): unchanged in content; re-hashed with the new freeze."
+    "reference_mappings.yaml: rm-012 (WiFi), rm-013 (Alcohol), rm-014 (RestaurantsDelivery) and rm-015 (OutdoorSeating) each gain an alternative with transform class parse_embedded, when_source_types [] (always accepted). The source holds these values as Python literals (u'free', 'none', True, None); parse_embedded with format python_literal and a scalar ddl strips the quoting and reads None as null in one step, giving the same silver values as the labelled chains. The labels themselves, their source paths and their existing alternatives are unchanged; the decision to accept the operator was the project owner's, made 2026-12-14 after ADR-0025's mapping prompt began choosing it.",
+    "Every other committed file, the golden records and the sample are byte-identical; their hashes are unchanged."
   ]
 }
