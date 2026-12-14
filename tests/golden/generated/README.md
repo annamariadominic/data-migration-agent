@@ -19,7 +19,7 @@ run folder; every table is written under the run folder's `staging/`.
 | `run_pipeline.py` | Runs bronze, silver, gold and reconcile; exits 0, 2 or 1 |
 | `bronze.py` | The batch's records as raw text plus metadata |
 | `silver.py` | One builder per entity: `business` |
-| `gold.py` | Gold tables (none yet) |
+| `gold.py` | One plan per gold table: `open_business_by_state` |
 | `reconcile.py` | Per-table status, `report.json` and `published.json` |
 | `contract_schema.json` | The parse schema silver reads `_raw` with |
 | `dma_runtime/` | The vendored runtime: operators, reader, session, I/O |

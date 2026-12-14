@@ -272,6 +272,14 @@ def test_each_gold_table_is_generated_as_a_plan_of_literals(tmp_path):
     assert type(plan).__name__ == aggregate.GoldPlan.__name__
 
 
+def test_the_readme_names_the_gold_tables_the_package_builds():
+    readme = generate_package(_spec(), SCHEMA)["README.md"].decode()
+    assert "| `gold.py` | One plan per gold table: `open_business_by_state` |" in readme
+    assert "none yet" not in readme
+    empty = generate_package(_spec(lambda d: d["design"].update(gold=[])), SCHEMA)["README.md"]
+    assert "| `gold.py` | No gold tables in this spec |" in empty.decode()
+
+
 def test_a_spec_without_gold_generates_no_gold_tables():
     gold = generate_package(_spec(lambda d: d["design"].update(gold=[])), SCHEMA)["gold.py"]
     assert "TABLES: tuple[str, ...] = ()" in gold.decode()
