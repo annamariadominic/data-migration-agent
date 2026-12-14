@@ -22,8 +22,10 @@ the service, it does what the UI pages show:
    comes from the cassettes, and a transport that refuses every call stands in for the
    providers: no API key is read, no provider is reached;
 4. automated demo approval, not human review: every mapping validity allows is approved as
-   proposed, every blocked one rejected, the review saved and the spec given final approval,
-   each recorded under `demo-auto-approval` (inspectable on the Mappings & Review page);
+   proposed (flagged target quality and unresolved deferred checks through an explicit,
+   justified acknowledgement), every blocked one rejected, the review saved and the spec
+   given final approval, each recorded under `demo-auto-approval` (inspectable on the
+   Mappings & Review page);
 5. the generated pipeline run live on the batch (Spark): every table must publish, with its
    ledger, or the demo fails;
 6. the drift batch registered and its drift report read (none is a failure). Compatible: a
@@ -63,6 +65,7 @@ from dma.llm.client import cache_key
 from dma.service import Service
 from dma.service.errors import SpecNotReady
 from dma.service.models import RunReport, RunSummary
+from dma.service.review import flagged
 from dma.spec.design import DesignCheck
 from dma.spec.models import MigrationSpec, TargetDesign
 from dma.spec.objective import ObjectiveDraft
@@ -428,9 +431,31 @@ def run_demo(demo: Demo, source: Path, drift: Path, *, stop_at_review: bool = Fa
     def review() -> MigrationSpec:
         blocked = [m.mapping_id for m in draft.mappings if m.review.status == "blocked"]
         approvable = [m.mapping_id for m in draft.mappings if m.mapping_id not in blocked]
-        service.approve_mappings(
-            mid, approvable, who=WHO, expected=service.review_state(mid).revision
-        )
+        # target quality that is not clean, or a deferred design check left unresolved, needs
+        # an explicit acknowledgement with a justification (ADR-0025), never a plain approve
+        deferred = {
+            d.mapping_id
+            for d in service.deferred_checks(mid, draft)
+            if d.status != "resolved" and d.acknowledged is None
+        }
+        acknowledged = [
+            m.mapping_id
+            for m in draft.mappings
+            if m.mapping_id in approvable and (flagged(m) or m.mapping_id in deferred)
+        ]
+        plain = [i for i in approvable if i not in acknowledged]
+        if plain:
+            service.approve_mappings(
+                mid, plain, who=WHO, expected=service.review_state(mid).revision
+            )
+        if acknowledged:
+            service.accept_representation(
+                mid,
+                acknowledged,
+                who=WHO,
+                justification="automated demo approval, not human review: approved as proposed",
+                expected=service.review_state(mid).revision,
+            )
         if blocked:
             service.reject_mappings(
                 mid,
