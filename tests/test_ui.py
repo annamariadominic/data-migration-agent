@@ -806,7 +806,7 @@ def test_drift_shows_the_verdict_changes_renames_and_blocked_tables(app, service
     assert any(r["reads"] == "stars" and r["impact"] == "blocked" for r in affected)
     assert all(r["target"] for r in affected)  # named from the approved spec
     options = " ".join(m.value for m in app.markdown)
-    assert "Fix the source or design again" in options
+    assert "Correct the source files" in options
     assert "Remap a renamed field" in options and "not built yet" in options
     assert _metric(app, "Removed fields") == "1" and _metric(app, "Added fields") == "1"
 

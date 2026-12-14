@@ -60,5 +60,5 @@ def test_an_incompatible_batch_is_never_offered_a_run():
     report = _report("incompatible", reasons=("the root array changed",), blocked_tables={})
     titles = [o.title for o in dv.resolutions(report)]
     assert "Run the batch on the approved spec" not in titles
-    assert titles[0] == "Fix the source or design again"
+    assert titles[0] == "Correct the source files"
     assert "the root array changed" in dv.resolutions(report)[0].detail

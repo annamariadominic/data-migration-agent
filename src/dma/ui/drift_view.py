@@ -60,11 +60,10 @@ def resolutions(report: DriftReport) -> list[Resolution]:
     if report.verdict == "incompatible":
         out.append(
             Resolution(
-                "Fix the source or design again",
+                "Correct the source files",
                 "The batch cannot run on the approved spec: "
                 + "; ".join(report.reasons or ("see the reasons above",))
-                + ". Correct the files, or frame the objective on this batch and design, map "
-                "and approve a new spec version.",
+                + ". If the files are wrong, correct them and register them again.",
                 True,
             )
         )
