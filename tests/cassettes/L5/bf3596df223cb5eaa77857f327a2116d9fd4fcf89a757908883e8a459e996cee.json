@@ -1,0 +1,215 @@
+{
+  "cost_usd": null,
+  "format": 1,
+  "identity": {
+    "input_artifact_ids": [
+      "3b8b38b6bc5f1a58",
+      "a2db50650cbb2c14",
+      "design:v001",
+      "sample:75d6203746e34e9ed7ff57be0de6d295b3c94369b9bdfb3506d0592a42bf1b51"
+    ],
+    "model": "gpt-6.2-sol",
+    "output": {
+      "name": "EntityVerdicts",
+      "schema_sha256": "d7d1e22ab31759264871c4056de1d72c82b48b6774caadc7a93dcf07c57c3cfd",
+      "version": 1
+    },
+    "prompt": {
+      "name": "verification",
+      "version": 2
+    },
+    "provider": "openai",
+    "rendered_prompt_sha256": "d2e18de50d9997907fd403fd6e7399e19f58c2e6e356055cea05dca2f6b5c0f3",
+    "settings": {
+      "max_tokens": 8000,
+      "temperature": null
+    }
+  },
+  "input_tokens": 17835,
+  "key": "bf3596df223cb5eaa77857f327a2116d9fd4fcf89a757908883e8a459e996cee",
+  "latency_ms": 24869.113684049807,
+  "origin": "provider",
+  "output": {
+    "verdicts": [
+      {
+        "column": "business_id",
+        "explanation": "The source is the business identifier, but the passthrough emits null for a missing ID and emits fx_biz_0004 twice, violating both key constraints.",
+        "issue": "wrong_transform",
+        "suggestion": "Keep the source path, but quarantine rows with missing IDs and resolve duplicate IDs before loading one row per business.",
+        "verdict": "disagree"
+      },
+      {
+        "column": "name",
+        "explanation": "The root name field contains business names such as Copper Bistro and Urban Noodle Bar, which are preserved as text.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "address",
+        "explanation": "Street addresses such as 3350 Elm Rd and 987 Park Blvd pass through unchanged.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "city",
+        "explanation": "The source contains city names, and values such as Tampa and Boise retain their original labels.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "state",
+        "explanation": "All five observed state codes, including ID and FL, pass through as two uppercase letters.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "postal_code",
+        "explanation": "The profile shows fixed-width five-digit strings, and values such as \"83751\" remain text rather than being cast to numbers.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "latitude",
+        "explanation": "Latitude values such as 27.295526 remain doubles without rounding, and all shown outputs are within −90 to 90 degrees.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "longitude",
+        "explanation": "Longitude values such as −119.165738 retain their sign and precision, and all shown outputs are within −180 to 180 degrees.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "stars",
+        "explanation": "The passthrough preserves valid ratings such as 3.5, but it also emits 7.5 as a rating even though the target maximum is 5.",
+        "issue": "wrong_transform",
+        "suggestion": "Keep valid ratings unchanged, but flag ratings outside 1–5 and emit null for them.",
+        "verdict": "disagree"
+      },
+      {
+        "column": "is_open",
+        "explanation": "The profile shows only 0 and 1, and the cast maps them to false and true, respectively.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "loyalty_tier",
+        "explanation": "The lone populated tier, \"gold\", is preserved, and the 48 missing values remain null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "price_range",
+        "explanation": "The cast converts the four observed strings \"1\" through \"4\" to the corresponding integers and preserves nulls.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "takes_out",
+        "explanation": "The parser turns \"True\" and \"False\" into booleans and correctly maps the literal \"None\" to null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "wifi",
+        "explanation": "Parsing yields the allowed labels paid, free, and no without quotes or Unicode prefixes, and maps \"None\" to null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "business_parking_garage",
+        "explanation": "The output follows the garage flag even when lot is true and garage is false. The one parse failure comes from a truncated source literal.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "business_parking_lot",
+        "explanation": "Valid records with garage true and lot false yield false, confirming that the transform selects lot. The truncated literal yields null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "business_parking_street",
+        "explanation": "A valid record with garage true, street false, and lot true yields false, matching the street flag. The truncated literal is a source parse failure.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "business_parking_validated",
+        "explanation": "A valid record with street true and validated false yields false, matching the validated flag. The malformed literal contains no validated value and yields null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "hours_monday",
+        "explanation": "Monday values such as \"7:0-17:30\" stay in open-close order, and missing hours remain null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "hours_tuesday",
+        "explanation": "Tuesday values such as \"11:0-21:0\" pass through as open-close text, and missing hours remain null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "hours_wednesday",
+        "explanation": "Wednesday values such as \"11:0-17:30\" are preserved as open-close strings, and missing hours remain null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "hours_thursday",
+        "explanation": "Thursday values such as \"7:0-22:0\" retain the requested open-close form, and missing hours remain null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "hours_friday",
+        "explanation": "Friday values such as \"7:0-21:30\" pass through unchanged as open-close strings, and missing hours remain null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "hours_saturday",
+        "explanation": "Saturday hours such as \"11:0-17:0\" are preserved as text, and all 22 missing values remain null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      },
+      {
+        "column": "hours_sunday",
+        "explanation": "Sunday hours such as \"11:0-21:30\" are preserved as open-close text, and all 40 missing values remain null.",
+        "issue": "none",
+        "suggestion": null,
+        "verdict": "agree"
+      }
+    ]
+  },
+  "output_tokens": 1758,
+  "prompt_sha256": "8e742a986360545a9556deb6b0da5a1da3f21d3a5ce8c4968413ca84a2759e76",
+  "recorded_at": "2026-12-14T01:03:33+00:00",
+  "resolved_model": "gpt-6.2-sol"
+}

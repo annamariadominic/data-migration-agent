@@ -18,20 +18,20 @@
       "version": 1
     },
     "provider": "anthropic",
-    "rendered_prompt_sha256": "3024688ba2bc08386b6ef6998b2ff5168a5bc030f603904e617579a74932fd75",
+    "rendered_prompt_sha256": "3b7be6a2017e8b8e14a03398564e21da808ffee8c187d09fc3f31dc0a92672f2",
     "settings": {
       "max_tokens": 8000,
       "temperature": null
     }
   },
-  "input_tokens": 4373,
-  "key": "99a74a62d7106a2ae45812a01a54c42cf537a4b52a08e57d4c35e42e2489e7f8",
-  "latency_ms": 6768.1537080788985,
+  "input_tokens": 4286,
+  "key": "56d135ff106b728e7fd9e251af023612a57d5c59e04586a0838656d134e71080",
+  "latency_ms": 6266.217248048633,
   "origin": "provider",
   "output": {
     "tables": [
       {
-        "description": "One row per city with the average star rating and the number of businesses, answering which cities have the highest average rating.",
+        "description": "One row per city with the average star rating and number of businesses, answering which cities have the highest average rating.",
         "filters": [
           {
             "column": "business.city",
@@ -59,7 +59,7 @@
           },
           {
             "agg": "count",
-            "column": null,
+            "column": "business.business_id",
             "name": "business_count"
           }
         ],
@@ -97,7 +97,7 @@
         "measures": [
           {
             "agg": "count",
-            "column": null,
+            "column": "business.business_id",
             "name": "business_count"
           }
         ],
@@ -111,12 +111,12 @@
     "unanswered_questions": [
       {
         "question_id": "q-002",
-        "reason": "Counting open businesses per category needs is_open from business combined with the category rows in business_category, which requires a join to business, and that join is not allowed because business_business_id was not unique on the validation sample. business_category alone has no open status."
+        "reason": "Counting open businesses per category needs business_category joined to business for is_open, and joins to business and business_category are not allowed because the primary key was not unique on the validation sample."
       }
     ]
   },
-  "output_tokens": 848,
+  "output_tokens": 828,
   "prompt_sha256": "74a38650cad7a23ffb00f2a5d779cda583add1cc06ea17eb0e9410a1c34e37de",
-  "recorded_at": "2026-12-13T22:00:17+00:00",
+  "recorded_at": "2026-12-14T01:00:07+00:00",
   "resolved_model": "claude-sonnet-5-5"
 }

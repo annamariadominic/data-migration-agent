@@ -19,15 +19,15 @@
       "version": 2
     },
     "provider": "anthropic",
-    "rendered_prompt_sha256": "e92a08f5f09ad51bfc75bdd525b0c1cc673121061196174785f47c0d8cf991f2",
+    "rendered_prompt_sha256": "59dab6c68eb88cacc3f1f8249ee6ddb47abee6775b4ca5f404b1c3733fc4eebf",
     "settings": {
       "max_tokens": 16000,
       "temperature": null
     }
   },
-  "input_tokens": 10297,
-  "key": "82d13a638cca44574f96eb932f6dadb022c65f7bc5b84476a26c58ee0ed33428",
-  "latency_ms": 26038.32290903665,
+  "input_tokens": 10361,
+  "key": "f03e999e8e50f5147939cb104e287cbd5fbe7f0ad31b9ef2392eb7ae528d7498",
+  "latency_ms": 19148.741798941046,
   "origin": "provider",
   "output": {
     "mappings": [
@@ -35,158 +35,117 @@
         "alternatives": [],
         "column": "business_id",
         "confidence": "high",
-        "rationale": "Identifier string already clean, so it passes through unchanged.",
+        "rationale": "Identifier string already clean, passed through.",
         "source_paths": [
           "business_id"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "name",
         "confidence": "high",
-        "rationale": "Business names are already clean strings.",
+        "rationale": "Names are plain clean strings, so identity.",
         "source_paths": [
           "name"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "address",
         "confidence": "high",
-        "rationale": "Street addresses are already clean strings.",
+        "rationale": "Street addresses are plain clean strings, so identity.",
         "source_paths": [
           "address"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "city",
         "confidence": "high",
-        "rationale": "City names are already clean strings.",
+        "rationale": "City names are clean strings, so identity.",
         "source_paths": [
           "city"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "state",
         "confidence": "high",
-        "rationale": "Values are already two uppercase letters.",
+        "rationale": "Already two uppercase letters, so identity.",
         "source_paths": [
           "state"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "postal_code",
         "confidence": "high",
-        "rationale": "Five-digit codes must stay as text to preserve leading zeros, and the source is already a string.",
+        "rationale": "Five-digit code already held as a string; casting would lose leading zeros, so identity.",
         "source_paths": [
           "postal_code"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "latitude",
         "confidence": "high",
-        "rationale": "The source is already a double.",
+        "rationale": "Source is already a double in range, so identity.",
         "source_paths": [
           "latitude"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "longitude",
         "confidence": "high",
-        "rationale": "The source is already a double.",
+        "rationale": "Source is already a double in range, so identity.",
         "source_paths": [
           "longitude"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "stars",
         "confidence": "high",
-        "rationale": "The source is already a double in range 1.0 to 5.0.",
+        "rationale": "Source is already a double rating, so identity.",
         "source_paths": [
           "stars"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
-        "alternatives": [
-          {
-            "rationale": "Direct cast to int would fail on values with commas.",
-            "source_paths": [
-              "review_count"
-            ]
-          }
-        ],
+        "alternatives": [],
         "column": "review_count",
         "confidence": "medium",
-        "rationale": "There is no operator to remove the thousands separator before casting to int.",
-        "source_paths": [],
+        "rationale": "No operator chain strips the thousands comma before casting to bigint.",
+        "source_paths": [
+          "review_count"
+        ],
         "transform": [],
-        "unsupported": "review_count is a string with thousands separators such as '1,204'. No operator can strip commas: cast fails on them, regex_extract captures one contiguous group, and python_literal parsing would read the value as a tuple."
+        "unsupported": "Source is a string where thousands carry a comma ('1,204'); no operator can remove the comma, and a plain cast to bigint would fail on those values."
       },
       {
         "alternatives": [],
         "column": "is_open",
         "confidence": "high",
-        "rationale": "Source is a 0/1 bigint, so cast to boolean.",
+        "rationale": "Source is bigint 1/0, so cast to boolean.",
         "source_paths": [
           "is_open"
         ],
@@ -200,24 +159,20 @@
       },
       {
         "alternatives": [],
-        "column": "categories",
+        "column": "loyalty_tier",
         "confidence": "high",
-        "rationale": "The comma-separated text contains HTML references like &amp;, so decode them.",
+        "rationale": "Value 'gold' is already clean, mostly null, so identity.",
         "source_paths": [
-          "categories"
+          "loyalty_tier"
         ],
-        "transform": [
-          {
-            "op": "html_unescape"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "price_range",
         "confidence": "high",
-        "rationale": "Digit strings from 1 to 4 are cast to int.",
+        "rationale": "Single-digit string, cast to int.",
         "source_paths": [
           "attributes.`RestaurantsPriceRange2`"
         ],
@@ -233,7 +188,7 @@
         "alternatives": [],
         "column": "takes_out",
         "confidence": "high",
-        "rationale": "Values are the Python literals True, False and None held in a string, so parse them as boolean.",
+        "rationale": "Python-literal booleans True/False and None held in strings, parsed to boolean.",
         "source_paths": [
           "attributes.`RestaurantsTakeOut`"
         ],
@@ -250,7 +205,7 @@
         "alternatives": [],
         "column": "wifi",
         "confidence": "high",
-        "rationale": "Values are quoted literals such as u'free' and 'paid', or None, so parse them as a string to remove the quotes.",
+        "rationale": "Quoted literals like u'free' and None parsed as a python literal string to remove quotes.",
         "source_paths": [
           "attributes.`WiFi`"
         ],
@@ -267,7 +222,7 @@
         "alternatives": [],
         "column": "business_parking_garage",
         "confidence": "high",
-        "rationale": "Parse the embedded Python dict into a struct, then read the garage key.",
+        "rationale": "Embedded python-literal dict parsed to a struct, then the garage key read.",
         "source_paths": [
           "attributes.`BusinessParking`"
         ],
@@ -290,7 +245,7 @@
         "alternatives": [],
         "column": "business_parking_lot",
         "confidence": "high",
-        "rationale": "Parse the embedded Python dict into a struct, then read the lot key.",
+        "rationale": "Embedded python-literal dict parsed to a struct, then the lot key read.",
         "source_paths": [
           "attributes.`BusinessParking`"
         ],
@@ -313,7 +268,7 @@
         "alternatives": [],
         "column": "business_parking_street",
         "confidence": "high",
-        "rationale": "Parse the embedded Python dict into a struct, then read the street key.",
+        "rationale": "Embedded python-literal dict parsed to a struct, then the street key read.",
         "source_paths": [
           "attributes.`BusinessParking`"
         ],
@@ -336,7 +291,7 @@
         "alternatives": [],
         "column": "business_parking_validated",
         "confidence": "high",
-        "rationale": "Parse the embedded Python dict into a struct, then read the validated key.",
+        "rationale": "Embedded python-literal dict parsed to a struct, then the validated key read.",
         "source_paths": [
           "attributes.`BusinessParking`"
         ],
@@ -359,111 +314,83 @@
         "alternatives": [],
         "column": "hours_monday",
         "confidence": "high",
-        "rationale": "Values are already in H:M-H:M form.",
+        "rationale": "Values are already open-close strings, so identity.",
         "source_paths": [
           "hours.`Monday`"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "hours_tuesday",
         "confidence": "high",
-        "rationale": "Values are already in H:M-H:M form.",
+        "rationale": "Values are already open-close strings, so identity.",
         "source_paths": [
           "hours.`Tuesday`"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "hours_wednesday",
         "confidence": "high",
-        "rationale": "Values are already in H:M-H:M form.",
+        "rationale": "Values are already open-close strings, so identity.",
         "source_paths": [
           "hours.`Wednesday`"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "hours_thursday",
         "confidence": "high",
-        "rationale": "Values are already in H:M-H:M form.",
+        "rationale": "Values are already open-close strings, so identity.",
         "source_paths": [
           "hours.`Thursday`"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "hours_friday",
         "confidence": "high",
-        "rationale": "Values are already in H:M-H:M form.",
+        "rationale": "Values are already open-close strings, so identity.",
         "source_paths": [
           "hours.`Friday`"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "hours_saturday",
         "confidence": "high",
-        "rationale": "Values are already in H:M-H:M form.",
+        "rationale": "Values are already open-close strings, so identity.",
         "source_paths": [
           "hours.`Saturday`"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       },
       {
         "alternatives": [],
         "column": "hours_sunday",
         "confidence": "high",
-        "rationale": "Values are already in H:M-H:M form.",
+        "rationale": "Values are already open-close strings, so identity.",
         "source_paths": [
           "hours.`Sunday`"
         ],
-        "transform": [
-          {
-            "op": "identity"
-          }
-        ],
+        "transform": [],
         "unsupported": null
       }
     ]
   },
-  "output_tokens": 3672,
-  "prompt_sha256": "00eb0223ce6251242bac7a1f0917d8eeccfaa65d0caf5c59b510b19d2c468e1c",
-  "recorded_at": "2026-12-13T22:02:05+00:00",
+  "output_tokens": 3271,
+  "prompt_sha256": "572db69e1aafe8ae911e606a4c284585ddea5ac6f8b2c6bb544b1719a0b213d3",
+  "recorded_at": "2026-12-14T01:01:51+00:00",
   "resolved_model": "claude-sonnet-5-5"
 }
