@@ -627,10 +627,9 @@ with review_tab:
                         st.text(
                             f"{len(group.mapping_ids)} mapping(s): "
                             + " · ".join(
-                                f"{n} {guide.CATEGORY_TITLES[c].lower()}"
-                                for c, n in sorted(
-                                    by_pile.items(), key=lambda kv: guide.CATEGORIES.index(kv[0])
-                                )
+                                f"{by_pile[c]} {guide.CATEGORY_TITLES[c].lower()}"
+                                for c in guide.CATEGORIES
+                                if by_pile[c]
                             )
                         )
                         with st.expander("Mapping ids"):
