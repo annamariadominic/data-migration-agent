@@ -787,7 +787,14 @@ def test_drift_shows_the_verdict_changes_renames_and_blocked_tables(app, service
 
     assert not app.exception
     assert app.error[0].value == "The batch cannot run on the approved spec."
-    reasons, changed, renames, blocked = (d.value.to_dict("records") for d in app.dataframe)
+
+    def frame(*columns):  # the one table with exactly these columns
+        (found,) = [d.value for d in app.dataframe if list(d.value.columns) == list(columns)]
+        return found.to_dict("records")
+
+    reasons, blocked = frame("reason"), frame("table", "reason")
+    changed = frame("path", "change", "old type", "new type", "impact", "mappings", "detail")
+    renames = frame("removed", "added", "types", "similarity")
     changes = {r["path"]: r for r in changed}
     assert changes["stars"]["change"] == "removed" and changes["stars"]["impact"] == "blocked"
     assert changes["rating_value"]["impact"] == "unmapped"
@@ -795,6 +802,37 @@ def test_drift_shows_the_verdict_changes_renames_and_blocked_tables(app, service
     assert (rename["removed"], rename["added"]) == ("stars", "rating_value")
     assert "business" in {r["table"] for r in blocked}
     assert any("business" in r["reason"] for r in reasons)
+    affected = frame("mapping", "target", "reads", "change", "impact")
+    assert any(r["reads"] == "stars" and r["impact"] == "blocked" for r in affected)
+    assert all(r["target"] for r in affected)  # named from the approved spec
+    options = " ".join(m.value for m in app.markdown)
+    assert "Fix the source or design again" in options
+    assert "Remap a renamed field" in options and "not built yet" in options
+    assert _metric(app, "Removed fields") == "1" and _metric(app, "Added fields") == "1"
+
+
+@pytest.mark.usefixtures("flat_contracts")
+def test_a_later_batch_is_registered_and_compared_on_the_drift_page(app, service, config_path):
+    m = service.create_migration("drift")
+    first = service.register_uploads(
+        m.migration_id, [Upload(name="a.jsonl", data=_jsonl(BUSINESS))]
+    )
+    service.use_dev_spec(m.migration_id, first.batch_id)
+    data_dir = service.settings.config.data_dir
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "later.jsonl").write_bytes(_jsonl({**BUSINESS, "extra": 1}))
+
+    app.switch_page("pages/drift.py").run()
+    assert app.button(key="drift_register").disabled  # nothing chosen yet
+    app.multiselect(key="drift_files").set_value(["later.jsonl"]).run()
+    app.button(key="drift_register").click().run()
+
+    assert not app.exception
+    (later,) = [b for b in service.list_batches(m.migration_id) if b.batch_id != first.batch_id]
+    assert app.selectbox(key="batch").value == later.batch_id  # shown at once
+    assert f"Registered batch {later.batch_id}: 1 records" in app.success[0].value
+    assert _metric(app, "Added fields") == "1"
+    assert "Ignore the added fields" in " ".join(m.value for m in app.markdown)
 
 
 @pytest.mark.usefixtures("flat_contracts")

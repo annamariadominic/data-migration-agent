@@ -2,7 +2,8 @@
 
 import streamlit as st
 
-from dma.service import ServiceError
+from dma.service import ServiceError, Upload
+from dma.ui import drift_view
 from dma.ui.common import get_service, pick_migration
 
 service = get_service()
@@ -13,6 +14,59 @@ migration_id = pick_migration(service, key="migration")
 if migration_id is None:
     st.stop()
 batches = {b.batch_id: b for b in service.list_batches(migration_id)}
+if flash := st.session_state.pop("drift_flash", None):
+    st.success(flash)
+with st.expander("Register a new batch", icon=":material/upload_file:", expanded=len(batches) <= 1):
+    st.caption(
+        "A later delivery of the same source. It is profiled and compared with the contract "
+        "the approved spec is pinned to; nothing runs until you start a run."
+    )
+    source = st.segmented_control(
+        "Files from", ["Data directory", "Upload"], default="Data directory", key="drift_source"
+    )
+    paths: list[str] = []
+    uploads: list[Upload] = []
+    if source == "Upload":
+        files = st.file_uploader(
+            "Files (one batch)",
+            type=["jsonl", "ndjson"],
+            accept_multiple_files=True,
+            key="drift_uploads",
+        )
+        uploads = [Upload(name=f.name, data=f.getvalue()) for f in files or []]
+    else:
+        datasets = {d.relative: d for d in service.list_datasets()}
+        picked = st.multiselect(
+            "Files (one batch)",
+            list(datasets),
+            key="drift_files",
+            format_func=lambda r: f"{r} ({datasets[r].size:,} bytes)",
+            placeholder="Choose .jsonl or .ndjson files in the data directory",
+        )
+        paths = [datasets[r].path for r in picked]
+    if st.button(
+        "Register and compare",
+        key="drift_register",
+        type="primary",
+        disabled=not (paths or uploads),
+        icon=":material/compare_arrows:",
+    ):
+        try:
+            with st.spinner("Registering the batch and comparing contracts..."):
+                batch = (
+                    service.register_uploads(migration_id, uploads)
+                    if uploads
+                    else service.register_files(migration_id, paths)
+                )
+        except ServiceError as error:
+            st.error(str(error))
+        else:
+            st.session_state["batch"] = batch.batch_id
+            st.session_state["drift_flash"] = (
+                f"Registered batch {batch.batch_id}: {batch.record_count:,} records, "
+                f"{batch.parse_error_count:,} parse errors."
+            )
+            st.rerun()
 if not batches:
     st.caption("This migration has no batches yet.")
     st.stop()
@@ -53,11 +107,21 @@ VERDICTS = {
 alert, meaning = VERDICTS[report.verdict]
 alert(meaning, title=report.verdict.replace("_", " ").capitalize())
 
-cols = st.columns(4)
-cols[0].metric("Changed paths", len(report.changes))
-cols[1].metric("Rename candidates", len(report.rename_candidates))
-cols[2].metric("Blocked tables", len(report.blocked_tables))
-cols[3].metric("Parse failures", f"{report.parse_failure_rate:.0%}")
+approved = service.approved_spec(migration_id)
+counts = drift_view.change_counts(report)
+affected = drift_view.affected_mappings(report, approved)
+tiles = [
+    ("Added fields", counts["Added"]),
+    ("Removed fields", counts["Removed"]),
+    ("Modified fields", counts["Modified"]),
+    ("Affected mappings", len({r["mapping"] for r in affected})),
+    ("Blocked tables", len(report.blocked_tables)),
+    ("Parse failures", f"{report.parse_failure_rate:.0%}"),
+]
+for row in (tiles[:3], tiles[3:]):
+    for column, (label, value) in zip(st.columns(3), row, strict=True):
+        with column:
+            st.metric(label, value, border=True)
 st.caption(
     f"Against spec v{report.spec_version}, pinned to batch `{report.baseline_batch_id}`"
     f" (fingerprint `{report.baseline_fingerprint}`); this batch's fingerprint is"
@@ -96,6 +160,23 @@ if report.changes:
 else:
     st.caption("The batch's contract matches the approved one.")
 
+st.subheader("Affected mappings")
+if affected:
+    st.dataframe(
+        affected,
+        key="affected",
+        hide_index=True,
+        alt="Approved mappings that read a changed path, with the change and its impact",
+    )
+else:
+    st.caption("No approved mapping reads a changed path.")
+
+st.subheader("What you can do")
+for option in drift_view.resolutions(report):
+    with st.container(border=True):
+        st.markdown(f"**{option.title}**" + ("" if option.available else " · :gray[not built yet]"))
+        st.text(option.detail)  # quotes paths from source data: plain text
+
 left, right = st.columns(2)
 with left:
     st.subheader("Rename candidates")
@@ -123,7 +204,7 @@ with left:
     else:
         st.caption("No removed path has a compatible added path.")
 with right:
-    st.subheader("Blocked tables")
+    st.subheader("Execution: blocked tables")
     if report.blocked_tables:
         st.dataframe(
             [{"table": t, "reason": why} for t, why in report.blocked_tables.items()],
