@@ -116,6 +116,7 @@ def show_card(m: Mapping, placement: Placement, *, deferred_detail: Sequence[str
             ],
             hide_index=True,
             key=f"pairs_{m.mapping_id}",
+            alt="Sample source values and what this mapping turns them into",
         )
     if sample is not None:
         st.caption(
@@ -149,6 +150,7 @@ def show_card(m: Mapping, placement: Placement, *, deferred_detail: Sequence[str
                 ],
                 hide_index=True,
                 key=f"signals_{m.mapping_id}",
+                alt="Signals behind this mapping's evidence score",
             )
             if evidence.candidates:
                 st.dataframe(
@@ -163,6 +165,7 @@ def show_card(m: Mapping, placement: Placement, *, deferred_detail: Sequence[str
                     ],
                     hide_index=True,
                     key=f"candidates_{m.mapping_id}",
+                    alt="Other source fields considered for this target, with their origin",
                 )
     with st.expander("All evidence as text"):
         st.text("\n".join(review.evidence_lines(m)))

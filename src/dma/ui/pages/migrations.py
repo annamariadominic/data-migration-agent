@@ -112,6 +112,9 @@ for m in migrations:
             )
         runs = service.list_runs(m.migration_id)
         if runs:
-            st.table([{"run": r.run_id, "status": r.status or "-"} for r in runs])
+            st.table(
+                [{"run": r.run_id, "status": r.status or "-"} for r in runs],
+                alt="This migration's runs and their status",
+            )
         else:
             st.caption("No runs yet.")

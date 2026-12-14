@@ -136,6 +136,7 @@ def _show(spec: MigrationSpec) -> None:
         st.dataframe(
             [{"mapping": m.mapping_id, "target": m.target, "why": m.review.note} for m in blocked],
             hide_index=True,
+            alt="Blocked mappings, the column each targets and why it is blocked",
         )
     blockers = execution_blockers(spec)
     if blockers:
@@ -144,7 +145,11 @@ def _show(spec: MigrationSpec) -> None:
             "run. The generated package compiles, but these tables cannot be built until "
             "review fixes them."
         )
-        st.dataframe([{"blocker": b} for b in blockers], hide_index=True)
+        st.dataframe(
+            [{"blocker": b} for b in blockers],
+            hide_index=True,
+            alt="Execution blockers that keep tables from being built",
+        )
     for entity in spec.design.entities:
         mine = [m for m in spec.mappings if m.target.split(".")[0] == entity.name]
         with st.expander(f"{entity.name}: {len(mine)} mappings", expanded=True):
@@ -162,6 +167,7 @@ def _show(spec: MigrationSpec) -> None:
                     for m in mine
                 ],
                 hide_index=True,
+                alt="This entity's mappings with their status and evidence",
             )
     st.subheader("Source dispositions")
     st.caption("Every source leaf no mapping reads, with why; it stays recoverable in bronze.")
@@ -172,6 +178,7 @@ def _show(spec: MigrationSpec) -> None:
                 for d in spec.source_dispositions
             ],
             hide_index=True,
+            alt="Source fields no mapping reads, with why each is left in bronze",
         )
     else:
         st.caption("None: every source leaf is read by a mapping.")
@@ -237,7 +244,7 @@ def _latest_run(migration_id: str) -> None:
         if t.layer == "silver"
     ]
     if rows:
-        st.dataframe(rows, hide_index=True)
+        st.dataframe(rows, hide_index=True, alt="The latest run's rows per table and layer")
 
 
 def _submit(call: Callable[[], T], flash: Callable[[T], str]) -> None:
@@ -342,6 +349,7 @@ with review_tab:
                     "score", min_value=0, max_value=100, format="%d"
                 )
             },
+            alt="Mappings that need your attention, with their pile and why",
         )
 
     # --- inspect and decide one mapping ---------------------------------------------------
@@ -489,6 +497,7 @@ with review_tab:
                     "score", min_value=0, max_value=100, format="%d"
                 )
             },
+            alt="Mappings in the chosen pile matching the filters; select rows to act on",
         )
         ids_key = f"review_ids:{scope}"
 
@@ -594,6 +603,7 @@ with review_tab:
                     for e in state.pending
                 ],
                 hide_index=True,
+                alt="Review actions waiting to be saved",
             )
         else:
             st.caption("None: every action so far is saved in a spec version.")
@@ -643,7 +653,11 @@ with review_tab:
                         ):
                             st.text("\n".join(group.consequences))
             with st.expander(f"Every precondition ({len(findings)})"):
-                st.dataframe([{"precondition": f} for f in findings], hide_index=True)
+                st.dataframe(
+                    [{"precondition": f} for f in findings],
+                    hide_index=True,
+                    alt="Every precondition final approval checks, with its finding",
+                )
         else:
             st.info("Every precondition holds.")
         if st.button("Approve spec", key="approve_spec", disabled=bool(findings)):
@@ -682,6 +696,7 @@ with review_tab:
                 for item in state.queue
             ],
             hide_index=True,
+            alt="The review queue in priority order, with each mapping's status and score",
         )
     if deferred:
         title = (
@@ -706,6 +721,7 @@ with review_tab:
                     for d in deferred
                 ],
                 hide_index=True,
+                alt="Deferred design checks awaiting a decision at mapping time",
             )
     with st.expander("Latest run", icon=":material/play_circle:", expanded=True):
         _latest_run(migration_id)

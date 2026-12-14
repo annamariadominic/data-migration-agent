@@ -87,7 +87,11 @@ def _show(state: DesignState, migration_id: str) -> None:
     )
     if record.revises is not None:
         st.info(f"Re-run of design v{record.revises:03d}, given its failed data checks:")
-        st.dataframe([{"finding": f} for f in record.revision_findings], hide_index=True)
+        st.dataframe(
+            [{"finding": f} for f in record.revision_findings],
+            hide_index=True,
+            alt="Findings the design revision addressed",
+        )
 
     st.subheader("Validation")
     repairs = generation.repairs
@@ -97,7 +101,11 @@ def _show(state: DesignState, migration_id: str) -> None:
     )
     for n, attempt in enumerate(generation.attempts[:-1], start=1):
         with st.expander(f"Findings L2 repaired (answer {n})"):
-            st.dataframe([{"finding": f} for f in attempt.findings], hide_index=True)
+            st.dataframe(
+                [{"finding": f} for f in attempt.findings],
+                hide_index=True,
+                alt="Findings L2 repaired in this answer",
+            )
     _data_checks(state, migration_id)
     _gold(state, migration_id)
 
@@ -121,6 +129,7 @@ def _show(state: DesignState, migration_id: str) -> None:
             for e in design.entities
         ],
         hide_index=True,
+        alt="Designed entities with their keys and row sources",
     )
     for entity in design.entities:
         with st.expander(f"{entity.name}: {len(entity.columns)} columns"):
@@ -141,6 +150,7 @@ def _show(state: DesignState, migration_id: str) -> None:
                     for c in entity.columns
                 ],
                 hide_index=True,
+                alt="This entity's columns, their types and source paths",
             )
 
     st.subheader("Source dispositions")
@@ -152,6 +162,7 @@ def _show(state: DesignState, migration_id: str) -> None:
                 for d in record.source_dispositions
             ],
             hide_index=True,
+            alt="Source fields no column reads, with why each is left in bronze",
         )
     else:
         st.caption("None: every source leaf is read by a column.")
@@ -198,7 +209,9 @@ def _data_checks(state: DesignState, migration_id: str) -> None:
     unassessed = len(checks.not_assessed)
     if checks.status == "failed":
         st.error(f"{len(checks.failures)} of {checks.assessed} data checks failed on {sample}:")
-        st.dataframe(_check_rows(checks.failures), hide_index=True)
+        st.dataframe(
+            _check_rows(checks.failures), hide_index=True, alt="Data checks the design failed"
+        )
     elif checks.coverage == "complete":
         st.success(f"All {checks.assessed} data checks passed on {sample}.")
     elif checks.coverage == "partial":
@@ -218,9 +231,15 @@ def _data_checks(state: DesignState, migration_id: str) -> None:
             f"{len(checks.advisories)} advisory finding(s): worth a look before mapping, "
             "never blocking."
         )
-        st.dataframe(_check_rows(checks.advisories), hide_index=True)
+        st.dataframe(
+            _check_rows(checks.advisories), hide_index=True, alt="Advisory data checks to look at"
+        )
     with st.expander(f"Every check ({len(checks.checks)}, {unassessed} not assessed)"):
-        st.dataframe(_check_rows(checks.checks), hide_index=True)
+        st.dataframe(
+            _check_rows(checks.checks),
+            hide_index=True,
+            alt="Every data check on the design and its result",
+        )
 
     decision = state.decision
     if decision is not None:
@@ -294,7 +313,11 @@ def _gold(state: DesignState, migration_id: str) -> None:
         f"{gold.created_at:%Y-%m-%d %H:%M} UTC"
     )
     if gold.gold:
-        st.dataframe(_gold_rows(gold), hide_index=True)
+        st.dataframe(
+            _gold_rows(gold),
+            hide_index=True,
+            alt="Gold tables designed and the questions each answers",
+        )
     else:
         st.warning("No gold table passed the gold validator.")
     if gold.rejected_gold:
@@ -306,6 +329,7 @@ def _gold(state: DesignState, migration_id: str) -> None:
                 for f in r.findings
             ],
             hide_index=True,
+            alt="Gold tables rejected after two repairs, with their findings",
         )
     if gold.unanswered_questions:
         st.warning(f"Unanswered questions ({len(gold.unanswered_questions)}):")
@@ -316,6 +340,7 @@ def _gold(state: DesignState, migration_id: str) -> None:
                 for q in gold.unanswered_questions
             ],
             hide_index=True,
+            alt="Objective questions no gold table answers, and why",
         )
 
 

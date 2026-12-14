@@ -46,13 +46,23 @@ def _show_confirmed(objective: MigrationObjective) -> None:
         f" by {objective.confirmed_by}"
     )
     st.text(objective.statement)
-    st.table([{"id": q.question_id, "key question": q.text} for q in objective.key_questions])
+    st.table(
+        [{"id": q.question_id, "key question": q.text} for q in objective.key_questions],
+        alt="The confirmed objective's key questions",
+    )
     if objective.critical_fields:
         st.table(
-            [{"critical field": str(f.path), "reason": f.reason} for f in objective.critical_fields]
+            [
+                {"critical field": str(f.path), "reason": f.reason}
+                for f in objective.critical_fields
+            ],
+            alt="Fields the objective marks critical, and why",
         )
     st.caption("Keys and foreign keys are always critical, listed or not.")
-    st.table([{"assumption": a} for a in objective.assumptions] or [{"assumption": "none"}])
+    st.table(
+        [{"assumption": a} for a in objective.assumptions] or [{"assumption": "none"}],
+        alt="Assumptions the objective records",
+    )
 
 
 with st.container(border=True):

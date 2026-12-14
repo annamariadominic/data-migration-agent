@@ -78,6 +78,7 @@ st.dataframe(
             "null rate", format="percent", min_value=0.0, max_value=1.0
         ),
     },
+    alt="Every source path with its type, null rate and examples",
 )
 
 # Paths and keys come from source data: shown in tables, never as Markdown.
@@ -101,6 +102,7 @@ with left:
             hide_index=True,
             width="stretch",
             column_config={"share": st.column_config.NumberColumn("share", format="percent")},
+            alt="Fields that embed structured text, with its format, share and keys",
         )
     else:
         st.caption("No string path holds serialized objects or arrays.")
@@ -118,6 +120,7 @@ with right:
             key="candidate_keys",
             hide_index=True,
             width="stretch",
+            alt="Fields or field sets whose values are unique enough to be a key",
         )
     else:
         st.caption("No path is present and unique on every row of the sample.")
@@ -156,6 +159,7 @@ else:
         key="scalar_encoding",
         hide_index=True,
         column_config={label: number for label in labels},
+        alt="How strings in each path spell their values, as shares or counts",
     )
 
 # --- from profile to design -------------------------------------------------------------------
@@ -188,6 +192,7 @@ if designs:
                 "null rate", format="percent", min_value=0.0, max_value=1.0
             )
         },
+        alt="Which design columns each profiled path became",
     )
     unused = [p.path for p in profile.paths if p.path not in links and not p.element_paths]
     if unused:
