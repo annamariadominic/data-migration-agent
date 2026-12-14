@@ -60,7 +60,8 @@ with st.container(horizontal=True, vertical_alignment="center"):
 st.caption(
     "A complete PySpark package: unzip it and start it with `run.sh` (see its README). "
     "The generated files are rendered from this run's spec; `dma_runtime/` is the same "
-    "reusable library in every migration's package."
+    "reusable library in every migration's package. Its `config.yaml` holds this machine's "
+    "paths: change them to run the package elsewhere."
 )
 
 group = (
