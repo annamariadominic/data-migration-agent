@@ -285,6 +285,32 @@ class Workspace:
         path = self.job_log_path(migration_id, job_id)
         return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
+    def job_events_path(self, migration_id: str, job_id: str) -> Path:
+        return self.job_path(migration_id, job_id).with_suffix(".events.jsonl")
+
+    def append_job_event(self, migration_id: str, job_id: str, record: dict) -> None:
+        """Append one progress event (dma.progress) to the job's event log: one ASCII JSON
+        object per line, appended from any of the runner's threads."""
+        path = self.job_events_path(migration_id, job_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = (json.dumps(record, sort_keys=True) + "\n").encode("ascii")
+        with _LOG_LOCK, path.open("ab") as handle:
+            handle.write(line)
+
+    def read_job_events(self, migration_id: str, job_id: str) -> list[dict]:
+        """The job's progress events in order; a job from before events has none. A line a
+        crash cut off is skipped."""
+        path = self.job_events_path(migration_id, job_id)
+        if not path.is_file():
+            return []
+        records = []
+        for line in path.read_bytes().split(b"\n"):
+            try:
+                records.append(json.loads(line.decode("ascii")))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+        return records
+
     def remove_job(self, migration_id: str, job_id: str) -> None:
         """Delete a job that never took the lock (its start was refused)."""
         for path in (self.job_path(migration_id, job_id), self.job_pid_path(migration_id, job_id)):

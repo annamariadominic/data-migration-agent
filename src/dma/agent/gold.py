@@ -20,6 +20,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from dma import progress
 from dma.agent.mapping import entity_block
 from dma.llm import LLMClient, LLMOutput, LLMOutputInvalid
 from dma.spec.design import DesignAttempt, GoldGeneration
@@ -160,6 +161,7 @@ def design_gold(
         except LLMOutputInvalid as exc:
             findings = [f"the answer did not match the output schema: {exc}"]
             attempts.append(DesignAttempt(findings=tuple(findings)))
+            progress.repairing("L3", progress.GOLD, attempt, findings, MAX_REPAIRS)
             previous = None
             continue
         answer = result.output
@@ -172,6 +174,7 @@ def design_gold(
         )
         if not findings:
             break
+        progress.repairing("L3", progress.GOLD, attempt, findings, MAX_REPAIRS)
         previous = _escaped(answer.model_dump_json(indent=1))
     kept = tuple(c.table for c in checked if not c.findings and c.table is not None)
     rejected = tuple(c.rejected() for c in checked if c.findings or c.table is None)

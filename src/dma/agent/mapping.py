@@ -26,6 +26,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from dma import progress
 from dma.agent.design import known_paths, resolve_path
 from dma.agent.operators import OperatorProposal, catalogue, operator_call
 from dma.llm import LLMClient, LLMOutput, LLMOutputInvalid
@@ -173,6 +174,9 @@ def map_entity(
         except LLMOutputInvalid as exc:
             findings = [f"the answer did not match the output schema: {exc}"]
             attempts.append(MappingAttempt(None, None, False, tuple(findings)))
+            progress.repairing(
+                f"L4 {entity.name}", progress.MAPPING, attempt, findings, MAX_REPAIRS
+            )
             previous = None
             continue
         checked, findings = check_answer(result.output, entity, types, known)
@@ -180,6 +184,7 @@ def map_entity(
         attempts.append(_attempt(result, findings))
         if not findings:
             break
+        progress.repairing(f"L4 {entity.name}", progress.MAPPING, attempt, findings, MAX_REPAIRS)
         previous = _escaped(result.output.model_dump_json(indent=1))
     origin = None
     if kept is not None and kept != len(attempts) - 1:

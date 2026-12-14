@@ -32,6 +32,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from dma import progress
 from dma.config import Settings
 from dma.service.errors import JobNotFound, JobRunning, ServiceError
 from dma.service.models import Job, JobKind
@@ -196,8 +197,13 @@ def run(service: Service, migration_id: str, job_id: str) -> Job:
     workspace = service.workspace
     job = _claim(workspace, migration_id, job_id)
     workspace.append_job_log(migration_id, job_id, f"{_now()} running {job.kind} (pid {job.pid})")
+
+    def record(event: dict[str, Any]) -> None:
+        workspace.append_job_event(migration_id, job_id, event)
+
     try:
-        result = KINDS[job.kind](service, job.params)
+        with progress.recording(record):
+            result = KINDS[job.kind](service, job.params)
     except ServiceError as exc:
         return _finish(workspace, job, error=str(exc))
     except Exception as exc:

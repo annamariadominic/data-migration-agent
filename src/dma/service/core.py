@@ -10,12 +10,14 @@ import json
 import os
 import re
 import secrets
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from dma import profile as profiler
+from dma import progress
 from dma.agent.design import DesignInvalid as L2DesignInvalid
 from dma.agent.design import DesignRerun, design_silver
 from dma.agent.gold import design_gold
@@ -375,8 +377,9 @@ class Service:
         """L1 on the batch's profile: one draft for objective text, three inferred candidates
         when the text is blank. Nothing is written but the call log and the LLM cache."""
         profile = self.get_profile(migration_id, batch_id)
+        progress.started(progress.OBJECTIVE, f"framing on {profile.record_count:,} records")
         try:
-            return frame_objective(
+            drafts = frame_objective(
                 self._llm(migration_id),
                 profile_summary=profile.summary(),
                 known_paths=[p.path for p in profile.paths],
@@ -386,6 +389,8 @@ class Service:
             )
         except (LLMError, *PROVIDER_ERRORS) as exc:
             raise ObjectiveFramingFailed(f"objective framing failed: {exc}") from exc
+        progress.finished(progress.OBJECTIVE, f"{len(drafts)} draft(s)")
+        return drafts
 
     def confirm_objective(
         self,
@@ -476,6 +481,7 @@ class Service:
         )
         contract = self.get_contract(migration_id, batch_id)
         profile = self.get_profile(migration_id, batch_id)
+        progress.started(progress.SILVER, f"designing from {len(profile.paths)} profiled paths")
         try:
             result = design_silver(
                 self._llm(migration_id),
@@ -490,13 +496,15 @@ class Service:
             raise DesignInvalid(str(exc), exc.findings) from exc
         except (LLMError, *PROVIDER_ERRORS) as exc:
             raise DesignFailed(f"silver design (L2) failed: {exc}") from exc
-        return designs.freeze(
+        frozen = designs.freeze(
             self.workspace,
             migration_id,
             result,
             objective_ref=objective.objective_version,
             schema_fingerprint=contract.schema_fingerprint,
         )
+        progress.finished(progress.SILVER, _design_outcome(frozen))
+        return frozen
 
     def rerun_design(self, migration_id: str, version: int, *, who: str = "user") -> DesignVersion:
         """Re-run a design whose data checks failed: one scoped L2 call (repaired at most
@@ -528,6 +536,10 @@ class Service:
             findings=findings,
             entities=design_validation.affected_entities(record.design, state.checks),
         )
+        progress.started(
+            progress.SILVER,
+            f"re-running v{record.design_version:03d} with {len(findings)} finding(s)",
+        )
         try:
             result = design_silver(
                 self._llm(migration_id),
@@ -552,6 +564,7 @@ class Service:
             revises=record.design_version,
             revision_findings=findings,
         )
+        progress.finished(progress.SILVER, _design_outcome(new))
         self._decide(
             DesignDecision(
                 design_version=record.design_version,
@@ -625,6 +638,9 @@ class Service:
         # which may have changed since the design was frozen
         profile = self._design_profile(migration_id, record)
         max_edge_cases = profiler.VALIDATION_EDGE_CASES
+        progress.started(
+            progress.DATA_CHECKS, f"checking design v{record.design_version:03d} on the sample"
+        )
         raws, edges = self._validation_sample(migration_id, record, profile)
         edge_cases = len(edges)
         thresholds = self.settings.config.design_checks
@@ -655,6 +671,14 @@ class Service:
             )
             assert stored is not None
             return stored
+        failed = len(report.failures)
+        progress.finished(
+            progress.DATA_CHECKS,
+            f"{report.status}: {report.assessed} assessed, {failed} failed, "
+            f"{len(report.not_assessed)} not assessed, {len(report.advisories)} advisory",
+        )
+        if failed:
+            progress.warn(f"{failed} data check(s) failed", stage=progress.DATA_CHECKS)
         return report
 
     def _design_profile(self, migration_id: str, record: DesignVersion) -> Profile:
@@ -936,6 +960,12 @@ class Service:
         self.get_job(migration_id, job_id)
         return self.workspace.read_job_log(migration_id, job_id)
 
+    def job_events(self, migration_id: str, job_id: str) -> list[dict]:
+        """The job's progress events (dma.progress), in order: stages started, finished and
+        failed, repair attempts, LLM calls and warnings. A job from before them has none."""
+        self.get_job(migration_id, job_id)
+        return self.workspace.read_job_events(migration_id, job_id)
+
     def run_job(self, migration_id: str, job_id: str) -> Job:
         """Run a queued job in this process: what the detached runner does."""
         self._require(migration_id)
@@ -960,6 +990,7 @@ class Service:
             f"design:v{record.design_version:03d}",
             f"objective:v{record.objective_ref:03d}",
         ]
+        progress.started(progress.GOLD, f"designing gold for design v{record.design_version:03d}")
         try:
             result = design_gold(
                 self._llm(migration_id),
@@ -979,6 +1010,11 @@ class Service:
             join_basis=basis,
             generation=result.generation,
             created_at=datetime.now(UTC),
+        )
+        progress.finished(
+            progress.GOLD,
+            f"{len(gold.gold)} table(s), {len(gold.rejected_gold)} rejected, "
+            f"{len(gold.unanswered_questions)} question(s) unanswered",
         )
         try:
             self.workspace.write_design_file(
@@ -1019,6 +1055,9 @@ class Service:
             f"design:v{record.design_version:03d}",
             f"objective:v{record.objective_ref:03d}",
         ]
+        progress.started(
+            progress.MAPPING, f"one L4 call per entity: {len(record.design.entities)} entities"
+        )
         try:
             results = client.parallel_map(
                 lambda entity: map_entity(
@@ -1046,22 +1085,34 @@ class Service:
             dispositions=record.source_dispositions,
             fields=contract.fields,
         )
+        blocked = sum(m.review.status == "blocked" for m in spec.mappings)
+        progress.finished(
+            progress.MAPPING, f"{len(spec.mappings)} mappings proposed, {blocked} blocked"
+        )
+        progress.started(progress.VALIDATION, "generating and compiling the package")
         problems = agent_spec.package_findings(spec, contract.spark_schema)
         if problems:
             raise MappingFailed(
                 "the package generated from the agent spec does not compile:\n"
                 + "\n".join(f"  - {p}" for p in problems)
             )
+        progress.finished(progress.VALIDATION, "the package compiles")
         assert state.checks is not None  # a ready design has been checked
         spec = self._gather_evidence(
             migration_id, record, spec, contract, profile, client, state.checks.provenance
         )
+        progress.started(progress.SCORING, "scoring evidence and routing each mapping")
         spec = routing.assess(
             spec,
             self.get_objective(migration_id, record.objective_ref),
             self.settings.config.review_mode,
             self.settings.config.scoring,
             contract.fields,
+        )
+        statuses = Counter(m.review.status for m in spec.mappings)
+        progress.finished(
+            progress.SCORING,
+            ", ".join(f"{n} {status.replace('_', ' ')}" for status, n in sorted(statuses.items())),
         )
         with self.workspace.lock_guard(migration_id):  # held only for the check and the write
             if self._spec_writable(migration_id) != base:
@@ -1123,6 +1174,8 @@ class Service:
         )
         spec = spec.model_copy(update={"evidence_provenance": provenance})
         if not runnable:
+            for skipped in (progress.SAMPLE, progress.VERIFICATION):
+                progress.event("stage_finished", "skipped: no mapping could run", stage=skipped)
             return MigrationSpec.from_json(spec.to_json())
         searched = {
             m.mapping_id: evidence.candidates(spec, m, contract.fields, scoring) for m in runnable
@@ -1137,6 +1190,9 @@ class Service:
         ]
         measured: dict[str, Any] | None
         not_run = ""
+        progress.started(
+            progress.SAMPLE, f"{len(runnable)} mappings on {len(raws):,} sample records"
+        )
         if digest != recorded.sample_sha256:
             measured, not_run = (
                 None,
@@ -1152,6 +1208,11 @@ class Service:
                 )
             except evidence.SampleExecuteFailed as exc:
                 measured, not_run = None, str(exc)
+        if measured is None:
+            progress.warn(f"sample execution did not run: {not_run}", stage=progress.SAMPLE)
+            progress.finished(progress.SAMPLE, "not run: execution signals not assessed")
+        else:
+            progress.finished(progress.SAMPLE, f"{len(measured)} mappings measured")
         pairs = {
             m.mapping_id: evidence.select_pairs(
                 (measured or {}).get(m.mapping_id, {}).get("groups", []),
@@ -1166,6 +1227,11 @@ class Service:
             unverified = {
                 m.mapping_id: f"sample execution did not run: {not_run}" for m in runnable
             }
+            progress.event(
+                "stage_finished",
+                "skipped: sample execution did not run",
+                stage=progress.VERIFICATION,
+            )
         else:
             inputs = [
                 record.generation.batch_id,
@@ -1185,6 +1251,11 @@ class Service:
                     )
                 )
             entities = {e.name: e for e in spec.design.entities}
+            progress.started(
+                progress.VERIFICATION,
+                f"one L5 call per entity: {len(by_entity)} entities, "
+                f"{sum(len(v) for v in by_entity.values())} mappings",
+            )
             results = client.parallel_map(
                 lambda item: verify_entity(
                     client, entity=entities[item[0]], items=item[1], inputs=inputs
@@ -1194,6 +1265,10 @@ class Service:
             for result in results:
                 verified.update(result.verified)
                 unverified.update(result.missing)
+            progress.finished(
+                progress.VERIFICATION,
+                f"{len(verified)} verified, {len(unverified)} not verified",
+            )
         embedded = frozenset(p.path for p in profile.paths if p.embedded is not None)
         accepted = self._accepted_raw(migration_id, record.design_version)
         mappings = []
@@ -1946,3 +2021,13 @@ def _design_update(state: DesignState) -> dict:
             "unanswered_questions": state.gold.unanswered_questions,
         }
     return update
+
+
+def _design_outcome(design: DesignVersion) -> str:
+    """What L2 produced, for the progress log: entities, columns and repairs."""
+    entities = design.design.entities
+    columns = sum(len(e.columns) for e in entities)
+    repairs = design.generation.repairs
+    return f"design v{design.design_version:03d}: {len(entities)} entities, {columns} columns" + (
+        f", after {repairs} repair(s)" if repairs else ""
+    )

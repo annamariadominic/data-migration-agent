@@ -13,6 +13,7 @@ from collections.abc import Iterable, Sequence
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from dma import progress
 from dma.llm import LLMClient, LLMError, LLMOutput, LLMOutputInvalid, LLMResult
 from dma.spec.objective import MAX_KEY_QUESTIONS, CriticalField, Framing, ObjectiveDraft
 from dma.spec.paths import SpecPath
@@ -80,6 +81,7 @@ def frame_objective(
             )
         except LLMOutputInvalid as exc:
             findings = [f"the answer did not match the output schema: {exc}"]
+            progress.repairing("L1", progress.OBJECTIVE, attempt, findings, MAX_REPAIRS)
             continue
         proposals = (
             [result.output]
@@ -97,6 +99,7 @@ def frame_objective(
                 repairs=attempt,
             )
             return tuple(_draft(p, text, framing, paths) for p in proposals)
+        progress.repairing("L1", progress.OBJECTIVE, attempt, findings, MAX_REPAIRS)
     raise ObjectiveFramingFailed(
         f"L1 objective framing failed after {MAX_REPAIRS} repairs:\n"
         + "\n".join(f"  - {f}" for f in findings)

@@ -33,6 +33,7 @@ from typing import Any, TypeVar
 
 from pydantic import ValidationError
 
+from dma import progress
 from dma.config import Config, Stage
 from dma.llm.adapters import Completion, Request, Transport
 from dma.llm.models import (
@@ -309,6 +310,16 @@ class LLMClient:
         if error is not None:
             record["error"] = f"{type(error).__name__}: {error}"
         self.workspace.append_llm_call(self.migration_id, record)
+        seconds = f"{latency_ms / 1000:.1f} s"
+        progress.event(
+            "llm_call",
+            f"{stage} {identity['prompt']['name']}: {source} ({seconds})"
+            + (f", failed: {record['error']}" if error is not None else ""),
+            stage=stage,
+            level="error" if error is not None else "info",
+            source=source,
+            latency_ms=round(latency_ms),
+        )
         return record
 
 

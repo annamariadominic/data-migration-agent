@@ -22,6 +22,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from dma import progress
 from dma.agent.operators import OperatorProposal, brief_catalogue, catalogue, operator_call
 from dma.llm import LLMClient, LLMError, LLMOutput, LLMOutputInvalid
 from dma.profile.models import SampleProfile
@@ -191,6 +192,7 @@ def design_silver(
         except LLMOutputInvalid as exc:
             findings = [f"the answer did not match the output schema: {exc}"]
             attempts.append(DesignAttempt(findings=tuple(findings)))
+            progress.repairing("L2", progress.SILVER, attempt, findings, MAX_REPAIRS)
             previous = None
             continue
         design, dispositions, findings = check_proposal(
@@ -207,6 +209,7 @@ def design_silver(
                 prompt=PROMPT, batch_id=batch_id, profile_id=profile_id, attempts=tuple(attempts)
             )
             return DesignResult(design, dispositions, generation)
+        progress.repairing("L2", progress.SILVER, attempt, findings, MAX_REPAIRS)
         previous = _escaped(result.output.model_dump_json(indent=1))
     generation = DesignGeneration(
         prompt=PROMPT, batch_id=batch_id, profile_id=profile_id, attempts=tuple(attempts)
