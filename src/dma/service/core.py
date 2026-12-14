@@ -1969,11 +1969,29 @@ class Service:
         except (tables.TableUnreadable, OSError, ValueError) as error:
             raise RunNotFound(f"run {run_id}: table {table} cannot be read: {error}") from error
 
+    def ledger_outcomes(self, migration_id: str, run_id: str) -> list[dict[str, Any]]:
+        """The disposition ledger counted by silver table and outcome: one dict per pair,
+        `{"table", "outcome", "records"}`. Empty when the run wrote no ledger."""
+        report = self.get_report(migration_id, run_id)
+        if report is None or report.ledger is None or report.ledger.status != "written":
+            return []
+        folder = self.workspace.run_dir(migration_id, run_id) / "staging" / "ledger"
+        try:
+            ledger = tables.read_table(folder, columns=["target_table", "outcome"])
+        except (tables.TableUnreadable, OSError, ValueError) as error:
+            raise RunNotFound(f"run {run_id}: the ledger cannot be read: {error}") from error
+        counts = ledger.group_by(["target_table", "outcome"]).aggregate([("outcome", "count")])
+        return [
+            {"table": r["target_table"], "outcome": r["outcome"], "records": r["outcome_count"]}
+            for r in sorted(counts.to_pylist(), key=lambda r: (r["target_table"], r["outcome"]))
+        ]
+
     def dedup_examples(
         self, migration_id: str, run_id: str, table: str, *, limit: int = 50
     ) -> list[tables.DedupPair]:
         """Rows dedup discarded from a silver table, each beside the published row that kept
-        its dedup key (from the spec the run ran: the dedup keys, else the primary key)."""
+        its dedup key (from the spec the run ran: the dedup keys, else the primary key; with
+        no such spec, every visible column both rows hold, which can miss but never mispair)."""
         log = self._run_table_folder(migration_id, run_id, table, "dedup_log")
         try:
             discarded = tables.read_table(log, limit=limit).to_pylist()
@@ -1981,14 +1999,20 @@ class Service:
             raise RunNotFound(
                 f"run {run_id}: the dedup log of {table} cannot be read: {error}"
             ) from error
-        keys: tuple[str, ...] = ()
-        run = self.get_run(migration_id, run_id)
-        if run.spec_version is not None:
-            spec = self.get_spec(migration_id, run.spec_version)
-            entity = next((e for e in spec.design.entities if e.name == table), None)
-            if entity is not None:
-                keys = (entity.dedup.keys if entity.dedup else None) or entity.primary_key
         silver = self.read_run_table(migration_id, run_id, table)
+        keys: tuple[str, ...] = ()
+        ran = self.workspace.read_run_file(migration_id, run_id, "spec.json")
+        if ran is not None:
+            try:
+                spec = MigrationSpec.model_validate(ran)
+            except ValueError:
+                spec = None
+            entity = spec and next((e for e in spec.design.entities if e.name == table), None)
+            if entity:
+                keys = (entity.dedup.keys if entity.dedup else None) or entity.primary_key
+        if not keys:  # no spec to read the key from: match on every column both rows hold
+            visible = [c for c in silver.column_names if not c.startswith("_")]
+            keys = tuple(c for c in visible if discarded and c in discarded[0])
         return tables.dedup_pairs(discarded, silver, keys)
 
     def generated_package_zip(self, migration_id: str, run_id: str) -> bytes:

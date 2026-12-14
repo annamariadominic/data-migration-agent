@@ -1,10 +1,26 @@
 """Runs & Report: run a spec on a batch, then each run's tables, counts and previews."""
 
+import pandas as pd
 import streamlit as st
 
 from dma.service import ServiceError, SpecNotReady
 from dma.service.models import TableReport
+from dma.ui import report_charts
 from dma.ui.common import get_service, pick_migration, spec_label
+
+_OUTCOMES = ("all_loaded", "mixed", "all_quarantined", "all_deduplicated", "none_expected")
+_OUTCOME_TEXT = {
+    "warn": "warned",
+    "quarantine": "rows quarantined",
+    "fail": "table failed",
+}
+
+
+def _visible(row: dict) -> dict:
+    """A row's own columns, then its ordinal and position, without long internal ids."""
+    shown = {k: v for k, v in row.items() if not k.startswith("_")}
+    return shown | {k: row[k] for k in ("_src_ordinal", "_src_pos") if k in row}
+
 
 service = get_service()
 
@@ -108,70 +124,249 @@ def _with_parent(t: TableReport) -> str:
     return f"{t.parent_quarantined or 0:,} quarantined, {t.parent_deduplicated or 0:,} deduplicated"
 
 
-st.table(
+summary = report_charts.summarize(dict(report.tables))
+_ALERT = {
+    "published": (st.success, "Migration published", ":material/check_circle:"),
+    "partially_published": (st.warning, "Migration partially published", ":material/warning:"),
+}
+show, headline, icon = _ALERT.get(
+    report.status or "", (st.error, f"Run {report.status or 'did not finish'}", ":material/error:")
+)
+show(
+    f"{summary.published} of {summary.tables} tables published from spec "
+    f"v{report.spec_version} on batch {report.batch_id}.",
+    title=headline,
+    icon=icon,
+)
+retention = summary.retention
+tiles = [
+    (
+        "Retention",
+        "-" if retention is None else f"{retention:.1%}",
+        "Silver input rows not quarantined: loaded, or a duplicate of a row that was kept.",
+    ),
+    ("Tables published", f"{summary.published} / {summary.tables}", None),
+    (
+        "Transformation failures",
+        f"{summary.failures:,}",
+        "Rows that failed to parse or to transform. Each is quarantined, not lost.",
+    ),
+    ("Quarantined", f"{summary.quarantined:,}", None),
+    (
+        "Duplicates removed",
+        f"{summary.deduplicated:,}",
+        "Rows whose dedup key an earlier row already held. Each is in the dedup log.",
+    ),
+    ("Gold tables", f"{summary.gold_published}", None),
+]
+for row in (tiles[:3], tiles[3:]):
+    for column, (label, value, help_text) in zip(st.columns(3), row, strict=True):
+        with column:
+            st.metric(label, value, help=help_text, border=True, height="stretch")
+if summary.source_records is not None:
+    st.caption(f"{summary.source_records:,} source records read into bronze.")
+
+
+@st.cache_data(max_entries=32, show_spinner=False)
+def _full_table(migration_id: str, run_id: str, table: str) -> pd.DataFrame | None:
+    """A published table read whole; runs never change once written, so it is cached."""
+    try:
+        return service.read_run_table(migration_id, run_id, table).to_pandas()
+    except ServiceError:
+        return None
+
+
+tables_tab, disposition_tab, rules_tab, gold_tab = st.tabs(
     [
-        {
-            "table": name,
-            "layer": t.layer,
-            "status": t.status,
-            "rows": "-" if t.row_count is None else f"{t.row_count:,}",
-            "parse errors": _count(t.parse_errors),
-            "transform failed": _count(t.transform_failed),
-            "quarantined": _count(t.quarantined),
-            "deduplicated": _count(t.deduplicated),
-            "with parent": _with_parent(t),
-            "filtered": _count(t.filtered),
-        }
-        for name, t in report.tables.items()
+        ":material/table_chart: Tables",
+        ":material/account_tree: Disposition",
+        ":material/rule: Quality rules",
+        ":material/insights: Gold insights",
     ]
 )
-for name, table in report.tables.items():
-    if table.status != "published":
-        st.error(f"`{name}` {table.status}: {table.reason or 'no reason recorded'}")
 
-ledger = report.ledger
-if ledger is not None:
-    if ledger.status == "written":
-        outcomes = ", ".join(f"{k} {v:,}" for k, v in ledger.outcomes.items())
-        st.caption(f"Disposition ledger: {_count(ledger.row_count)} rows ({outcomes})")
+with tables_tab:
+    st.table(
+        [
+            {
+                "table": name,
+                "layer": t.layer,
+                "status": t.status,
+                "rows": "-" if t.row_count is None else f"{t.row_count:,}",
+                "parse errors": _count(t.parse_errors),
+                "transform failed": _count(t.transform_failed),
+                "quarantined": _count(t.quarantined),
+                "deduplicated": _count(t.deduplicated),
+                "with parent": _with_parent(t),
+                "filtered": _count(t.filtered),
+            }
+            for name, t in report.tables.items()
+        ]
+    )
+    for name, table in report.tables.items():
+        if table.status != "published":
+            st.error(f"`{name}` {table.status}: {table.reason or 'no reason recorded'}")
+    for name, table in report.tables.items():
+        if table.status != "published" or table.row_count is None:
+            continue  # data only from published tables
+        st.markdown(f"**{name}** · first {len(table.preview)} of {table.row_count:,} rows")
+        st.dataframe(list(table.preview), hide_index=True)
+
+with disposition_tab:
+    st.caption(
+        "The disposition ledger accounts for every source record in every silver table: its "
+        "rows were all loaded, all quarantined, all removed as duplicates, a mix, or none "
+        "were expected (an empty array)."
+    )
+    ledger = report.ledger
+    if ledger is None:
+        st.caption("This run wrote no ledger.")
     elif ledger.status == "failed":
         st.error(f"The disposition ledger could not be written: {ledger.reason}")
-
-for name, table in report.tables.items():
-    if table.layer == "bronze" or table.status == "blocked":
-        continue
-    title = "Rules and quarantine" if table.layer == "silver" else "Fail rules"
-    with st.expander(f"{title} · {name}"):
-        if table.rules:
-            st.table(
-                [
-                    {
-                        "rule": r.rule_id,
-                        "kind": r.kind,
-                        "column": r.column,
-                        "severity": r.severity,
-                        "level": r.level,
-                        "failed rows": f"{r.failed:,}",
-                    }
-                    for r in table.rules
-                ]
+    else:
+        outcomes = ", ".join(f"{k} {v:,}" for k, v in ledger.outcomes.items())
+        st.caption(f"Disposition ledger: {_count(ledger.row_count)} rows ({outcomes})")
+        try:
+            counted = service.ledger_outcomes(migration_id, run_id)
+        except ServiceError as error:
+            counted = []
+            st.caption(f"Per-table counts unavailable: {error}")
+        if counted:
+            frame = pd.DataFrame(counted).pivot_table(
+                index="table", columns="outcome", values="records", aggfunc="sum", fill_value=0
             )
-        if table.layer != "silver":
-            continue  # gold quarantines nothing: a broken rule fails the whole table
-        quarantine = table.quarantine
-        if quarantine is not None and quarantine.reasons:
-            st.markdown(f"**Quarantine reasons** · {quarantine.row_count:,} rows")
-            st.table([{"reason": k, "rows": f"{v:,}"} for k, v in quarantine.reasons.items()])
-        else:
-            st.caption("Nothing was quarantined.")
-        dedup_log = table.dedup_log
-        if dedup_log is not None and dedup_log.reasons:
-            st.markdown(f"**Discarded by dedup** · {dedup_log.row_count:,} rows")
-            st.table([{"disposition": k, "rows": f"{v:,}"} for k, v in dedup_log.reasons.items()])
-            st.caption(f"Each row, with the occurrence kept instead: `{dedup_log.path}`")
+            order = [o for o in _OUTCOMES if o in frame.columns]
+            frame = frame[order + [c for c in frame.columns if c not in order]].reset_index()
+            st.echarts_chart(
+                {
+                    "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
+                    "legend": {"top": 0},
+                    "grid": {"left": 8, "right": 24, "top": 36, "bottom": 8, "containLabel": True},
+                    "xAxis": {"type": "value"},
+                    "yAxis": {"type": "category"},
+                    "dataset": {"source": frame},
+                    "series": [
+                        {
+                            "type": "bar",
+                            "stack": "records",
+                            "name": c,
+                            "encode": {"x": c, "y": "table"},
+                        }
+                        for c in frame.columns
+                        if c != "table"
+                    ],
+                },
+                height=max(160, 70 * len(frame) + 60),
+                key="ledger_chart",
+                alt="Source records per silver table by disposition outcome",
+            )
 
-for name, table in report.tables.items():
-    if table.status != "published" or table.row_count is None:
-        continue  # data only from published tables
-    st.markdown(f"**{name}** · first {len(table.preview)} of {table.row_count:,} rows")
-    st.dataframe(list(table.preview), hide_index=True)
+with rules_tab:
+    st.markdown(
+        "**Severity** · `warn`: counted only · `quarantine`: the failing row is set aside "
+        "with its rule id, the table still publishes · `fail`: the whole table does not "
+        "publish. **Level** · `row` rules judge each row; `table` rules judge the table."
+    )
+    for name, table in report.tables.items():
+        if table.layer == "bronze" or table.status == "blocked":
+            continue
+        failed = sum(1 for r in table.rules if r.failed)
+        title = f"{name} · {len(table.rules)} rule(s), {failed} with failures"
+        with st.expander(title, icon=":material/rule:"):
+            if table.rules:
+                st.table(
+                    [
+                        {
+                            "rule": r.rule_id,
+                            "kind": r.kind,
+                            "column": r.column,
+                            "severity": r.severity,
+                            "level": r.level,
+                            "failed rows": f"{r.failed:,}",
+                            "outcome": _OUTCOME_TEXT[r.severity] if r.failed else "passed",
+                        }
+                        for r in table.rules
+                    ]
+                )
+            if table.layer != "silver":
+                st.caption("Gold quarantines nothing: a failing rule stops the whole table.")
+                continue
+            quarantine = table.quarantine
+            if quarantine is not None and quarantine.reasons:
+                st.markdown(f"**Quarantine reasons** · {quarantine.row_count:,} rows")
+                st.table([{"reason": k, "rows": f"{v:,}"} for k, v in quarantine.reasons.items()])
+            else:
+                st.caption("Nothing was quarantined.")
+            dedup_log = table.dedup_log
+            if dedup_log is not None and dedup_log.reasons:
+                st.markdown(f"**Discarded by dedup** · {dedup_log.row_count:,} rows")
+                st.table(
+                    [{"disposition": k, "rows": f"{v:,}"} for k, v in dedup_log.reasons.items()]
+                )
+                try:
+                    pairs = service.dedup_examples(migration_id, run_id, name, limit=20)
+                except ServiceError:
+                    pairs = []
+                if pairs:
+                    st.caption("Each discarded row beside the row that kept its key:")
+                    st.dataframe(
+                        [
+                            {"row": f"{n + 1} · discarded"} | _visible(p.discarded)
+                            for n, p in enumerate(pairs)
+                        ]
+                        + [
+                            {"row": f"{n + 1} · kept"} | _visible(p.kept or {})
+                            for n, p in enumerate(pairs)
+                        ],
+                        hide_index=True,
+                        key=f"dedup_pairs_{name}",
+                    )
+                st.caption(f"Each row, with the occurrence kept instead: `{dedup_log.path}`")
+
+with gold_tab:
+    gold = [n for n, t in report.tables.items() if t.layer == "gold" and t.status == "published"]
+    if not gold:
+        st.caption("This run published no gold table.")
+    else:
+        chosen = st.selectbox("Gold table", gold, key="gold_table")
+        entry = report.tables[chosen]
+        frame = _full_table(migration_id, run_id, chosen)
+        if frame is None:
+            frame = pd.DataFrame(list(entry.preview))
+            st.caption(
+                f"The table's files cannot be read here: charting the {len(frame)}-row preview."
+            )
+        cols = report_charts.columns(frame)
+        if frame.empty or not cols.dimensions or not cols.measures:
+            st.caption("No dimension and measure to chart.")
+        else:
+            with st.container(horizontal=True, vertical_alignment="bottom"):
+                dimension = st.selectbox("Group by", cols.dimensions, key="gold_dimension")
+                measure = st.selectbox("Measure", cols.measures, key="gold_measure")
+                splits = [
+                    d
+                    for d in report_charts.split_candidates(frame, cols.dimensions)
+                    if d != dimension
+                ]
+                split = st.selectbox(
+                    "Split by", [None, *splits], key="gold_split", format_func=lambda d: d or "-"
+                )
+                aggregations: list[report_charts.Aggregation] = ["sum", "mean", "max", "min"]
+                how = st.selectbox(
+                    "Aggregate",
+                    aggregations,
+                    index=aggregations.index(report_charts.default_aggregation(measure)),
+                    key=f"gold_how:{measure}",
+                )
+                top = st.number_input("Top", 5, 100, 15, step=5, key="gold_top")
+            table = report_charts.aggregate(frame, dimension, measure, how, split, int(top))
+            st.echarts_chart(
+                report_charts.bar_option(table, dimension, f"{how} of {measure} by {dimension}"),
+                height=max(220, 28 * len(table) + 80),
+                key="gold_chart",
+                alt=f"{how} of {measure} by {dimension} in {chosen}",
+            )
+            if how == "mean" and len(frame) > len(table):
+                st.caption("A mean of the table's rows: unweighted by any count column.")
+        with st.expander(f"All {len(frame):,} rows of {chosen}"):
+            st.dataframe(frame, hide_index=True, key="gold_rows")

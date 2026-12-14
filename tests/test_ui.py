@@ -300,6 +300,52 @@ def _run_dir(service, migration_id):
     return service.workspace.migration_dir(migration_id) / "runs" / RUN_ID
 
 
+def _parquet_table(folder, rows):
+    """A one-file Delta table the report reads without Spark."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    (folder / "_delta_log").mkdir(parents=True)
+    pq.write_table(pa.table(rows), folder / "p.parquet")
+    (folder / "_delta_log" / f"{0:020d}.json").write_text('{"add": {"path": "p.parquet"}}\n')
+
+
+def test_the_report_summarizes_charts_gold_and_pairs_duplicates(app, service):
+    m, _ = _with_batch(service)
+    mid = m.migration_id
+    gold = {"city": ["a", "b", "c"] * 10, "open": [True, False] * 15, "n": list(range(30))}
+    dedup = {"id": ["k1"], "_reason": ["duplicate: key held by the kept row"], "_src_pos": [6]}
+    tables = {
+        "bronze": {"layer": "bronze", "status": "published", "row_count": 40},
+        "item": {
+            "layer": "silver", "status": "published", "row_count": 37, "input": 40,
+            "quarantined": 2, "deduplicated": 1, "transform_failed": 2,
+            "dedup_log": {"row_count": 1, "reasons": {"duplicate": 1}, "path": "x"},
+        },
+        "per_city": {"layer": "gold", "status": "published", "row_count": 30,
+                     "preview": [{"city": "a", "open": True, "n": 0}]},
+    }  # fmt: skip
+    _fabricate_run(service, mid, tables, status="published")
+    staging = _run_dir(service, mid) / "staging"
+    _parquet_table(staging / "gold" / "per_city", gold)
+    _parquet_table(staging / "silver" / "item", {"id": ["k1"], "_src_pos": [1]})
+    _parquet_table(staging / "dedup_log" / "item", dedup)
+
+    app.switch_page("pages/runs_report.py").run()
+    assert not app.exception
+    assert "3 of 3 tables published" in app.success[0].value
+    metrics = {x.label: x.value for x in app.metric}
+    assert metrics["Retention"] == "95.0%" and metrics["Tables published"] == "3 / 3"
+    assert metrics["Transformation failures"] == "2" and metrics["Duplicates removed"] == "1"
+    (pairs,) = _frames_with(app, "row")
+    assert list(pairs["row"]) == ["1 · discarded", "1 · kept"]
+    assert list(pairs["_src_pos"]) == [6, 1]
+    (rows,) = [d.value for d in app.dataframe if len(d.value) == 30]  # the whole gold table
+    assert sorted(rows["n"]) == list(range(30))
+    assert app.selectbox(key="gold_measure").value == "n"
+    assert app.selectbox(key="gold_how:n").value == "sum"
+
+
 def test_the_code_page_shows_the_generated_package(app, service):
     m, _ = _with_batch(service)
     _fabricate_run(service, m.migration_id, {})
@@ -1078,7 +1124,7 @@ def test_the_run_report_shows_an_overridden_design(app, service, hand_written_sp
     _fabricate_run(service, m.migration_id, {})
     app.switch_page("pages/runs_report.py").run()
     assert not app.exception
-    assert "anna chose to proceed" in app.warning[-1].value
+    assert any("anna chose to proceed" in w.value for w in app.warning)
     assert "known _dupes_ upstream" in [t.value for t in app.text]
     assert "unique on 97%" in app.dataframe[0].value["failed check"][0]
 

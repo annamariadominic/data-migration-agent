@@ -81,6 +81,11 @@ def run(service):
     (run_dir / "generated" / "silver.py").write_text("x = 1\n")
     (run_dir / "generated" / "dma_runtime").mkdir()
     (run_dir / "generated" / "dma_runtime" / "ops.py").write_text("y = 2\n")
+    ledger = {
+        "target_table": ["item", "item", "item", "tag"],
+        "outcome": ["all_loaded", "all_loaded", "mixed", "all_loaded"],
+    }
+    _delta(staging / "ledger", [[("add", "p.parquet", ledger)]])
     (run_dir / "run.json").write_text(json.dumps({"run_id": RUN_ID, "status": "published"}))
     tables = {
         "summary": {"layer": "gold", "status": "published", "row_count": 2},
@@ -88,7 +93,7 @@ def run(service):
         "broken": {"layer": "gold", "status": "failed", "reason": "boom"},
     }
     report = {"run_id": RUN_ID, "batch_id": "b", "spec_version": 1, "status": "published"}
-    report |= {"exit_code": 0}
+    report |= {"exit_code": 0, "ledger": {"status": "written", "row_count": 4}}
     (run_dir / "report.json").write_text(json.dumps(report | {"tables": tables}))
     return service, mid
 
@@ -106,3 +111,12 @@ def test_the_package_zip_holds_every_generated_file_but_bytecode(run):
     service, mid = run
     names = zipfile.ZipFile(io.BytesIO(service.generated_package_zip(mid, RUN_ID))).namelist()
     assert sorted(names) == [f"{mid}-{RUN_ID}/dma_runtime/ops.py", f"{mid}-{RUN_ID}/silver.py"]
+
+
+def test_the_ledger_is_counted_by_table_and_outcome(run):
+    service, mid = run
+    assert service.ledger_outcomes(mid, RUN_ID) == [
+        {"table": "item", "outcome": "all_loaded", "records": 2},
+        {"table": "item", "outcome": "mixed", "records": 1},
+        {"table": "tag", "outcome": "all_loaded", "records": 1},
+    ]
