@@ -440,7 +440,7 @@ One Streamlit app exists from M0 and grows a section at a time. Every section sh
 | P0-full | Edit a mapping, quarantine inspector, ledger summary per table |
 | P1 | Before-and-after sample pairs per mapping, side-by-side objective comparison, run history |
 
-The app is one Streamlit app using `st.navigation`, with these pages: Migrations, Source & Profile, Objective, Design, Mappings & Review, Code, Runs & Report, Drift, Evaluation. Pages that are not built yet say so.
+The app is one Streamlit app using `st.navigation`, with these pages: Migrations, Source & Profile, Objective, Design, Mappings & Review, Runs & Report, Code, Drift, Evaluation. Pages that are not built yet say so.
 
 The UI calls only the service layer (an import-lint test enforces it); it holds no business logic and never holds a Spark session. A capability lands first as a service function with a CLI command and a test, then as a section, so the frontend can never block the backend.
 

@@ -49,6 +49,14 @@ roadmap items that address them are plan tickets T27 to T52.
 - **The demo overrides one anticipated design-check failure only:** a primary-key uniqueness
   check on an entity that deduplicates on that key (the source plants duplicate keys). Any
   other failed check stops it. Overriding is still a decision a person should take.
+- **The review page's piles and drafts are guidance, not a decision.** Which pile a mapping is
+  in, and a quality exception's drafted justification, are read from recorded evidence by
+  `dma.service.review_guide`; every action still goes through the service with its
+  safeguards. The draft states what the evidence shows and never says a person inspected
+  anything; the reviewer edits it and owns it. No LLM writes it.
+- **Job progress is what the job recorded.** The job panel shows stages, LLM calls, repairs
+  and warnings from the job's event log; it shows no percentage, and a job started before
+  event logging has none to show.
 - **Design revision is manual.** A failed data check offers re-run, abandon or override; the
   bounded automatic revision is P0-full (T28).
 
@@ -59,6 +67,12 @@ roadmap items that address them are plan tickets T27 to T52.
   approval is P1 (T35). The demo shows whichever of these its drift batch gives: by default
   the added-field batch (compatible, same code reused); pass a renamed or retyped batch with
   `--drift` to show a partial publication or a refusal.
+
+- **A package download runs elsewhere only after editing its `config.yaml`,** which holds
+  this machine's batch and run paths.
+- **Gold charts read a table's files with pyarrow.** A Delta table's log is replayed (adds
+  minus removes, from the last checkpoint); deletion vectors and column mapping are not
+  read. When the files cannot be read, the chart uses the report's 20-row preview and says so.
 
 ## Evaluation
 

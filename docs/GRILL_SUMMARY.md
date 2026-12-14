@@ -304,7 +304,7 @@ Each signal is stored as `{state: positive|partial|negative|not_assessed, points
 - P0-core row sources are `root` and `explode` only.
 - L4/L5 run one call per entity. L4 gets the frozen entity, profile slices for hinted + type-compatible paths (cap 40) and the registry-generated catalogue.
 - The L2 profile summary has one line per path: type, null rate, distinct count, top 5 values, patterns, embedded flag, plus element paths for arrays.
-- UI: one Streamlit app with `st.navigation`. Pages: Migrations, Source & Profile, Objective, Design, Mappings & Review, Code, Runs & Report, Drift, Evaluation. Unbuilt pages say so.
+- UI: one Streamlit app with `st.navigation`. Pages: Migrations, Source & Profile, Objective, Design, Mappings & Review, Runs & Report, Code, Drift, Evaluation. Unbuilt pages say so.
 - `report.json` is canonical; the UI renders it. There's no HTML report in P0-core.
 - Ids: `migration_id` = slug + short random suffix; `run_id` = UTC timestamp + short hash.
 - ADRs stay a few lines each; terms go in `GLOSSARY.md`.
