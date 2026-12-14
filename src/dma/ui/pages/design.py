@@ -16,6 +16,7 @@ from dma.spec.design import DesignCheck, DesignVersion, GoldDesign
 from dma.spec.models import Entity, ExplodeRowSource
 from dma.spec.objective import KeyQuestion
 from dma.ui.common import batch_readiness, get_service, pick_migration, show_design_blocked
+from dma.ui.jobs import last_job, show_job
 
 service = get_service()
 
@@ -186,7 +187,7 @@ def _data_checks(state: DesignState, migration_id: str) -> None:
     checks = state.checks
     if checks is None:
         st.warning("Not checked against the data yet: L3 and L4 wait for the checks.")
-        if st.button("Check against the data", key="check_design"):
+        if st.button("Check against the data", key="check_design", disabled=running):
             _start(partial(service.start_check_design, migration_id, v))
         return
     sample = (
@@ -247,20 +248,23 @@ def _data_checks(state: DesignState, migration_id: str) -> None:
         st.caption("One L2 call given the findings, changing only the affected entities.")
         too_wide = _too_wide(state.record.generation.batch_id)
         if st.button(
-            "Re-run with the findings", key="rerun_design", type="primary", disabled=too_wide
+            "Re-run with the findings",
+            key="rerun_design",
+            type="primary",
+            disabled=too_wide or running,
         ):
             _start(partial(service.start_rerun_design, migration_id, v))
     with abandon, st.container(border=True):
         st.markdown("**Abandon this design**")
         st.caption("L3 and L4 never run on it; design again from the objective.")
-        if st.button("Abandon", key="abandon_design"):
+        if st.button("Abandon", key="abandon_design", disabled=running):
             _decide(partial(service.abandon_design, migration_id, v), "Abandoned")
     with override, st.container(border=True):
         st.markdown("**Proceed anyway**")
         reason = st.text_input(
             "Reason (recorded in the spec)", key=f"override_reason:{migration_id}:{v}"
         )
-        if st.button("Proceed with this reason", key="override_design"):
+        if st.button("Proceed with this reason", key="override_design", disabled=running):
             _decide(
                 partial(service.override_design, migration_id, v, reason=reason),
                 "Proceeding past the failed checks",
@@ -279,7 +283,7 @@ def _gold(state: DesignState, migration_id: str) -> None:
             "One to three gold tables answering the confirmed questions; a table still invalid "
             "after two repairs is rejected and silver goes on without it."
         )
-        if st.button("Design gold", key="design_gold", type="primary"):
+        if st.button("Design gold", key="design_gold", type="primary", disabled=running):
             _start(partial(service.start_design_gold, migration_id, state.record.design_version))
         return
     _badge(gold.generation.attempts[-1].source)
@@ -367,44 +371,45 @@ with st.container(border=True):
     ):
         _start(partial(service.start_design_silver, migration_id))
 
-    @st.fragment(run_every=2)
-    def _poll(migration_id: str, job_id: str) -> None:
-        job = service.get_job(migration_id, job_id)
-        if not job.done:
-            doing = {
-                "design_silver": "Designing silver (L2), then checking it against the data",
-                "check_design": "Checking the design against the data",
-                "rerun_design": "Re-running the design (L2), then checking it",
-                "design_gold": "Designing gold (L3)",
-            }[job.kind]
-            st.info(f"{doing} as job {job.job_id}: {job.status}...")
-            return
-        st.session_state.pop(job_key, None)
-        if job.status == "succeeded":
-            version = job.result["design_version"]
-            if job.kind == "design_gold":
-                st.session_state["design_flash"] = (
-                    f"Designed gold for v{version:03d}: {job.result['gold']} table(s), "
-                    f"{job.result['rejected']} rejected, {job.result['unanswered']} unanswered."
-                )
-            else:
-                froze = "Checked" if job.kind == "check_design" else "Froze"
-                outcome = job.result["checks"]
-                coverage = job.result.get("coverage", "complete")
-                if outcome == "passed" and coverage == "none":
-                    outcome = "not assessed (none could be measured; unverified)"
-                    st.session_state["design_flash_unverified"] = True
-                elif coverage == "partial":
-                    outcome += " (some checks not assessed)"
-                st.session_state["design_flash"] = (
-                    f"{froze} design v{version:03d}: data checks {outcome}."
-                )
-            st.session_state[version_key] = version  # show the new design, not the last pick
-        st.rerun()
 
-    if job_key in st.session_state:
-        _poll(migration_id, st.session_state[job_key])
-        st.stop()
+@st.fragment(run_every=2)
+def _poll(migration_id: str, job_id: str) -> None:
+    """The running job's panel, refreshed every two seconds; the page around it stays on
+    view (a finished design is never hidden while gold or checks run)."""
+    job = service.get_job(migration_id, job_id)
+    if not job.done:
+        show_job(service, migration_id, job, key="design")
+        return
+    st.session_state.pop(job_key, None)
+    if job.status == "succeeded":
+        version = job.result["design_version"]
+        if job.kind == "design_gold":
+            st.session_state["design_flash"] = (
+                f"Designed gold for v{version:03d}: {job.result['gold']} table(s), "
+                f"{job.result['rejected']} rejected, {job.result['unanswered']} unanswered."
+            )
+        else:
+            froze = "Checked" if job.kind == "check_design" else "Froze"
+            outcome = job.result["checks"]
+            coverage = job.result.get("coverage", "complete")
+            if outcome == "passed" and coverage == "none":
+                outcome = "not assessed (none could be measured; unverified)"
+                st.session_state["design_flash_unverified"] = True
+            elif coverage == "partial":
+                outcome += " (some checks not assessed)"
+            st.session_state["design_flash"] = (
+                f"{froze} design v{version:03d}: data checks {outcome}."
+            )
+        st.session_state[version_key] = version  # show the new design, not the last pick
+    st.rerun()
+
+
+running = job_key in st.session_state
+if running:
+    _poll(migration_id, st.session_state[job_key])
+elif (previous := last_job(service, migration_id, DESIGN_JOBS)) is not None:
+    with st.expander("Last design job", icon=":material/history:"):
+        show_job(service, migration_id, previous, key="design_last", history=True)
 
 
 def _last_failure(migration_id: str, designs: list[DesignVersion]) -> Job | None:

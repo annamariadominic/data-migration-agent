@@ -1398,6 +1398,31 @@ def test_l3_designs_gold_from_the_design_page(app, designing):
     assert not any(b.key == "design_gold" for b in app.button)  # designed once
 
 
+def test_the_silver_design_stays_on_view_while_gold_is_designed(
+    app, service, designing, monkeypatch
+):
+    from design_helpers import gold_answer, proposal
+
+    m, _ = designing([proposal(), gold_answer()])
+    app.switch_page("pages/design.py").run()
+    app.button(key="design").click().run()
+    monkeypatch.setattr("dma.service.jobs.spawn_runner", lambda *_: os.getpid())  # still busy
+    app.button(key="design_gold").click().run()
+
+    assert not app.exception
+    (job,) = [j for j in service.list_jobs(m.migration_id) if j.kind == "design_gold"]
+    assert not job.done and job.job_id in _texts(app)
+    assert "Designing gold" in _texts(app)  # the job's panel
+    (entities,) = _frames_with(app, "row source")  # the frozen design is still shown
+    assert list(entities["entity"]) == ["order", "order_item", "order_tag"]
+    assert app.button(key="design_gold").disabled  # no second job while one runs
+
+    service.run_job(m.migration_id, job.job_id)
+    app.run()
+    assert "Designed gold for v001: 1 table(s), 0 rejected, 0 unanswered." in _texts(app)
+    assert _frames_with(app, "row source")
+
+
 def test_rejected_gold_and_unanswered_questions_are_shown(app, designing):
     from design_helpers import gold_answer, gold_table, proposal
 

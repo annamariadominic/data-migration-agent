@@ -18,6 +18,7 @@ from dma.service.agent_spec import execution_blockers
 from dma.spec.models import MigrationSpec
 from dma.spec.review import ApprovalEntry
 from dma.ui.common import get_service, pick_migration
+from dma.ui.jobs import last_job, show_job
 
 T = TypeVar("T")
 
@@ -77,7 +78,7 @@ with st.container(border=True):
     def _poll(migration_id: str, job_id: str) -> None:
         job = service.get_job(migration_id, job_id)
         if not job.done:
-            st.info(f"Mapping the design (L4) as job {job.job_id}: {job.status}...")
+            show_job(service, migration_id, job, key="mapping")
             return
         st.session_state.pop(job_key, None)
         if job.status == "succeeded":
@@ -94,7 +95,9 @@ with st.container(border=True):
 
     if job_key in st.session_state:
         _poll(migration_id, st.session_state[job_key])
-        st.stop()
+    elif (previous := last_job(service, migration_id, ("map_design",))) is not None:
+        with st.expander("Last mapping job", icon=":material/history:"):
+            show_job(service, migration_id, previous, key="mapping_last", history=True)
 
 if error := st.session_state.pop("mapping_error", None):
     st.error("The last mapping attempt failed:")

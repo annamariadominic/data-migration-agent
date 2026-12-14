@@ -8,6 +8,7 @@ import streamlit as st
 from dma.service import ServiceError
 from dma.spec.objective import Framing, MigrationObjective, ObjectiveDraft
 from dma.ui.common import batch_readiness, get_service, pick_migration, show_design_blocked
+from dma.ui.jobs import show_job
 
 service = get_service()
 
@@ -131,7 +132,7 @@ generation_key = _generation_key(drafts_key)
 def _poll(migration_id: str, job_id: str) -> None:
     job = service.get_job(migration_id, job_id)
     if not job.done:
-        st.info(f"Framing the objective (L1) as job {job.job_id}: {job.status}...")
+        show_job(service, migration_id, job, key="objective")
         return
     st.session_state.pop(job_key, None)
     st.session_state[framed_batch_key] = job.params["batch_id"]
