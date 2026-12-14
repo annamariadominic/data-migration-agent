@@ -150,11 +150,14 @@ for tab, result in zip(tabs, results, strict=True):
             for column, m in zip(st.columns(len(headline)), headline, strict=True):
                 with column:
                     delta = _delta(m, previous.get(m.id))
+                    moved = delta is not None and " vs " in delta
                     st.metric(
                         m.title,
                         f"{m.numerator} of {m.denominator}",
                         delta=delta,
-                        delta_color="off" if delta is None or "vs" not in delta else "normal",
+                        # a direction only for a change in count: its text carries the sign
+                        delta_color="normal" if moved else "off",
+                        delta_arrow="auto" if moved else "off",
                         border=True,
                         height="stretch",
                     )

@@ -1806,6 +1806,8 @@ def test_evaluation_compares_only_comparable_runs_and_shows_failures(app, config
         metrics=(
             Metric(id="fixed_target.agent", title="Fixed-target mapping accuracy, agent",
                    numerator=15, denominator=20, calls={"replayed provider": 2}),
+            Metric(id="review.error_recall", title="Error recall", numerator=0, denominator=1,
+                   calls={"replayed provider": 4}),
         ),
     )  # fmt: skip
     (results / "baselines" / "before").mkdir(parents=True)
@@ -1821,6 +1823,10 @@ def test_evaluation_compares_only_comparable_runs_and_shows_failures(app, config
     assert app.selectbox(key="eval_compare:fixture").options == ["nothing", "baselines/before"]
     accuracy = next(m for m in app.metric if m.label == "Fixed-target mapping accuracy, agent")
     assert accuracy.value == "19 of 20" and accuracy.delta == "+4 vs 15 of 20"
+    assert accuracy.proto.direction == accuracy.proto.MetricDirection.UP
+    recall = next(m for m in app.metric if m.label == "Error recall")
+    assert recall.delta == "unchanged"  # no arrow: an unchanged count is not an improvement
+    assert recall.proto.direction == recall.proto.MetricDirection.NONE
     (frame,) = _frames_with(app, "before")
     assert list(frame["before"])[0] == "15 of 20"
     (excluded,) = _frames_with(app, "why not")
