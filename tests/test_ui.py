@@ -1668,8 +1668,9 @@ def test_l3_waits_for_a_decision_on_failed_checks(app, designing):
 def test_evaluation_without_results_says_how_to_make_them(app):
     app.switch_page("pages/evaluation.py").run()
     assert not app.exception
-    assert "No evaluation results yet" in app.info[0].value
-    assert "dma eval run" in app.info[0].value
+    (empty,) = [i.value for i in app.info if "No evaluation results yet" in i.value]
+    assert "dma eval run" in empty
+    assert "not an accuracy measurement of any individual migration" in app.info[0].value
 
 
 def _evaluation_results(**kw):
@@ -1751,8 +1752,44 @@ def test_evaluation_shows_the_latest_counts_with_their_provenance(app, config_pa
     assert "simulated (oracle review), assisted mode" in list(frame["note"])
     text = _texts(app)
     assert "abc1234" in text and "uncommitted changes" in text
-    assert "heuristic" in text and "Replayed" in app.info[0].value
+    assert "heuristic" in text and any("Replayed" in i.value for i in app.info)
     assert "Stale" in app.warning[0].value  # the test freeze and scoring hashes are not these
+
+
+def test_evaluation_compares_only_comparable_runs_and_shows_failures(app, config_path):
+    from dma.evaluation.results import Metric, write_results
+
+    results = config_path.parent / "eval" / "results"
+    details = config_path.parent / "datadir" / "eval" / "results"
+    write_results(_evaluation_results(), {"fixed_target.agent": ["rm-007: wrong path"]}, results,
+                  details)  # fmt: skip
+    before = _evaluation_results(
+        run_id="20261210T000000Z-00000000",
+        metrics=(
+            Metric(id="fixed_target.agent", title="Fixed-target mapping accuracy, agent",
+                   numerator=15, denominator=20, calls={"replayed provider": 2}),
+        ),
+    )  # fmt: skip
+    (results / "baselines" / "before").mkdir(parents=True)
+    (results / "baselines" / "before" / "fixture.json").write_text(before.to_json())
+    other = before.model_copy(
+        update={"run_id": "20261209T000000Z-11111111", "scoring_sha256": "d" * 64}
+    )
+    (results / "baselines" / "old-rules").mkdir(parents=True)
+    (results / "baselines" / "old-rules" / "fixture.json").write_text(other.to_json())
+
+    app.switch_page("pages/evaluation.py").run()
+    assert not app.exception
+    assert app.selectbox(key="eval_compare:fixture").options == ["nothing", "baselines/before"]
+    accuracy = next(m for m in app.metric if m.label == "Fixed-target mapping accuracy, agent")
+    assert accuracy.value == "19 of 20" and accuracy.delta == "+4 vs 15 of 20"
+    (frame,) = _frames_with(app, "before")
+    assert list(frame["before"])[0] == "15 of 20"
+    (excluded,) = _frames_with(app, "why not")
+    assert list(excluded["result"]) == ["baselines/old-rules"]
+    assert "different scoring rules" in excluded["why not"][0]
+    (failures,) = _frames_with(app, "why it failed")
+    assert list(failures["why it failed"]) == ["rm-007: wrong path"]
 
 
 def test_evaluation_marks_scripted_results_and_a_failed_later_attempt(app, config_path):

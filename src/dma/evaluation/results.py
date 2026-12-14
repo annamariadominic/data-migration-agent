@@ -216,6 +216,44 @@ def latest_results(results_dir: Path) -> list[EvaluationResults]:
     ]
 
 
+def archived_results(results_dir: Path) -> list[tuple[str, EvaluationResults]]:
+    """Earlier results kept in the results folder's subfolders (a baseline before a change,
+    the result after it), labelled by their folder: `baselines/adr-0025-change-1`."""
+    if not results_dir.is_dir():
+        return []
+    out = []
+    for path in sorted(results_dir.glob("*/*/*.json")):
+        try:
+            result = EvaluationResults.model_validate_json(path.read_text(encoding="utf-8"))
+        except ValueError:
+            continue  # not a results file
+        out.append((path.parent.relative_to(results_dir).as_posix(), result))
+    return out
+
+
+COMPARED = (
+    ("profile", "a different benchmark profile"),
+    ("suite", "a different reference suite"),
+    ("freeze_sha256", "a different frozen suite"),
+    ("scoring_sha256", "different scoring rules"),
+    ("source_file", "a different source sample"),
+    ("golden_file", "different golden records"),
+    ("review_mode", "a different review mode"),
+)
+
+
+def not_comparable(a: EvaluationResults, b: EvaluationResults) -> list[str]:
+    """Why two results cannot be compared metric by metric; empty when they can. Both must
+    be canonical provider results on the same frozen inputs, scored by the same rules."""
+    reasons = [
+        f"{r.run_id} is not a canonical provider result"
+        for r in (a, b)
+        if r.kind != "canonical" or r.provenance != "provider"
+    ]
+    reasons += [why for field, why in COMPARED if getattr(a, field) != getattr(b, field)]
+    return reasons
+
+
 def to_markdown(results: EvaluationResults) -> str:
     tree = " (with uncommitted changes)" if results.dirty else ""
     prompts = ", ".join(f"{s} {v}" for s, v in sorted(results.prompt_versions.items()))

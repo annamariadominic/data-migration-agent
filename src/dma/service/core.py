@@ -29,7 +29,13 @@ from dma.agent.verify import PROMPT as VERIFICATION_PROMPT
 from dma.agent.verify import ToVerify, verify_entity
 from dma.config import Settings, load_config
 from dma.evaluation import scoring
-from dma.evaluation.results import Attempt, EvaluationResults, last_attempts, latest_results
+from dma.evaluation.results import (
+    Attempt,
+    EvaluationResults,
+    archived_results,
+    last_attempts,
+    latest_results,
+)
 from dma.llm import PROVIDER_ERRORS, LLMClient, LLMError, Transport, default_transports
 from dma.service import (
     agent_spec,
@@ -1794,6 +1800,25 @@ class Service:
             "freeze_sha256": _sha256_of(suite / "freeze.json") if suite else None,
             "scoring_sha256": _sha256_of(Path(scoring.__file__)),
         }
+
+    def evaluation_archive(self) -> list[tuple[str, EvaluationResults]]:
+        """Earlier results kept beside the latest ones, labelled by folder."""
+        return archived_results(self.settings.config.eval_results)
+
+    def evaluation_failures(self, result: EvaluationResults) -> dict[str, list[str]] | None:
+        """Why each failing example of `result` failed, by metric id, from its detail file in
+        the data directory; None when that file is not there (it is never committed)."""
+        name = result.detail
+        if not name or "/" in name or "\\" in name or name.startswith("."):
+            return None
+        path = self.settings.config.data_dir / "eval" / "results" / name
+        if not path.is_file():
+            return None
+        try:
+            failures = json.loads(path.read_text(encoding="utf-8")).get("failures", {})
+        except (OSError, ValueError):
+            return None
+        return {str(k): [str(x) for x in v] for k, v in failures.items()}
 
     def evaluation_attempts(self) -> list[Attempt]:
         """The last `dma eval run` attempt per kind and profile, failed ones included."""
