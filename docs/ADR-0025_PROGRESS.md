@@ -34,7 +34,7 @@ ADR-0025's "Implementation status" section. This report has the measurements.
 | `e2e.cells` (agent's own design, end to end) | 315 of 359 | **357 of 359** |
 | `e2e.rows` | 67 of 67 | 67 of 67 |
 | design data checks passed, of assessed | 55 of 55 | 133 of 133 (more columns, more checks) |
-| fixed target: structural mapping accuracy | 10 of 20 | **8 of 20** (see below) |
+| fixed target: structural mapping accuracy | 10 of 20 | **8 of 20** under the original labels; **12 of 20** re-scored under the corrective freeze of 064a372 (see below) |
 | fixed target: golden-record cells | 357 of 359 | 357 of 359 |
 | error recall / flag precision | 10 of 10 / 10 of 20 | 12 of 12 / 12 of 20 |
 | reference pipeline, drift, injected faults | all full marks | unchanged |
@@ -51,20 +51,24 @@ same two the fixed-target run misses: the agent does not `trim`/`null_if('')`.
 | `design.types_family` | 15 of 16 | **16 of 16** |
 | embedded path extracted / opaque | 0 / 1 of 1 | **1 / 0** of 1 |
 | `e2e.cells` | 86 of 97 | **93 of 97** (97 of 97 in an earlier after-run, see variance) |
-| fixed target: structural accuracy | 10 of 20 | 10 of 20 |
+| fixed target: structural accuracy | 10 of 20 | 10 of 20 under the original labels; **11 of 20** re-scored under 064a372 |
 | fixed target: golden-record cells | 109 of 113 | 109 of 113 |
 | reference pipeline, drift, injected faults | — | unchanged |
 
 ## Regressions and their causes
 
-- **Sample fixed-target structural accuracy, 10 → 8.** Labels rm-014 (`RestaurantsDelivery`)
-  and rm-015 (`OutdoorSeating`) list `trim`/`null_if`/`to_boolean`-style chains; L4 now uses
-  `parse_embedded` with a scalar ddl, as `mapping/v2` asks. rm-012 and rm-013 failed before
-  too (then with `regex_extract` alone). The produced values are not worse: fixed-target
-  golden-record cells stay at 357 of 359. The structural scorer compares operator names only,
-  so this is a label-vocabulary question. **Decision for you:** add `parse_embedded` as a
-  labelled alternative for rm-012 to rm-015, or keep the labels and accept the lower count.
-  I did not change the labels.
+- **Sample fixed-target structural accuracy, 10 → 8, then 12 after the label decision.**
+  L4 now uses a single `parse_embedded` step with a scalar ddl for rm-012 to rm-015, as
+  `mapping/v2` asks. The labels listed only `trim`/`null_if`/`regex_extract`/`map_values` or
+  `null_if`/`to_boolean` chains, so rm-014 and rm-015 went from right to wrong; rm-012 and
+  rm-013 were wrong before too (`regex_extract` alone). The produced values were not worse:
+  fixed-target golden-record cells stayed at 357 of 359. On the owner's decision (2026-12-14),
+  the corrective freeze in 064a372 accepts `parse_embedded` as an alternative for all four.
+  Re-scoring the saved fixed-target specs of both live runs (same specs, no new LLM call):
+  sample before 10 → 10 (its chains do not use the operator), after 8 → **12**; fixture
+  before 10 → 10, after 10 → **11** (rm-012; the fixture has no rm-013 to rm-015 attributes).
+  The published files in `eval/results/` were scored under the earlier freeze and keep its
+  hash; they are not rewritten.
 - **Fixture `e2e.cells` 93, not 97.** All four misses are `review_count`, whose source spells
   some values `1,204`. In this run L4 marked the column unsupported ("no operator can remove
   the comma"), where the previous after-run cast it (lossy on comma values, which the golden
@@ -101,7 +105,16 @@ On the design-quality metrics, the two complete runs agreed:
 
 ## Tests
 
-- **Unit tier:** 1,418 passed, 2 skipped, on the final tree.
+- **Unit tier:** 1,418 passed, 2 skipped, on the final tree (`-m unit`).
+- **Full non-live suite** (`-m "not live_llm"`, 1 h 50 min, at 064a372): 1,615 passed,
+  2 skipped, 3 failed. All three failures came from change 7 (290f9b7, found by bisect
+  against `main`), and the earlier report missed them because it ran the unit tier only:
+  `test_agent_spec_e2e` and both `test_demo_e2e` tests approved every mapping plainly, so
+  final approval was refused once flagged target quality and unresolved deferred checks
+  needed an explicit acknowledgement. The test (8d5be0a) and the demo's automated approval
+  (5ac5446) now acknowledge them through `accept_representation`, as the evaluation
+  policy does; the service rule is unchanged. The three tests pass after the fixes, run on
+  their own.
 - **Cassette replays** (L1 to L5, spark tier, `-m "not live_llm"`): 4 of 4 pass at c1b2768.
 - **`tests/test_evaluation_e2e.py`** (scripted L2, live downstream): passed at e5eb7f7,
   33acde9 and a7fe6ad.
@@ -118,7 +131,6 @@ On the design-quality metrics, the two complete runs agreed:
 - **A committed generic synthetic fixture** (ADR acceptance criteria), with an L2 run on it.
 - **A `thousands separator` operator, or `regex_replace`,** for `review_count`-style numbers.
 - **Repeat runs** to separate variance from effect, preferably three per profile.
-- **The rm-012 to rm-015 label decision** described above.
 - **Not started, as instructed:** automatic semantic repair and human-directed mapping
   refinement.
 

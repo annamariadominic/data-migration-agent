@@ -340,8 +340,9 @@ Findings:
   say so with an example; `verification/v2` has the same exposure (follow-up).
 - **Structural fixed-target accuracy fell on the sample (10 → 8 of 20)** because L4 now
   normalises quoted literals with `parse_embedded`, which labels rm-012 to rm-015 do not list;
-  golden-record cells are unchanged (357 of 359). Whether to add it as a labelled alternative
-  is a benchmark decision, not made here.
+  golden-record cells are unchanged (357 of 359). The owner accepted it as a labelled
+  alternative (corrective freeze, 064a372); re-scored, the after-run's structural accuracy is
+  12 of 20 on the sample and 11 of 20 on the fixture.
 - **Open Food Facts (deterministic):** `code`, `_id` and `id` profile as integers with 40%
   leading zeros; `representation_fit` passes them as strings and fails a bigint typing with
   either role. `agribalyse.code` (actually `ecoscore_data.agribalyse.code`) fails a bigint
