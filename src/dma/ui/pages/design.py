@@ -25,9 +25,10 @@ if flash := st.session_state.pop("design_flash", None):
     # an unverified design is never shown as a success
     (st.warning if st.session_state.pop("design_flash_unverified", False) else st.success)(flash)
 
-migration_id = pick_migration(service, key="migration")
-if migration_id is None:
+picked = pick_migration(service, key="migration")
+if picked is None:
     st.stop()
+migration_id: str = picked  # narrowed for the functions below
 
 try:
     objective = service.get_objective(migration_id)

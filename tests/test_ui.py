@@ -1196,7 +1196,7 @@ def test_l4_maps_the_design_and_lists_each_mapping(app, service, mapping):
     app.button(key="map_design").click().run()
     assert not app.exception
     assert "Saved spec v001: 9 mappings, 0 blocked, 0 execution blocker(s)." in _texts(app)
-    order = app.dataframe[0].value
+    order = next(f for f in _frames_with(app, "confidence") if "column" in f.columns)
     assert list(order["mapping"]) == ["m-001", "m-002", "m-003", "m-004"]
     assert list(order["transform"])[2] == "parse_timestamp"
     assert list(order["confidence"])[3] == "low"
@@ -1215,7 +1215,8 @@ def test_blocked_mappings_are_shown_with_why(app, mapping):
     app.button(key="map_design").click().run()
     assert not app.exception
     assert "1 mapping(s) are blocked" in app.error[0].value
-    blocked = app.dataframe[0].value
+    (blocked,) = [f for f in _frames_with(app, "why") if "transform" not in f.columns
+                  and "pile" not in f.columns]  # fmt: skip
     assert list(blocked["target"]) == ["order.meta_flag"]
     assert "the chain produces string" in blocked["why"][0]
 
@@ -1241,8 +1242,9 @@ def test_the_mappings_page_says_a_draft_with_blockers_is_not_ready_to_run(app, m
     app.switch_page("pages/mappings_review.py").run()
     app.button(key="map_design").click().run()
     assert not app.exception
-    assert "Not ready to run: 1 required column(s)" in app.warning[0].value
-    assert list(app.dataframe[1].value["blocker"]) == [
+    assert any("Not ready to run: 1 required column(s)" in w.value for w in app.warning)
+    (blockers,) = _frames_with(app, "blocker")
+    assert list(blockers["blocker"]) == [
         "order.order_id: a key column with m-001 is blocked by spec validity, so order cannot run"
     ]
 
@@ -1372,6 +1374,125 @@ def test_the_review_shows_the_ledger_and_quarantine_of_the_latest_run(app, servi
     assert "disposition ledger: 7 rows (all_loaded 7)" in text
     (quarantine,) = [d.value for d in app.dataframe if "quarantined" in d.value.columns]
     assert list(quarantine["table"]) == ["order"] and list(quarantine["quarantined"]) == [2]
+
+
+def _metric(app, label):
+    return next(m.value for m in app.metric if m.label == label)
+
+
+def test_the_review_sorts_mappings_into_piles_as_the_guide_does(app, service, reviewing):
+    from collections import Counter
+
+    from dma.service import review_guide as guide
+
+    mid, spec = reviewing
+    app.switch_page("pages/mappings_review.py").run()
+    assert not app.exception
+    counts = Counter(p.category for p in guide.placements(spec, service.deferred_checks(mid, spec)))
+    for category in ("bulk", "individual", "quality", "blocked"):
+        assert _metric(app, guide.CATEGORY_TITLES[category]) == str(counts[category])
+    (attention,) = _frames_with(app, "pile")
+    assert len(attention) == counts["individual"] + counts["quality"] + counts["blocked"]
+    assert all(attention["why"])  # every mapping that needs attention says why
+
+
+def test_a_mapping_is_inspected_and_approved_on_its_card(app, service, reviewing):
+    mid, spec = reviewing
+    name = next(m.mapping_id for m in spec.mappings if m.target == "order.customer_name")
+    app.switch_page("pages/mappings_review.py").run()
+    app.selectbox(key=f"review_inspect:{mid}:v1").set_value(name).run()
+    assert not app.exception
+    assert any(name in md.value and "order.customer_name" in md.value for md in app.markdown)
+    assert _frames_with(app, "why shown")  # input and output examples
+    app.text_input(key=f"card_note:{mid}:v1:{name}").input("matches the source").run()
+    app.button(key="card_approve").click().run()
+    assert not app.exception
+    (entry,) = service.review_state(mid).pending
+    assert (entry.action, entry.mapping_ids, entry.note) == (
+        "approve",
+        (name,),
+        "matches the source",
+    )
+
+
+def test_select_shown_takes_only_the_filtered_pile(app, service, reviewing):
+    from dma.service import review_guide as guide
+
+    mid, spec = reviewing
+    placed = guide.placements(spec, service.deferred_checks(mid, spec))
+    pile = next(c for c in ("bulk", "individual") if any(p.category == c for p in placed))
+    app.switch_page("pages/mappings_review.py").run()
+    app.segmented_control(key=f"review_pile:{mid}:v1").set_value(pile).run()
+    app.multiselect(key=f"review_entities:{mid}:v1").set_value(["order"]).run()
+    app.button(key="review_select_shown").click().run()
+    assert not app.exception
+    by_id = {m.mapping_id: m for m in spec.mappings}
+    expected = [
+        p.mapping_id
+        for p in placed
+        if p.category == pile and by_id[p.mapping_id].target.startswith("order.")
+    ]
+    selected = app.multiselect(key=f"review_ids:{mid}:v1").value
+    assert expected and sorted(selected) == sorted(expected)
+
+
+def test_final_approval_blockers_are_grouped_by_root_cause(app, reviewing):
+    app.switch_page("pages/mappings_review.py").run()
+    warning = next(w.value for w in app.warning if "Final approval is refused" in w.value)
+    assert "root cause(s)" in warning
+    assert "Mappings still awaiting a decision" in _texts(app)
+
+
+@pytest.fixture
+def quoted(service, mapping, monkeypatch):
+    """A draft spec whose order.customer_name outputs are still quoted: a quality exception."""
+    from design_helpers import mapping_measurements
+
+    def measure(raws, edges, schema, spec, requests, scoring):
+        out = mapping_measurements(spec, requests)
+        for m in spec.mappings:
+            if m.target == "order.customer_name" and m.mapping_id in out:
+                out[m.mapping_id]["representation"] |= {"quoted": 30}
+        return out
+
+    monkeypatch.setattr("dma.service.evidence.run_sample_execute", measure)
+    m, _ = mapping()
+    spec = service.map_design(m.migration_id)
+    name = next(x.mapping_id for x in spec.mappings if x.target == "order.customer_name")
+    return m.migration_id, name
+
+
+def test_a_quality_exception_needs_a_justification_drafted_from_evidence(app, service, quoted):
+    mid, name = quoted
+    app.switch_page("pages/mappings_review.py").run()
+    app.selectbox(key=f"review_inspect:{mid}:v1").set_value(name).run()
+    assert not app.exception
+    assert any("Explicit acknowledgement required" in md.value for md in app.markdown)
+    assert not any(b.key == "card_approve" for b in app.button)  # no plain approve
+    box = app.text_area(key=f"card_justification:{mid}:v1:{name}")
+    assert "Accepted as proposed on this recorded evidence" in box.value
+    assert "inspected" not in box.value
+
+    box.set_value(" ").run()
+    assert app.button(key="card_accept").disabled  # an empty justification cannot be sent
+    app.text_area(key=f"card_justification:{mid}:v1:{name}").set_value("quotes kept as sent").run()
+    app.button(key="card_accept").click().run()
+    assert not app.exception
+    (entry,) = service.review_state(mid).pending
+    assert entry.action == "accept_representation" and entry.mapping_ids == (name,)
+    assert entry.note == "quotes kept as sent"
+
+
+def test_bulk_approve_never_approves_a_quality_exception(app, service, quoted):
+    mid, name = quoted
+    app.switch_page("pages/mappings_review.py").run()
+    everything = [m.mapping_id for m in service.review_state(mid).preview.mappings]
+    app.multiselect(key=f"review_ids:{mid}:v1").set_value(everything).run()
+    assert any("quality exceptions: Approve skips them" in w.value for w in app.warning)
+    app.button(key="review_approve").click().run()
+    assert not app.exception
+    (entry,) = service.review_state(mid).pending
+    assert name not in entry.mapping_ids
 
 
 # --- Gold design (issue #20) ------------------------------------------------------------------

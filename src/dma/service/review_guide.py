@@ -97,8 +97,11 @@ def place(m: Mapping, deferred: dict[str, list[DeferredCheck]]) -> Placement:
     quality: list[str] = []
     if flagged(m):
         representation = m.evidence.representation if m.evidence else None
-        level = representation.level.replace("_", " ") if representation else "not assessed"
-        quality.append(f"target quality {level}")
+        if representation is None:
+            quality.append("target quality not assessed")
+        else:
+            level = representation.level.replace("_", " ")
+            quality.append(f"target quality {level}: {representation.detail}")
     quality += [
         f"deferred {d.check.replace('_', ' ')} unresolved" for d in deferred.get(m.mapping_id, [])
     ]

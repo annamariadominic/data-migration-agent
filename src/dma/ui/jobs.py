@@ -15,6 +15,7 @@ import streamlit as st
 from dma import progress
 from dma.service import Service
 from dma.service.models import Job
+from dma.ui.evidence_card import BadgeColor
 
 StageState = Literal["pending", "running", "done", "skipped", "failed", "not_run"]
 
@@ -144,12 +145,13 @@ def show_job(
         with st.container(horizontal=True, vertical_alignment="center"):
             st.markdown(f"**{title}**")
             st.space("stretch")
-            state = {
+            states: dict[str, tuple[str, BadgeColor, str]] = {
                 "queued": ("Queued", "gray", ":material/schedule:"),
                 "running": ("Running", "blue", ":material/progress_activity:"),
                 "succeeded": ("Finished", "green", ":material/check_circle:"),
                 "failed": ("Failed", "red", ":material/error:"),
-            }[job.status]
+            }
+            state = states[job.status]
             st.badge(state[0], color=state[1], icon=state[2])
             st.caption(f"Elapsed {duration(view.elapsed_seconds)} · job {job.job_id}")
         if not view.has_events:

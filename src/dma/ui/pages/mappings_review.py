@@ -8,15 +8,18 @@ refused while any fails. The latest run's ledger summary and quarantine counts s
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
-from typing import TypeVar
+from typing import TypeVar, cast
 
 import streamlit as st
 
 from dma.service import ServiceError, review
+from dma.service import review_guide as guide
 from dma.service.agent_spec import execution_blockers
-from dma.spec.models import MigrationSpec
+from dma.spec.models import Mapping, MigrationSpec
 from dma.spec.review import ApprovalEntry
+from dma.ui import evidence_card
 from dma.ui.common import get_service, pick_migration
 from dma.ui.jobs import last_job, show_job
 
@@ -174,21 +177,35 @@ def _show(spec: MigrationSpec) -> None:
         st.caption("None: every source leaf is read by a mapping.")
 
 
-version = st.selectbox(
-    "Spec version",
-    [s.spec_version for s in specs],
-    key=spec_key,
-    format_func=lambda v: f"v{v:03d}" + (" (latest)" if v == specs[0].spec_version else ""),
+review_tab, spec_tab = st.tabs(
+    [":material/fact_check: Review", ":material/description: Spec versions"]
 )
-if version != specs[0].spec_version:
-    st.info(
-        f"Inspecting v{version:03d}, read-only. The review below acts on the latest version, "
-        f"v{specs[0].spec_version:03d}."
+
+# The spec explorer is written first: the review below reads the same latest version.
+with spec_tab:
+    version = st.selectbox(
+        "Spec version",
+        [s.spec_version for s in specs],
+        key=spec_key,
+        format_func=lambda v: f"v{v:03d}" + (" (latest)" if v == specs[0].spec_version else ""),
     )
-_show(next(s for s in specs if s.spec_version == version))
+    if version != specs[0].spec_version:
+        st.info(
+            f"Inspecting v{version:03d}, read-only. The review acts on the latest version, "
+            f"v{specs[0].spec_version:03d}."
+        )
+    _show(next(s for s in specs if s.spec_version == version))
 
 
-# --- review (T22) -----------------------------------------------------------------------------
+# --- review (T22, ADR-0017, ADR-0025) ---------------------------------------------------------
+
+
+def _score(m: Mapping) -> int | None:
+    return m.evidence.score if m.evidence is not None else None
+
+
+def _missing(m: Mapping) -> str:
+    return ", ".join(m.evidence.missing) if m.evidence is not None else ""
 
 
 def _latest_run(migration_id: str) -> None:
@@ -253,181 +270,445 @@ def _approved(approved: MigrationSpec) -> str:
     return f"Spec v{approved.spec_version:03d} approved ({entry}): it can run."
 
 
-st.header("Review")
-reviewed: str = migration_id  # narrowed once for the callbacks below
-try:
-    state = service.review_state(migration_id)
-except ServiceError as error:
-    st.error(str(error))
-    st.stop()
-if error := st.session_state.pop("review_error", None):
-    st.error(error)
-_latest_run(migration_id)
+with review_tab:
+    reviewed: str = migration_id  # narrowed once for the callbacks below
+    try:
+        state = service.review_state(migration_id)
+    except ServiceError as error:
+        st.error(str(error))
+        st.stop()
+    if error := st.session_state.pop("review_error", None):
+        st.error(error)
 
-latest, preview = state.spec, state.preview
-# The revision the reviewer saw is the one the previous render showed: a click reruns the
-# page, which reads the state afresh, so acting on that would accept whatever changed since.
-seen_key = f"review_seen:{migration_id}"
-seen: str = st.session_state.get(seen_key, state.revision)
-scope = f"{migration_id}:v{latest.spec_version}"  # widget state never leaks across them
-if latest.status == "approved":
-    st.success(f"Spec v{latest.spec_version:03d} has final approval: it can run.")
-    st.stop()
+    latest, preview = state.spec, state.preview
+    # The revision the reviewer saw is the one the previous render showed: a click reruns the
+    # page, which reads the state afresh, so acting on that would accept whatever changed since.
+    seen_key = f"review_seen:{migration_id}"
+    seen: str = st.session_state.get(seen_key, state.revision)
+    scope = f"{migration_id}:v{latest.spec_version}"  # widget state never leaks across them
+    if latest.status == "approved":
+        st.success(f"Spec v{latest.spec_version:03d} has final approval: it can run.")
+        with st.expander("Latest run", icon=":material/play_circle:"):
+            _latest_run(migration_id)
+        st.stop()
 
-by_id = {m.mapping_id: m for m in preview.mappings}
-group_label = {
-    "blocked": "blocked",
-    "mandatory": "mandatory review",
-    "score": "by score",
-    "decided": "decided",
-}
-st.caption(
-    f"spec v{latest.spec_version:03d} ({latest.status}), with pending actions applied. Order: "
-    "blocked, then mandatory review by criticality, then (100 - score) x impact."
-)
+    by_id = {m.mapping_id: m for m in preview.mappings}
+    deferred = service.deferred_checks(reviewed, preview)
+    order = [item.mapping_id for item in state.queue]
+    placed = {p.mapping_id: p for p in guide.placements(preview, deferred, order)}
+    piles: dict[guide.Category, list[str]] = {c: [] for c in guide.CATEGORIES}
+    for mapping_id in order:
+        piles[placed[mapping_id].category].append(mapping_id)
+    open_deferred = guide.unresolved_deferred(deferred)
+    resolved = sum(1 for d in deferred if d.status == "resolved" or d.acknowledged)
 
+    st.subheader(f"Review spec v{latest.spec_version:03d}")
+    st.caption(
+        f"{len(preview.mappings)} mappings · {len(piles['blocked'])} blocked · "
+        f"{resolved} of {len(deferred)} deferred checks resolved or acknowledged · "
+        f"{len(state.pending)} unsaved action(s) · status {latest.status.replace('_', ' ')}"
+    )
+    tiles: tuple[guide.Category, ...] = ("bulk", "individual", "quality", "blocked")
+    for column, category in zip(st.columns(4), tiles, strict=True):
+        with column:
+            st.metric(
+                guide.CATEGORY_TITLES[category],
+                len(piles[category]),
+                help=guide.CATEGORY_HELP[category],
+                border=True,
+                height="stretch",
+            )
+    if piles["decided"]:
+        st.caption(f"{len(piles['decided'])} mapping(s) already decided in this review.")
 
-def _queue_row(item) -> dict:
-    m = by_id[item.mapping_id]
-    evidence = m.evidence
-    reasons = sorted(m.mandatory_review, key=lambda r: r.condition)
-    return {
-        "mapping": m.mapping_id,
-        "target": m.target,
-        "status": review.status_text(m).replace("_", " "),
-        "score": None if evidence is None else evidence.score,
-        "target quality": review.target_quality_text(m),
-        "evidence": m.coverage_text,
-        "missing": "" if evidence is None else ", ".join(evidence.missing),
-        "mandatory review": "; ".join(str(r) for r in reasons),
-        "refinement": m.refinement or "",
-        "queue": group_label[item.group],
-    }
+    attention = [i for i in order if placed[i].category in ("individual", "quality", "blocked")]
+    if attention:
+        st.markdown("**Requires your attention**")
+        st.dataframe(
+            [
+                {
+                    "mapping": i,
+                    "target": by_id[i].target,
+                    "pile": guide.CATEGORY_TITLES[placed[i].category],
+                    "score": _score(by_id[i]),
+                    "why": "; ".join(placed[i].reasons),
+                }
+                for i in attention
+            ],
+            hide_index=True,
+            key=f"attention:{scope}",
+            column_config={
+                "score": st.column_config.ProgressColumn(
+                    "score", min_value=0, max_value=100, format="%d"
+                )
+            },
+        )
 
+    # --- inspect and decide one mapping ---------------------------------------------------
+    with st.container(border=True):
+        st.markdown("**Inspect and decide**")
+        inspect_key = f"review_inspect:{scope}"
+        if inspect_key not in st.session_state and order:
+            st.session_state[inspect_key] = (attention or order)[0]
+        who = st.text_input("Reviewer", value="user", key="review_who")
+        inspected = st.selectbox(
+            "Mapping",
+            order,
+            key=inspect_key,
+            format_func=lambda i: (
+                f"{i} {by_id[i].target} · {guide.CATEGORY_TITLES[placed[i].category]}"
+            ),
+        )
+        if inspected is not None:
+            m = by_id[inspected]
+            placement = placed[inspected]
+            evidence_card.show_card(
+                m,
+                placement,
+                deferred_detail=[
+                    f"{d.check.replace('_', ' ')} on {d.column}: {d.detail}"
+                    for d in open_deferred.get(inspected, [])
+                ],
+            )
+            st.divider()
+            one = [inspected]
+            if placement.category == "quality":
+                st.markdown("**Required justification**")
+                justification_key = f"card_justification:{scope}:{inspected}"
+                if justification_key not in st.session_state:
+                    st.session_state[justification_key] = guide.suggested_justification(m, deferred)
+                text = st.text_area(
+                    "Justification (recorded with the approval)",
+                    key=justification_key,
+                    height=120,
+                )
+                st.caption(
+                    "Drafted from the recorded evidence only. Edit it to say what you checked: "
+                    "it is recorded under your name."
+                )
+                with st.container(horizontal=True):
+                    if st.button(
+                        "Accept with justification",
+                        key="card_accept",
+                        type="primary",
+                        icon=":material/verified:",
+                        disabled=not text.strip(),
+                    ):
+                        _submit(
+                            lambda: service.accept_representation(
+                                reviewed, one, who=who, justification=text, expected=seen
+                            ),
+                            _logged,
+                        )
+                    if st.button("Reject mapping", key="card_reject", icon=":material/block:"):
+                        _submit(
+                            lambda: service.reject_mappings(
+                                reviewed, one, who=who, note=None, expected=seen
+                            ),
+                            _logged,
+                        )
+            else:
+                card_note = st.text_input(
+                    "Approval note (optional)",
+                    key=f"card_note:{scope}:{inspected}",
+                    help="Recorded with the action if given; never required.",
+                )
+                with st.container(horizontal=True):
+                    if placement.category != "blocked" and st.button(
+                        "Approve",
+                        key="card_approve",
+                        type="primary",
+                        icon=":material/check:",
+                        disabled=placement.category == "decided" and m.review.status == "approved",
+                    ):
+                        _submit(
+                            lambda: service.approve_mappings(
+                                reviewed, one, who=who, note=card_note or None, expected=seen
+                            ),
+                            _logged,
+                        )
+                    if st.button("Reject", key="card_reject", icon=":material/block:"):
+                        _submit(
+                            lambda: service.reject_mappings(
+                                reviewed, one, who=who, note=card_note or None, expected=seen
+                            ),
+                            _logged,
+                        )
+                if placement.category == "blocked":
+                    st.caption("Spec validity blocks it: no approval makes it run.")
 
-# LLM text (reasons, refinements) echoes source data: st.dataframe only.
-st.dataframe([_queue_row(item) for item in state.queue], hide_index=True)
+    # --- filtered bulk selection ----------------------------------------------------------
+    with st.container(border=True):
+        st.markdown("**Bulk actions**")
+        counts = {c: len(piles[c]) for c in guide.CATEGORIES}
+        nonempty = [c for c in guide.CATEGORIES if counts[c]]
+        default_pile = cast("guide.Category", nonempty[0] if nonempty else "decided")
+        pile = cast(
+            "guide.Category",
+            st.segmented_control(
+                "Pile",
+                list(guide.CATEGORIES),
+                default=default_pile,
+                key=f"review_pile:{scope}",
+                format_func=lambda c: f"{guide.CATEGORY_TITLES[c]} ({counts[c]})",
+            )
+            or default_pile,
+        )
+        st.caption(guide.CATEGORY_HELP[pile])
+        entities = sorted({by_id[i].target.split(".")[0] for i in order})
+        with st.container(horizontal=True, vertical_alignment="bottom"):
+            picked_entities = st.multiselect(
+                "Entities", entities, key=f"review_entities:{scope}", placeholder="All entities"
+            )
+            search = st.text_input(
+                "Column contains", key=f"review_search:{scope}", placeholder="Any column"
+            )
+        shown = [
+            i
+            for i in piles[pile]
+            if (not picked_entities or by_id[i].target.split(".")[0] in picked_entities)
+            and search.strip().lower() in by_id[i].target.split(".")[1].lower()
+        ]
+        st.dataframe(
+            [
+                {
+                    "mapping": i,
+                    "target": by_id[i].target,
+                    "transform": evidence_card.chain_text(by_id[i]),
+                    "score": _score(by_id[i]),
+                    "target quality": review.target_quality_text(by_id[i]),
+                    "status": review.status_text(by_id[i]).replace("_", " "),
+                    "why": "; ".join(placed[i].reasons),
+                }
+                for i in shown
+            ],
+            hide_index=True,
+            key=f"pile_table:{scope}",
+            column_config={
+                "score": st.column_config.ProgressColumn(
+                    "score", min_value=0, max_value=100, format="%d"
+                )
+            },
+        )
+        ids_key = f"review_ids:{scope}"
 
-deferred = service.deferred_checks(reviewed, state.preview)
-if deferred:
-    open_ = [d for d in deferred if d.status != "resolved" and d.acknowledged is None]
-    title = f"Deferred design checks ({len(deferred)}, {len(open_)} not resolved or acknowledged)"
-    with st.expander(title, expanded=bool(open_)):
+        def _select(ids: list[str]) -> None:
+            st.session_state[ids_key] = ids
+
+        with st.container(horizontal=True):
+            st.button(
+                f"Select the {len(shown)} shown",
+                key="review_select_shown",
+                on_click=_select,
+                args=(shown,),
+                disabled=not shown,
+                icon=":material/select_all:",
+            )
+            st.button(
+                "Clear selection",
+                key="review_clear",
+                on_click=_select,
+                args=([],),
+                icon=":material/deselect:",
+            )
+        ids = st.multiselect(
+            "Selected mappings",
+            order,
+            key=ids_key,
+            format_func=lambda i: f"{i} {by_id[i].target}",
+        )
+        needs_reason = [i for i in ids if placed[i].category == "quality"]
+        note = st.text_input(
+            "Approval note (optional)",
+            key=f"review_note:{scope}",
+            help="Recorded with approve or reject if given; never required.",
+        )
+        with st.container(horizontal=True):
+            if st.button(
+                f"Approve {len(ids)} selected" if ids else "Approve",
+                key="review_approve",
+                type="primary",
+                disabled=not ids,
+            ):
+                _submit(
+                    lambda: service.approve_mappings(
+                        reviewed, ids, who=who, note=note or None, expected=seen
+                    ),
+                    _logged,
+                )
+            if st.button(
+                f"Reject {len(ids)} selected" if ids else "Reject",
+                key="review_reject",
+                disabled=not ids,
+            ):
+                _submit(
+                    lambda: service.reject_mappings(
+                        reviewed, ids, who=who, note=note or None, expected=seen
+                    ),
+                    _logged,
+                )
+            if st.button("Approve all provisional", key="review_approve_provisional"):
+                _submit(
+                    lambda: service.approve_all_provisional(
+                        reviewed, who=who, note=note or None, expected=seen
+                    ),
+                    _logged,
+                )
+        if needs_reason:
+            st.warning(
+                f"{len(needs_reason)} selected mapping(s) are quality exceptions: Approve skips "
+                "them. Accept them below with a justification, or reject them.",
+                icon=":material/priority_high:",
+            )
+        st.markdown("**Accept target quality with a justification**")
+        justification = st.text_area(
+            "Required justification (recorded with each mapping it accepts)",
+            key=f"review_justification:{scope}",
+            height=90,
+        )
+        if st.button(
+            "Accept target quality",
+            key="review_accept_representation",
+            disabled=not ids or not justification.strip(),
+        ):
+            _submit(
+                lambda: service.accept_representation(
+                    reviewed, ids, who=who, justification=justification, expected=seen
+                ),
+                _logged,
+            )
+
+    # --- pending actions and Save review --------------------------------------------------
+    with st.container(border=True):
+        st.markdown("**Pending actions**")
+        if state.pending:
+            st.dataframe(
+                [
+                    {
+                        "approval": e.approval_id,
+                        "action": e.action,
+                        "mappings": ", ".join(e.mapping_ids),
+                        "who": e.who,
+                        "note": e.note or "",
+                    }
+                    for e in state.pending
+                ],
+                hide_index=True,
+            )
+        else:
+            st.caption("None: every action so far is saved in a spec version.")
+        if st.button("Save review", key="save_review", type="primary", disabled=not state.pending):
+            _submit(lambda: service.save_review(reviewed, who=who, expected=seen), _saved)
+
+    # --- final approval ---------------------------------------------------------------------
+    with st.container(border=True):
+        st.markdown("**Final approval**")
         st.caption(
-            "Checks the design left to mapping time. Only a chain that parses the embedded "
-            "string resolves one; identity never does. Final approval waits for the rest to "
-            "be acknowledged (accept target quality, reject, or the design's accept_raw)."
+            "Only an approved spec executes. Refused while a review action is unsaved, a "
+            "mapping needs review, target-quality issues or deferred checks are "
+            "unacknowledged, a key or non-nullable column has no executable mapping, or the "
+            "spec fails validation."
+        )
+        findings = state.final_approval_findings
+        if findings:
+            groups = guide.group_blockers(findings, preview)
+            st.warning(
+                f"Final approval is refused: {len(findings)} precondition(s) fail, from "
+                f"{len(groups)} root cause(s)."
+            )
+            for group in groups:
+                with st.container(border=True):
+                    st.markdown(f"**{group.title}** · {len(group.findings)} finding(s)")
+                    st.caption(group.action)
+                    if group.mapping_ids:
+                        by_pile = Counter(
+                            placed[i].category for i in group.mapping_ids if i in placed
+                        )
+                        st.text(
+                            f"{len(group.mapping_ids)} mapping(s): "
+                            + " · ".join(
+                                f"{n} {guide.CATEGORY_TITLES[c].lower()}"
+                                for c, n in sorted(
+                                    by_pile.items(), key=lambda kv: guide.CATEGORIES.index(kv[0])
+                                )
+                            )
+                        )
+                        with st.expander("Mapping ids"):
+                            st.text(", ".join(group.mapping_ids))
+                    elif group.findings:
+                        st.text("\n".join(group.findings))
+                    if group.consequences:
+                        with st.expander(
+                            f"Resolving this also clears {len(group.consequences)} downstream "
+                            "finding(s)"
+                        ):
+                            st.text("\n".join(group.consequences))
+            with st.expander(f"Every precondition ({len(findings)})"):
+                st.dataframe([{"precondition": f} for f in findings], hide_index=True)
+        else:
+            st.info("Every precondition holds.")
+        if st.button("Approve spec", key="approve_spec", disabled=bool(findings)):
+            _submit(lambda: service.approve_spec(reviewed, who=who, expected=seen), _approved)
+
+    # --- reference: the full queue, deferred checks and the latest run ----------------------
+    with st.expander("Full review queue (priority order)"):
+        group_label = {
+            "blocked": "blocked",
+            "mandatory": "mandatory review",
+            "score": "by score",
+            "decided": "decided",
+        }
+        st.caption(
+            "Order: blocked, then mandatory review by criticality, then (100 - score) x impact."
         )
         st.dataframe(
             [
                 {
-                    "column": d.column,
-                    "check": d.check,
-                    "status": d.status,
-                    "acknowledged": d.acknowledged or "",
-                    "detail": d.detail,
+                    "mapping": item.mapping_id,
+                    "target": by_id[item.mapping_id].target,
+                    "status": review.status_text(by_id[item.mapping_id]).replace("_", " "),
+                    "score": _score(by_id[item.mapping_id]),
+                    "target quality": review.target_quality_text(by_id[item.mapping_id]),
+                    "evidence": by_id[item.mapping_id].coverage_text,
+                    "missing": _missing(by_id[item.mapping_id]),
+                    "mandatory review": "; ".join(
+                        str(r)
+                        for r in sorted(
+                            by_id[item.mapping_id].mandatory_review, key=lambda r: r.condition
+                        )
+                    ),
+                    "refinement": by_id[item.mapping_id].refinement or "",
+                    "queue": group_label[item.group],
                 }
-                for d in deferred
+                for item in state.queue
             ],
             hide_index=True,
         )
-
-with st.expander("Inspect a mapping's evidence (read-only)"):
-    inspected = st.selectbox(
-        "Mapping",
-        [item.mapping_id for item in state.queue],
-        key=f"review_inspect:{scope}",
-        format_func=lambda i: f"{i} {by_id[i].target}",
-    )
-    if inspected is not None:
-        st.text("\n".join(review.evidence_lines(by_id[inspected])))
-
-with st.container(border=True):
-    st.subheader("Review actions")
-    who = st.text_input("Reviewer", value="user", key="review_who")
-    ids = st.multiselect(
-        "Mappings",
-        [item.mapping_id for item in state.queue],
-        key=f"review_ids:{scope}",
-        format_func=lambda i: f"{i} {by_id[i].target}",
-    )
-    note = st.text_input("Note (optional)", key=f"review_note:{scope}")
-    left, middle, right = st.columns(3)
-    if left.button("Approve", key="review_approve", disabled=not ids):
-        _submit(
-            lambda: service.approve_mappings(
-                reviewed, ids, who=who, note=note or None, expected=seen
-            ),
-            _logged,
+    if deferred:
+        title = (
+            f"Deferred design checks ({len(deferred)}, "
+            f"{len(deferred) - resolved} not resolved or acknowledged)"
         )
-    if middle.button("Reject", key="review_reject", disabled=not ids):
-        _submit(
-            lambda: service.reject_mappings(
-                reviewed, ids, who=who, note=note or None, expected=seen
-            ),
-            _logged,
-        )
-    if right.button("Approve all provisional", key="review_approve_provisional"):
-        _submit(
-            lambda: service.approve_all_provisional(
-                reviewed, who=who, note=note or None, expected=seen
-            ),
-            _logged,
-        )
-
-    st.caption(
-        "Approve skips mappings whose target quality is not clean. To approve those, select "
-        "them and accept their target quality with a justification: it is recorded."
-    )
-    justification = st.text_input(
-        "Justification for accepting target quality", key=f"review_justification:{scope}"
-    )
-    if st.button(
-        "Accept target quality",
-        key="review_accept_representation",
-        disabled=not ids or not justification.strip(),
-    ):
-        _submit(
-            lambda: service.accept_representation(
-                reviewed, ids, who=who, justification=justification, expected=seen
-            ),
-            _logged,
-        )
-
-    st.markdown("**Pending actions**")
-    if state.pending:
-        st.dataframe(
-            [
-                {
-                    "approval": e.approval_id,
-                    "action": e.action,
-                    "mappings": ", ".join(e.mapping_ids),
-                    "who": e.who,
-                    "note": e.note or "",
-                }
-                for e in state.pending
-            ],
-            hide_index=True,
-        )
-    else:
-        st.caption("None: every action so far is saved in a spec version.")
-    if st.button("Save review", key="save_review", type="primary", disabled=not state.pending):
-        _submit(lambda: service.save_review(reviewed, who=who, expected=seen), _saved)
-
-with st.container(border=True):
-    st.subheader("Final approval")
-    st.caption(
-        "Only an approved spec executes. Refused while a review action is unsaved, a mapping "
-        "needs review, a mapping's target-quality issues are unacknowledged, a key or "
-        "non-nullable column has no executable mapping, or the spec fails validation."
-    )
-    findings = state.final_approval_findings
-    if findings:
-        st.warning(f"Final approval is refused ({len(findings)} precondition(s) fail):")
-        st.dataframe([{"precondition": f} for f in findings], hide_index=True)
-    else:
-        st.info("Every precondition holds.")
-    if st.button("Approve spec", key="approve_spec", disabled=bool(findings)):
-        _submit(lambda: service.approve_spec(reviewed, who=who, expected=seen), _approved)
+        with st.expander(title):
+            st.caption(
+                "Checks the design left to mapping time. Only a chain that parses the embedded "
+                "string resolves one; identity never does. Final approval waits for the rest "
+                "to be acknowledged (accept target quality, reject, or the design's accept_raw)."
+            )
+            st.dataframe(
+                [
+                    {
+                        "column": d.column,
+                        "check": d.check,
+                        "status": d.status,
+                        "acknowledged": d.acknowledged or "",
+                        "detail": d.detail,
+                    }
+                    for d in deferred
+                ],
+                hide_index=True,
+            )
+    with st.expander("Latest run", icon=":material/play_circle:", expanded=True):
+        _latest_run(migration_id)
 
 st.session_state[seen_key] = state.revision  # what this render showed
