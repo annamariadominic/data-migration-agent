@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
+import pyarrow as pa
+
 from dma import profile as profiler
 from dma import progress
 from dma.agent.design import DesignInvalid as L2DesignInvalid
@@ -41,6 +43,7 @@ from dma.service import (
     review,
     routing,
     runs,
+    tables,
 )
 from dma.service.drift import RULES_VERSION, drift_report, parse_schema, spec_sha256
 from dma.service.errors import (
@@ -1954,6 +1957,66 @@ class Service:
     def read_generated_file(self, migration_id: str, run_id: str, name: str) -> str:
         self._require_run(migration_id, run_id)
         return self.workspace.read_generated_file(migration_id, run_id, name)
+
+    def read_run_table(
+        self, migration_id: str, run_id: str, table: str, *, limit: int | None = None
+    ) -> pa.Table:
+        """A published table of the run, read from its files (Delta log replayed, or plain
+        Parquet), the first `limit` rows if given. Only tables the report lists as published."""
+        folder = self._run_table_folder(migration_id, run_id, table, None)
+        try:
+            return tables.read_table(folder, limit=limit)
+        except (tables.TableUnreadable, OSError, ValueError) as error:
+            raise RunNotFound(f"run {run_id}: table {table} cannot be read: {error}") from error
+
+    def dedup_examples(
+        self, migration_id: str, run_id: str, table: str, *, limit: int = 50
+    ) -> list[tables.DedupPair]:
+        """Rows dedup discarded from a silver table, each beside the published row that kept
+        its dedup key (from the spec the run ran: the dedup keys, else the primary key)."""
+        log = self._run_table_folder(migration_id, run_id, table, "dedup_log")
+        try:
+            discarded = tables.read_table(log, limit=limit).to_pylist()
+        except (tables.TableUnreadable, OSError, ValueError) as error:
+            raise RunNotFound(
+                f"run {run_id}: the dedup log of {table} cannot be read: {error}"
+            ) from error
+        keys: tuple[str, ...] = ()
+        run = self.get_run(migration_id, run_id)
+        if run.spec_version is not None:
+            spec = self.get_spec(migration_id, run.spec_version)
+            entity = next((e for e in spec.design.entities if e.name == table), None)
+            if entity is not None:
+                keys = (entity.dedup.keys if entity.dedup else None) or entity.primary_key
+        silver = self.read_run_table(migration_id, run_id, table)
+        return tables.dedup_pairs(discarded, silver, keys)
+
+    def generated_package_zip(self, migration_id: str, run_id: str) -> bytes:
+        """The run's whole generated package as a zip (no bytecode caches), to download."""
+        import io
+        import zipfile
+
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name in self.list_generated_files(migration_id, run_id):
+                if "__pycache__" in name.split("/") or name.endswith(".pyc"):
+                    continue
+                path = self.workspace.run_dir(migration_id, run_id) / "generated" / name
+                archive.write(path, f"{migration_id}-{run_id}/{name}")
+        return buffer.getvalue()
+
+    def _run_table_folder(
+        self, migration_id: str, run_id: str, table: str, kind: str | None
+    ) -> Path:
+        report = self.get_report(migration_id, run_id)
+        entry = None if report is None else report.tables.get(table)
+        if entry is None or entry.status != "published":
+            raise RunNotFound(f"run {run_id} published no table {table!r}")
+        staging = (self.workspace.run_dir(migration_id, run_id) / "staging").resolve()
+        folder = (staging / (kind or entry.layer) / table).resolve()
+        if not folder.is_relative_to(staging) or not folder.is_dir():
+            raise RunNotFound(f"run {run_id} holds no files for {table!r}")
+        return folder
 
     def _require_run(self, migration_id: str, run_id: str) -> None:
         self._require(migration_id)
