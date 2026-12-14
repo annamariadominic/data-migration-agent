@@ -42,8 +42,8 @@ def test_navigation_has_the_nine_pages():
         "Objective",
         "Design",
         "Mappings & Review",
+        "Runs & Report",  # a run generates the code, so Code follows it
         "Code",
-        "Runs & Report",
         "Drift",
         "Evaluation",
     ]
@@ -357,6 +357,23 @@ def test_the_code_page_shows_the_generated_package(app, service):
     assert "def build_business" in app.code[0].value
     app.selectbox(key="code_file").set_value("config.yaml").run()
     assert app.code[0].value.strip() == "run_id: x"
+
+
+def test_the_code_page_separates_runtime_files_and_offers_the_package(app, service):
+    m, _ = _with_batch(service)
+    _fabricate_run(service, m.migration_id, {})
+    runtime = _run_dir(service, m.migration_id) / "generated" / "dma_runtime"
+    runtime.mkdir()
+    (runtime / "ops.py").write_text("def trim(c): ...\n")
+
+    app.switch_page("pages/generated_code.py").run()
+    assert not app.exception
+    assert app.selectbox(key="code_file").options == ["config.yaml", "silver.py"]
+    app.segmented_control(key="code_group").set_value("Reusable runtime").run()
+    assert app.selectbox(key="code_file").options == ["dma_runtime/ops.py"]
+    assert "def trim" in app.code[0].value
+    assert "2 generated file(s), 1 runtime file(s)" in _texts(app)
+    assert any(e.type == "download_button" for e in app.get("download_button"))
 
 
 def test_a_run_without_a_package_says_so(app, service):
