@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from dma.ui import report_charts as rc
+from dma.service import report_charts as rc
 
 pytestmark = pytest.mark.unit
 

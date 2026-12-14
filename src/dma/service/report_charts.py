@@ -137,3 +137,19 @@ def summarize(tables: dict[str, Any]) -> Summary:
         deduplicated=sum(t.deduplicated or 0 for t in silver),
         failures=sum((t.parse_errors or 0) + (t.transform_failed or 0) for t in silver),
     )
+
+
+Frame = pd.DataFrame  # the UI names frames through here: it never imports pandas itself
+
+
+def frame(rows: Sequence[dict[str, Any]]) -> pd.DataFrame:
+    return pd.DataFrame(list(rows))
+
+
+def ledger_frame(counted: Sequence[dict[str, Any]], order: Sequence[str]) -> pd.DataFrame:
+    """Ledger records per table (rows) and outcome (columns), outcomes in `order` first."""
+    wide = pd.DataFrame(list(counted)).pivot_table(
+        index="table", columns="outcome", values="records", aggfunc="sum", fill_value=0
+    )
+    first = [o for o in order if o in wide.columns]
+    return wide[first + [c for c in wide.columns if c not in first]].reset_index()

@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from dma.profile.models import PathProfile, ScalarEncoding
+from dma.service.models import PathProfile, ScalarEncoding
 from dma.spec.models import TargetDesign
 
 CLASSES: tuple[tuple[str, str], ...] = (

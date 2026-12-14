@@ -8,14 +8,20 @@ from typing import Any, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
+from dma.evaluation.results import (  # re-exported: the UI reads benchmark results here
+    EvaluationResults,
+    Metric,
+)
 from dma.profile.models import (  # re-exported: the UI sees profiles through the service
     CandidateKey,
     Embedded,
     PathProfile,
     PatternCount,
     Profile,
+    ScalarEncoding,
     ValueCount,
 )
+from dma.progress import JOB_STAGES  # re-exported: the stages each job kind records
 from dma.spec.design import DesignCheckReport, DesignDecision, DesignVersion, GoldDesign
 from dma.spec.models import DesignValidation
 
@@ -27,7 +33,10 @@ __all__ = [
     "Dataset",
     "DriftReport",
     "Embedded",
+    "EvaluationResults",
+    "JOB_STAGES",
     "Job",
+    "Metric",
     "Migration",
     "MigrationSummary",
     "PathProfile",
@@ -36,6 +45,7 @@ __all__ = [
     "Profile",
     "RenameCandidate",
     "RunSummary",
+    "ScalarEncoding",
     "SourceContract",
     "Upload",
     "ValueCount",

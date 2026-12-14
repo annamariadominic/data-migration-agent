@@ -1,11 +1,9 @@
 """Runs & Report: run a spec on a batch, then each run's tables, counts and previews."""
 
-import pandas as pd
 import streamlit as st
 
-from dma.service import ServiceError, SpecNotReady
+from dma.service import ServiceError, SpecNotReady, report_charts
 from dma.service.models import TableReport
-from dma.ui import report_charts
 from dma.ui.common import get_service, pick_migration, spec_label
 
 _OUTCOMES = ("all_loaded", "mixed", "all_quarantined", "all_deduplicated", "none_expected")
@@ -104,7 +102,11 @@ if run_design is not None and validation is not None and validation.status == "o
         f"{validation.who or 'someone'} chose to proceed with this reason:"
     )
     st.text(validation.reason)
-    st.dataframe([{"failed check": f} for f in validation.findings], hide_index=True)
+    st.dataframe(
+        [{"failed check": f} for f in validation.findings],
+        hide_index=True,
+        alt="Design checks that failed before the reviewer chose to proceed",
+    )
 report = service.get_report(migration_id, run_id)
 if report is None:
     st.caption("This run has no readable report.")
@@ -168,7 +170,7 @@ if summary.source_records is not None:
 
 
 @st.cache_data(max_entries=32, show_spinner=False)
-def _full_table(migration_id: str, run_id: str, table: str) -> pd.DataFrame | None:
+def _full_table(migration_id: str, run_id: str, table: str) -> report_charts.Frame | None:
     """A published table read whole; runs never change once written, so it is cached."""
     try:
         return service.read_run_table(migration_id, run_id, table).to_pandas()
@@ -201,7 +203,8 @@ with tables_tab:
                 "filtered": _count(t.filtered),
             }
             for name, t in report.tables.items()
-        ]
+        ],
+        alt="Each table's status and rows loaded, quarantined and deduplicated",
     )
     for name, table in report.tables.items():
         if table.status != "published":
@@ -210,7 +213,7 @@ with tables_tab:
         if table.status != "published" or table.row_count is None:
             continue  # data only from published tables
         st.markdown(f"**{name}** · first {len(table.preview)} of {table.row_count:,} rows")
-        st.dataframe(list(table.preview), hide_index=True)
+        st.dataframe(list(table.preview), hide_index=True, alt="First rows of this published table")
 
 with disposition_tab:
     st.caption(
@@ -232,11 +235,7 @@ with disposition_tab:
             counted = []
             st.caption(f"Per-table counts unavailable: {error}")
         if counted:
-            frame = pd.DataFrame(counted).pivot_table(
-                index="table", columns="outcome", values="records", aggfunc="sum", fill_value=0
-            )
-            order = [o for o in _OUTCOMES if o in frame.columns]
-            frame = frame[order + [c for c in frame.columns if c not in order]].reset_index()
+            frame = report_charts.ledger_frame(counted, _OUTCOMES)
             st.echarts_chart(
                 {
                     "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
@@ -286,7 +285,8 @@ with rules_tab:
                             "outcome": _OUTCOME_TEXT[r.severity] if r.failed else "passed",
                         }
                         for r in table.rules
-                    ]
+                    ],
+                    alt="This table's quality rules, their severity and outcome",
                 )
             if table.layer != "silver":
                 st.caption("Gold quarantines nothing: a failing rule stops the whole table.")
@@ -294,14 +294,18 @@ with rules_tab:
             quarantine = table.quarantine
             if quarantine is not None and quarantine.reasons:
                 st.markdown(f"**Quarantine reasons** · {quarantine.row_count:,} rows")
-                st.table([{"reason": k, "rows": f"{v:,}"} for k, v in quarantine.reasons.items()])
+                st.table(
+                    [{"reason": k, "rows": f"{v:,}"} for k, v in quarantine.reasons.items()],
+                    alt="Why rows were quarantined, with how many rows each",
+                )
             else:
                 st.caption("Nothing was quarantined.")
             dedup_log = table.dedup_log
             if dedup_log is not None and dedup_log.reasons:
                 st.markdown(f"**Discarded by dedup** · {dedup_log.row_count:,} rows")
                 st.table(
-                    [{"disposition": k, "rows": f"{v:,}"} for k, v in dedup_log.reasons.items()]
+                    [{"disposition": k, "rows": f"{v:,}"} for k, v in dedup_log.reasons.items()],
+                    alt="How many rows dedup discarded, by disposition",
                 )
                 try:
                     pairs = service.dedup_examples(migration_id, run_id, name, limit=20)
@@ -320,6 +324,7 @@ with rules_tab:
                         ],
                         hide_index=True,
                         key=f"dedup_pairs_{name}",
+                        alt="Each discarded duplicate beside the row that kept its key",
                     )
                 st.caption(f"Each row, with the occurrence kept instead: `{dedup_log.path}`")
 
@@ -332,7 +337,7 @@ with gold_tab:
         entry = report.tables[chosen]
         frame = _full_table(migration_id, run_id, chosen)
         if frame is None:
-            frame = pd.DataFrame(list(entry.preview))
+            frame = report_charts.frame(entry.preview)
             st.caption(
                 f"The table's files cannot be read here: charting the {len(frame)}-row preview."
             )
@@ -369,4 +374,6 @@ with gold_tab:
             if how == "mean" and len(frame) > len(table):
                 st.caption("A mean of the table's rows: unweighted by any count column.")
         with st.expander(f"All {len(frame):,} rows of {chosen}"):
-            st.dataframe(frame, hide_index=True, key="gold_rows")
+            st.dataframe(
+                frame, hide_index=True, key="gold_rows", alt="Every row of the chosen gold table"
+            )

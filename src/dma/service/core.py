@@ -35,6 +35,7 @@ from dma.evaluation.results import (
     archived_results,
     last_attempts,
     latest_results,
+    not_comparable,
 )
 from dma.llm import PROVIDER_ERRORS, LLMClient, LLMError, Transport, default_transports
 from dma.service import (
@@ -1804,6 +1805,11 @@ class Service:
     def evaluation_archive(self) -> list[tuple[str, EvaluationResults]]:
         """Earlier results kept beside the latest ones, labelled by folder."""
         return archived_results(self.settings.config.eval_results)
+
+    @staticmethod
+    def why_not_comparable(a: EvaluationResults, b: EvaluationResults) -> list[str]:
+        """Why two benchmark results cannot be compared; empty when they can."""
+        return list(not_comparable(a, b))
 
     def evaluation_failures(self, result: EvaluationResults) -> dict[str, list[str]] | None:
         """Why each failing example of `result` failed, by metric id, from its detail file in

@@ -1,5 +1,5 @@
 """The live view of a long-running job: its stages, elapsed time, LLM calls, repairs,
-warnings and log, all read from what the job recorded (dma.progress). Nothing here estimates:
+warnings and log, all read from what the job recorded (its progress events). Nothing here estimates:
 a stage is pending, running, done, skipped or failed because an event said so, and elapsed
 time is the clock since the job started."""
 
@@ -12,9 +12,8 @@ from typing import Literal
 
 import streamlit as st
 
-from dma import progress
 from dma.service import Service
-from dma.service.models import Job
+from dma.service.models import JOB_STAGES, Job
 from dma.ui.evidence_card import BadgeColor
 
 StageState = Literal["pending", "running", "done", "skipped", "failed", "not_run"]
@@ -70,7 +69,7 @@ def job_view(job: Job, events: Sequence[dict], now: datetime | None = None) -> J
     reports beyond the expected ones follow them), the LLM calls by source, repairs, warnings,
     errors and a log line per event."""
     now = now or datetime.now(UTC)
-    stages = {name: StageView(name) for name in progress.JOB_STAGES.get(job.kind, ())}
+    stages = {name: StageView(name) for name in JOB_STAGES.get(job.kind, ())}
     view = JobView(stages=[], elapsed_seconds=0.0, has_events=bool(events))
     for e in events:
         kind, name, message = e.get("kind"), e.get("stage"), e.get("message", "")

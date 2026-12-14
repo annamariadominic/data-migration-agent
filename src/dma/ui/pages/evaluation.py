@@ -9,7 +9,7 @@ failed. Failing examples stay in the data directory.
 
 import streamlit as st
 
-from dma.evaluation.results import EvaluationResults, Metric, not_comparable
+from dma.service.models import EvaluationResults, Metric
 from dma.ui.common import get_service
 
 service = get_service()
@@ -111,7 +111,9 @@ for tab, result in zip(tabs, results, strict=True):
             for label, r in archive
             if r.profile == result.profile and r.run_id != result.run_id
         ]
-        comparable = [(label, r) for label, r in earlier if not not_comparable(result, r)]
+        comparable = [
+            (label, r) for label, r in earlier if not service.why_not_comparable(result, r)
+        ]
         before: EvaluationResults | None = None
         if comparable:
             labels = [label for label, _ in comparable]
@@ -125,7 +127,7 @@ for tab, result in zip(tabs, results, strict=True):
                 "rules and review mode are offered.",
             )
             before = next((r for label, r in comparable if label == picked), None)
-        not_offered = [(label, r) for label, r in earlier if not_comparable(result, r)]
+        not_offered = [(label, r) for label, r in earlier if service.why_not_comparable(result, r)]
         if not_offered:
             with st.expander(f"{len(not_offered)} earlier result(s) not comparable"):
                 st.dataframe(
@@ -133,11 +135,12 @@ for tab, result in zip(tabs, results, strict=True):
                         {
                             "result": label,
                             "run": r.run_id,
-                            "why not": "; ".join(not_comparable(result, r)),
+                            "why not": "; ".join(service.why_not_comparable(result, r)),
                         }
                         for label, r in not_offered
                     ],
                     hide_index=True,
+                    alt="Earlier results that cannot be compared with this one, and why",
                 )
         previous = {m.id: m for m in before.metrics} if before is not None else {}
 
@@ -179,6 +182,7 @@ for tab, result in zip(tabs, results, strict=True):
                     "share", format="percent", min_value=0.0, max_value=1.0
                 )
             },
+            alt="Benchmark metrics as counts, with the compared result's values",
         )
         prompts = ", ".join(f"{s} {v}" for s, v in sorted(result.prompt_versions.items()))
         models = ", ".join(
@@ -213,4 +217,5 @@ for tab, result in zip(tabs, results, strict=True):
                             [{"why it failed": x} for x in failures[which]],
                             hide_index=True,
                             key=f"eval_failure_rows:{result.profile}",
+                            alt="Failing golden-record examples and why each failed",
                         )
