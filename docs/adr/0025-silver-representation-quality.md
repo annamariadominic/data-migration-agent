@@ -1,6 +1,6 @@
 # 0025. Silver representation quality: L2 types what the source encodes, and a second axis scores it
 
-Proposed · 2026-12-14 · not implemented
+Proposed · 2026-12-14 · implemented in part on `claude/silver-representation-quality` (see Implementation status)
 
 **Context.** A UI run on the Yelp 2,000-record sample (`yelp-dataset-test-49f092`) produced an approved spec, v004, with 57 mappings: 55 identity, one `cast`, one `trim`. All 37 `attributes.*` columns hold the raw source text. That includes `'True'`/`'False'`/`'None'` strings, quoted enums written two ways (`u'free'` and `'free'` are distinct WiFi values), numeric strings (`RestaurantsPriceRange2` `'2'`), and six Python-literal dicts kept as opaque strings. Evidence from the migration's artifacts:
 
@@ -289,3 +289,64 @@ Each change is accepted on several datasets, not on Yelp alone.
 
 - Embedded-string drift (LIMITATIONS) becomes visible per key once dicts are per-key columns, through `_unknown_keys`. Feeding that into drift verdicts is separate work.
 - Calibrating `encoded_scalar_min` and the counter-evidence thresholds against labelled results across more sources.
+
+## Implementation status (2026-12-14)
+
+Results: `eval/results/baselines/adr-0025-change-1/` (before) and
+`eval/results/after/adr-0025-a7fe6ad/` (after); the full report is
+`docs/ADR-0025_PROGRESS.md`.
+
+| Change | Status |
+| --- | --- |
+| 1. Evaluation | Done; baseline recorded on the fixture and the sample (live L2, commit 1ba77ec) |
+| 2. Profiler `scalar_encoding` | Done (profiler version 2) |
+| 3. `representation_fit`, `advisory`, `accept_raw` | Done |
+| 4. Grounded dispositions | **Not done**: needs a `ground` field in L2's output, its validator, a full cassette chain re-record and another evaluation round |
+| 5. `design/v4` | Done |
+| 6. Representation evidence | Done |
+| 7. Review acknowledgement | Done |
+| 8. Deferred checks | Done, with the deviation below |
+| 9. `mapping/v2` | Done |
+| 10. `html_unescape` | Done, with the finding below |
+
+Deviations from the text above:
+
+- **Sparse threshold.** `representation_fit` uses its own `representation_min_values` (10), not
+  `signature_min_outputs`, because it reads the profile, not executed outputs.
+- **Unit tier.** As with the Spark design checks, a conftest stub turns `representation_fit`
+  off in unit tests on few-record sources; its tests run it directly or opt in with the
+  `representation_fit` marker. Spark, e2e and live tests run it for real.
+- **Reverse rule.** Besides statistical counter-evidence, a numeric column over a string path
+  in an `identifier`, `foreign_key` or `code` role fails. Found on Open Food Facts:
+  `ecoscore_data.agribalyse.code` (five-digit codes, no leading zeros, no fixed width) passed a
+  bigint column on statistics alone.
+- **Mapping-time rule (change 8).** An embedded path read without `parse_embedded` is a
+  target-quality `issues` finding and leaves its deferred check unresolved, which blocks final
+  approval until resolved or acknowledged. It is not a spec-validity error that blocks the
+  mapping from running.
+- **Evaluation policy.** The automated approval acknowledges flagged target quality and
+  unresolved deferred checks through `accept_representation` with a stated justification, so
+  the agent's output is measured as proposed; metric notes count what it acknowledged.
+  Without this, the fixture's planted truncated literal (parse rate 97.5%, under 98%) made
+  the end-to-end run unmeasurable.
+- **Readiness and the run report** do not list deferred checks yet; the review page and final
+  approval do.
+
+Findings:
+
+- **The `html_unescape` gap was an artefact of prompt escaping.** The Yelp sample (2,000
+  records) and the fixture hold no HTML character references. Prompts escape `&` as `&amp;`
+  inside their tags, and models read that as source data. `design/v4` and `mapping/v2` now
+  say so with an example; `verification/v2` has the same exposure (follow-up).
+- **Structural fixed-target accuracy fell on the sample (10 → 8 of 20)** because L4 now
+  normalises quoted literals with `parse_embedded`, which labels rm-012 to rm-015 do not list;
+  golden-record cells are unchanged (357 of 359). Whether to add it as a labelled alternative
+  is a benchmark decision, not made here.
+- **Open Food Facts (deterministic):** `code`, `_id` and `id` profile as integers with 40%
+  leading zeros; `representation_fit` passes them as strings and fails a bigint typing with
+  either role. `agribalyse.code` (actually `ecoscore_data.agribalyse.code`) fails a bigint
+  `code`-role column (reverse rule above) and is advisory as a role-less string.
+- **Not met:** `design.types_exact` on the sample is 17 of 20, not 18: the three misses are
+  the decimal precisions the criterion allows for, but the count is below the stated bar. The
+  generic synthetic fixture is not committed; `representation_fit` is tested on synthetic
+  columns in unit tests only.
